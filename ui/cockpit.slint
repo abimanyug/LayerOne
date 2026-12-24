@@ -251,8 +251,8 @@ export component CockpitView inherits Rectangle {
                             y: (parent.height - self.height) / 2;
                         }
                         Rectangle { horizontal-stretch: 1; }
-                        Text { text: progress-pct; font-size: 13px; font-weight: 700; color: state-color; vertical-alignment: center; }
-                        Text { text: "·  " + layer-str + "  ·  Rem " + remaining-str + "  ·  ETA " + eta-str + "  ·  " + filament-str; font-size: 12px; color: Theme.text-muted; vertical-alignment: center; }
+                        if print-state == "PRINTING" || print-state == "PAUSED": Text { text: progress-pct; font-size: 13px; font-weight: 700; color: state-color; vertical-alignment: center; }
+                        if print-state == "PRINTING" || print-state == "PAUSED": Text { text: "·  " + layer-str + "  ·  Rem " + remaining-str + "  ·  ETA " + eta-str + "  ·  " + filament-str; font-size: 12px; color: Theme.text-muted; vertical-alignment: center; }
 
                         if exclude-object-count > 1: ModernButton {
                             horizontal-stretch: 0;
@@ -596,9 +596,6 @@ export component CockpitView inherits Rectangle {
                                 pad-x: 9px; pad-y: 3px; font-sz: 10.5px;
                                 clicked => { root.hide-temp-spam = !root.hide-temp-spam; root.toggle-temp-filter(root.hide-temp-spam); }
                             }
-                            ModernButton { label: "STATUS"; variant: "secondary"; pad-x: 9px; pad-y: 3px; font-sz: 10.5px; clicked => { root.send-gcode("STATUS"); } }
-                            ModernButton { label: "M105"; variant: "secondary"; pad-x: 9px; pad-y: 3px; font-sz: 10.5px; clicked => { root.send-gcode("M105"); } }
-                            if mmu-present: ModernButton { label: "MMU_STATUS"; variant: "secondary"; pad-x: 9px; pad-y: 3px; font-sz: 10.5px; clicked => { root.send-gcode("MMU_STATUS"); } }
                             ModernButton { label: "Clear"; variant: "secondary"; pad-x: 9px; pad-y: 3px; font-sz: 10.5px; clicked => { root.clear-console(); } }
                         }
 

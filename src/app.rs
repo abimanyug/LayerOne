@@ -477,7 +477,7 @@ impl Controller {
             .iter()
             .take(5)
             .map(|s| ExtraSensorItem {
-                name: s.name.clone().into(),
+                name: s.name.to_uppercase().into(),
                 temp: format!("{:.1}°", s.temperature).into(),
                 temp_val: s.temperature,
             })
