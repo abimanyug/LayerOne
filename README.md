@@ -9,6 +9,10 @@
   Built in pure Rust + Slint 1.9 with interactive 3D bed mesh, Happy Hare v3/v4 MMU, Shake&amp;Tune, high-FPS webcam, and KDE Plasma 6 integration.
 </p>
 
+<p align="center">
+  <img src="assets/screenshot-cockpit.png" alt="LayerOne Cockpit Screenshot" width="100%" />
+</p>
+
 ---
 
 ## Highlights
