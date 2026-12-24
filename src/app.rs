@@ -1,0 +1,3872 @@
+//! Slint application controller bridging Moonraker WebSocket/REST, Happy Hare v4 MMU,
+//! MJPEG camera, First-Boot Setup, and KDE Plasma 6 theme/tray/notifications.
+
+use crate::camera::{spawn_camera_stream, CameraStatus, CameraTransform};
+use crate::chart::render_thermal_chart;
+use crate::config::{AppConfig, PrinterProfile, ThemePreference};
+use crate::heightmap::{
+    map_2d_uv_to_bed_xy, render_colorbar, render_exclude_map, render_heightmap_interactive,
+    HeightmapOptions, HeightmapView,
+};
+use crate::kde::{detect_kde_theme, send_notification, KdeThemeInfo, TrayHandle};
+use crate::moonraker::{spawn_worker, MoonrakerCommand, MoonrakerEvent};
+use crate::state::{
+    format_bytes, format_duration, format_eta, is_temp_spam_line, ConnectionState, ConsoleKind,
+    ExcludeObjectEntry, ExtraFan, ExtraSensor, FilamentSensor, MmuGate, MmuState, OutputPin,
+    PrinterState, ScrewTiltEntry, MAX_TEMP_HISTORY,
+};
+use chrono::{Local, TimeZone};
+use serde_json::Value;
+use slint::{Color, ComponentHandle, Image, ModelRc, SharedString, Timer, TimerMode, VecModel};
+use std::cell::RefCell;
+use std::collections::VecDeque;
+use std::rc::Rc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
+use std::time::Duration;
+use tokio::sync::mpsc;
+
+slint::include_modules!();
+
+#[derive(Debug, Clone)]
+enum ConfirmAction {
+    EmergencyStop,
+    CancelPrint,
+    StartPrint(String),
+    DeleteFile(String),
+    ExcludeObject(String),
+    RemoveMesh(String),
+    SaveConfig,
+    HostReboot,
+    HostShutdown,
+}
+
+struct Controller {
+    config: AppConfig,
+    kde_theme: KdeThemeInfo,
+    tray: TrayHandle,
+    state: PrinterState,
+    url_override: Option<String>,
+    active_base_url: String,
+    cmd_tx: mpsc::UnboundedSender<MoonrakerCommand>,
+    evt_rx: mpsc::UnboundedReceiver<MoonrakerEvent>,
+    cam_task: Option<tokio::task::JoinHandle<()>>,
+    cam_status: CameraStatus,
+    cam_live: bool,
+    editing_profile_id: Option<String>,
+    files_search: String,
+    files_sort_mode: i32,
+    macro_search: String,
+    console_history: Vec<String>,
+    console_hist_idx: Option<usize>,
+    hide_temp_spam: bool,
+    ttg_draft: Vec<i32>,
+    pending_modal: Option<ConfirmAction>,
+    toast_ttl: u8,
+    sample_counter: u8,
+    ui_dirty: bool,
+    chart_dirty: bool,
+    mesh_dirty: bool,
+    exclude_dirty: bool,
+    thumb_dirty: bool,
+    hm_opts: HeightmapOptions,
+    colorbar_dark: Option<bool>,
+}
+
+impl Controller {
+    fn compute_base_url(&self) -> String {
+        if let Some(u) = &self.url_override {
+            return AppConfig::normalize_url(u);
+        }
+        AppConfig::normalize_url(&self.config.active_profile().url)
+    }
+
+    fn is_dark(&self) -> bool {
+        match self.config.theme {
+            ThemePreference::FollowKde => self.kde_theme.is_dark,
+            ThemePreference::Dark => true,
+            ThemePreference::Light => false,
+        }
+    }
+
+    fn apply_theme(&self, win: &AppWindow) {
+        let theme = win.global::<Theme>();
+        theme.set_dark_mode(self.is_dark());
+        let [r, g, b] = self.kde_theme.accent_rgb;
+        theme.set_accent(Color::from_rgb_u8(r, g, b));
+    }
+
+    fn render_heightmap_now(&mut self, win: &AppWindow) {
+        if self.state.bed_mesh.matrix.is_empty() {
+            return;
+        }
+        self.hm_opts.dark_mode = self.is_dark();
+        self.hm_opts.bed_x = self.config.bed_size_x;
+        self.hm_opts.bed_y = self.config.bed_size_y;
+        let ha = self.state.homed_axes.to_lowercase();
+        self.hm_opts.toolhead_xy = if ha.contains('x') && ha.contains('y') {
+            Some([self.state.pos_x, self.state.pos_y])
+        } else {
+            None
+        };
+        let (img, hover) = render_heightmap_interactive(&self.state.bed_mesh, &self.hm_opts);
+        win.set_heightmap_image(img);
+        if hover.active {
+            win.set_mesh_hover_str(
+                format!(
+                    "X {:.1} mm  ·  Y {:.1} mm  ·  Z {:+.3} mm   (Δmean {:+.3} · pt [{},{}])",
+                    hover.x_mm, hover.y_mm, hover.z_mm, hover.delta_mean, hover.col, hover.row
+                )
+                .into(),
+            );
+        } else {
+            win.set_mesh_hover_str("".into());
+        }
+    }
+
+    fn apply_active_profile(&mut self, _win: &AppWindow) {
+        self.stop_camera();
+        self.state = PrinterState::default();
+        self.cam_live = false;
+
+        let prof = self.config.active_profile();
+        let base_url = self.compute_base_url();
+        self.active_base_url = base_url.clone();
+
+        let _ = self.cmd_tx.send(MoonrakerCommand::Configure {
+            base_url,
+            api_key: prof.api_key,
+            custom_webcam_url: prof.webcam_url,
+        });
+        self.ui_dirty = true;
+        self.chart_dirty = true;
+    }
+
+    fn start_camera(&mut self, win: &AppWindow) {
+        self.stop_camera();
+        if self.state.webcam_stream_url.is_empty() {
+            return;
+        }
+        let w_frame = win.as_weak();
+        let w_status = win.as_weak();
+        let ui_busy = Arc::new(AtomicBool::new(false));
+        let transform = CameraTransform {
+            flip_h: self.state.webcam_flip_h,
+            flip_v: self.state.webcam_flip_v,
+            rotation: self.state.webcam_rotation,
+        };
+        let handle = spawn_camera_stream(
+            self.state.webcam_stream_url.clone(),
+            self.state.webcam_snapshot_url.clone(),
+            transform,
+            move |buf, fps, mode| {
+                // Drop frame if UI thread hasn't consumed the previous one yet
+                if ui_busy.swap(true, Ordering::AcqRel) {
+                    return;
+                }
+                let w = w_frame.clone();
+                let busy = Arc::clone(&ui_busy);
+                let _ = slint::invoke_from_event_loop(move || {
+                    if let Some(win) = w.upgrade() {
+                        win.set_cam_image(Image::from_rgb8(buf));
+                        if !win.get_cam_live() {
+                            win.set_cam_live(true);
+                        }
+                        if fps > 0 {
+                            win.set_cam_fps_str(format!("{mode} · {fps} FPS").into());
+                        } else {
+                            win.set_cam_fps_str(mode.into());
+                        }
+                    }
+                    busy.store(false, Ordering::Release);
+                });
+            },
+            move |st| {
+                let w = w_status.clone();
+                let _ = slint::invoke_from_event_loop(move || {
+                    if let Some(win) = w.upgrade() {
+                        match st {
+                            CameraStatus::Connecting => {
+                                win.set_cam_live(false);
+                                win.set_cam_status("Connecting to camera…".into());
+                            }
+                            CameraStatus::Streaming => {
+                                win.set_cam_live(true);
+                                win.set_cam_status("Live".into());
+                            }
+                            CameraStatus::Error(e) => {
+                                win.set_cam_live(false);
+                                win.set_cam_status(e.into());
+                            }
+                            CameraStatus::Idle => {
+                                win.set_cam_live(false);
+                                win.set_cam_status("Camera idle".into());
+                            }
+                        }
+                    }
+                });
+            },
+        );
+        self.cam_task = Some(handle);
+        self.cam_status = CameraStatus::Connecting;
+        self.cam_live = false;
+    }
+
+    fn stop_camera(&mut self) {
+        if let Some(h) = self.cam_task.take() {
+            h.abort();
+        }
+        self.cam_status = CameraStatus::Idle;
+    }
+
+    fn toast(&mut self, win: &AppWindow, msg: impl Into<String>) {
+        win.set_toast_text(SharedString::from(msg.into()));
+        self.toast_ttl = 30;
+    }
+
+    fn sync_profiles_ui(&self, win: &AppWindow) {
+        let items: Vec<ProfileItem> = self
+            .config
+            .profiles
+            .iter()
+            .map(|p| ProfileItem {
+                id: p.id.clone().into(),
+                name: p.name.clone().into(),
+                url: p.url.clone().into(),
+                active: p.id == self.config.active_profile_id,
+            })
+            .collect();
+        win.set_profiles(ModelRc::new(VecModel::from(items)));
+        win.set_active_profile_name(self.config.active_profile().name.into());
+    }
+
+    fn sync_files_ui(&self, win: &AppWindow) {
+        let q = self.files_search.trim().to_lowercase();
+        let mut filtered: Vec<&crate::state::GcodeFile> = self
+            .state
+            .files
+            .iter()
+            .filter(|f| q.is_empty() || f.path.to_lowercase().contains(&q))
+            .collect();
+        match self.files_sort_mode {
+            1 => filtered.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase())),
+            2 => filtered.sort_by(|a, b| b.size.cmp(&a.size)),
+            _ => filtered.sort_by(|a, b| {
+                b.modified
+                    .partial_cmp(&a.modified)
+                    .unwrap_or(std::cmp::Ordering::Equal)
+            }),
+        }
+        let items: Vec<GcodeFileItem> = filtered
+            .into_iter()
+            .map(|f| {
+                let date_str = if f.modified > 0.0 {
+                    Local
+                        .timestamp_opt(f.modified as i64, 0)
+                        .single()
+                        .map(|dt| dt.format("%Y-%m-%d %H:%M").to_string())
+                        .unwrap_or_default()
+                } else {
+                    String::new()
+                };
+                GcodeFileItem {
+                    path: f.path.clone().into(),
+                    name: f.name.clone().into(),
+                    size_str: format_bytes(f.size).into(),
+                    date_str: date_str.into(),
+                }
+            })
+            .collect();
+        win.set_files(ModelRc::new(VecModel::from(items)));
+    }
+
+    fn sync_ui(&mut self, win: &AppWindow) {
+        let dark = self.is_dark();
+        let st = &self.state;
+        let prof = self.config.active_profile();
+
+        if st.print_state == "printing" {
+            let pct = (st.progress * 100.0).round() as u32;
+            win.set_window_title(format!("LayerOne — {} ({pct}%)", prof.name).into());
+        } else {
+            win.set_window_title(format!("LayerOne — {}", prof.name).into());
+        }
+
+        // Top bar status dot
+        let dot_col = match &st.connection {
+            ConnectionState::Connected => {
+                if st.mmu.is_paused {
+                    Color::from_rgb_u8(244, 63, 94)
+                } else if st.klippy_state == "ready" {
+                    Color::from_rgb_u8(52, 211, 153)
+                } else {
+                    Color::from_rgb_u8(251, 191, 36)
+                }
+            }
+            ConnectionState::Connecting => Color::from_rgb_u8(251, 191, 36),
+            ConnectionState::Disconnected | ConnectionState::Error(_) => {
+                Color::from_rgb_u8(244, 63, 94)
+            }
+        };
+        win.set_status_dot_color(dot_col);
+        win.set_connected(st.connection.is_connected());
+
+        // Connection & Klippy status banner (show whenever disconnected or Klipper != ready)
+        let show_banner = !st.connection.is_connected() || st.klippy_state != "ready";
+        win.set_show_connection_banner(show_banner);
+        if show_banner {
+            let msg = match &st.connection {
+                ConnectionState::Connecting => {
+                    format!("Connecting to Moonraker at {}…", self.active_base_url)
+                }
+                ConnectionState::Error(e) => {
+                    format!("Cannot reach {} ({e})", self.active_base_url)
+                }
+                ConnectionState::Disconnected => format!("Offline ({})", self.active_base_url),
+                ConnectionState::Connected => {
+                    if st.klippy_message.is_empty() {
+                        format!("Klipper state: {}", st.klippy_state)
+                    } else {
+                        format!("Klipper {}: {}", st.klippy_state, st.klippy_message)
+                    }
+                }
+            };
+            win.set_connection_banner(msg.into());
+        }
+
+        // Job strip
+        let eff_prog = st.effective_progress();
+        let (eff_cur_layer, eff_tot_layer) = st.effective_layers();
+        let is_busy = st.print_state == "standby" && st.idle_timeout_state == "Printing";
+        let title_str = if !st.filename.is_empty() {
+            st.filename.as_str()
+        } else if is_busy {
+            "Busy — Executing Macro / Homing"
+        } else if st.connection.is_connected() {
+            "Idle — Ready to Print"
+        } else {
+            "Printer Offline"
+        };
+        win.set_job_title(title_str.into());
+        win.set_display_message(st.display_message.clone().into());
+        if self.thumb_dirty {
+            if let Some(bytes) = &st.thumbnail_bytes {
+                if let Ok(img) = image::load_from_memory(bytes) {
+                    let rgba = img.to_rgba8();
+                    let (w, h) = rgba.dimensions();
+                    let buf = slint::SharedPixelBuffer::<slint::Rgba8Pixel>::clone_from_slice(
+                        &rgba.into_raw(),
+                        w,
+                        h,
+                    );
+                    win.set_job_thumbnail(Image::from_rgba8(buf));
+                    win.set_has_job_thumbnail(true);
+                } else {
+                    win.set_has_job_thumbnail(false);
+                }
+            } else {
+                win.set_has_job_thumbnail(false);
+            }
+            self.thumb_dirty = false;
+        }
+        win.set_print_state(
+            if is_busy {
+                "BUSY".into()
+            } else {
+                st.print_state.to_uppercase().into()
+            },
+        );
+        let state_col = if is_busy {
+            Color::from_rgb_u8(251, 191, 36)
+        } else {
+            match st.print_state.as_str() {
+                "printing" => {
+                    let [r, g, b] = self.kde_theme.accent_rgb;
+                    Color::from_rgb_u8(r, g, b)
+                }
+                "paused" => Color::from_rgb_u8(251, 191, 36),
+                "complete" => Color::from_rgb_u8(52, 211, 153),
+                "error" => Color::from_rgb_u8(244, 63, 94),
+                _ => Color::from_rgb_u8(139, 151, 168),
+            }
+        };
+        win.set_state_color(state_col);
+        win.set_progress(eff_prog);
+        win.set_progress_pct(format!("{}%", (eff_prog * 100.0).round() as u32).into());
+        win.set_layer_str(
+            if eff_tot_layer > 0 {
+                format!("L {eff_cur_layer}/{eff_tot_layer}")
+            } else {
+                "L --".into()
+            }
+            .into(),
+        );
+        win.set_remaining_str(format_duration(st.remaining_seconds()).into());
+        win.set_eta_str(format_eta(st.remaining_seconds()).into());
+        win.set_filament_str(format!("{:.1}m", st.filament_used_mm / 1000.0).into());
+
+        // Toolhead & Tuning (display gcode_position in Move-To inputs like Mainsail)
+        win.set_pos_x_str(format!("{:.1}", st.gcode_pos[0]).into());
+        win.set_pos_y_str(format!("{:.1}", st.gcode_pos[1]).into());
+        win.set_pos_z_str(format!("{:.2}", st.gcode_pos[2]).into());
+        let ha_lower = st.homed_axes.to_lowercase();
+        win.set_homed_x(ha_lower.contains('x'));
+        win.set_homed_y(ha_lower.contains('y'));
+        win.set_homed_z(ha_lower.contains('z'));
+        win.set_is_homed(!st.homed_axes.is_empty());
+        win.set_steppers_enabled(st.steppers_enabled);
+        win.set_can_extrude(st.can_extrude);
+        win.set_mmu_can_send(
+            st.klippy_state == "ready"
+                && st.print_state != "printing"
+                && st.idle_timeout_state != "Printing",
+        );
+        win.set_save_config_pending(st.save_config_pending);
+        win.set_has_z_tilt(st.has_z_tilt);
+        win.set_z_tilt_applied(st.z_tilt_applied);
+        win.set_has_qgl(st.has_qgl);
+        win.set_qgl_applied(st.qgl_applied);
+        win.set_has_shaketune(st.has_shaketune);
+        win.set_has_sb_leds(st.has_sb_leds);
+        win.set_homed_str(
+            if st.homed_axes.is_empty() {
+                "UNHOMED".into()
+            } else {
+                format!("HOMED {}", st.homed_axes.to_uppercase())
+            }
+            .into(),
+        );
+        win.set_z_offset_str(format!("{:+.3} mm", st.z_offset).into());
+        win.set_fan_pct((st.fan_speed * 100.0).round());
+        win.set_speed_pct((st.speed_factor * 100.0).round());
+        win.set_flow_pct((st.extrude_factor * 100.0).round());
+
+        // Live Print Motion Telemetry (Velocity, Accel, SCV, PA, Volumetric Flow)
+        let vel_disp = if st.live_velocity > 0.5 {
+            format!("{:.0} / {:.0}", st.live_velocity, st.max_velocity)
+        } else {
+            format!("{:.0}", st.max_velocity)
+        };
+        win.set_live_vel_str(format!("{vel_disp} mm/s").into());
+        win.set_live_accel_str(format!("{:.0} mm/s²", st.max_accel).into());
+        win.set_live_scv_str(format!("{:.1} mm/s", st.square_corner_velocity).into());
+        win.set_live_pa_str(format!("{:.3}", st.pressure_advance).into());
+        let vol_flow = (st.live_extruder_velocity.max(0.0) * 2.40528).max(0.0);
+        win.set_live_flow_str(format!("{vol_flow:.1} mm³/s").into());
+
+        // Normalized gantry coordinates
+        win.set_norm_x((st.pos_x / self.config.bed_size_x.max(1.0)).clamp(0.0, 1.0));
+        win.set_norm_y((st.pos_y / self.config.bed_size_y.max(1.0)).clamp(0.0, 1.0));
+        win.set_norm_z((st.pos_z / 250.0).clamp(0.0, 1.0));
+
+        // Temperatures
+        win.set_ext_temp(st.extruder_temp);
+        win.set_ext_temp_str(format!("{:.1}°", st.extruder_temp).into());
+        win.set_ext_target_str(format!("/ {:.0}°C", st.extruder_target).into());
+        win.set_ext_power(st.extruder_power.clamp(0.0, 1.0));
+        win.set_ext_power_str(format!("{:.0}%", st.extruder_power * 100.0).into());
+
+        win.set_bed_temp(st.bed_temp);
+        win.set_bed_temp_str(format!("{:.1}°", st.bed_temp).into());
+        win.set_bed_target_str(format!("/ {:.0}°C", st.bed_target).into());
+        win.set_bed_power(st.bed_power.clamp(0.0, 1.0));
+        win.set_bed_power_str(format!("{:.0}%", st.bed_power * 100.0).into());
+
+        let extras: Vec<ExtraSensorItem> = st
+            .extra_sensors
+            .iter()
+            .take(5)
+            .map(|s| ExtraSensorItem {
+                name: s.name.clone().into(),
+                temp: format!("{:.1}°", s.temperature).into(),
+                temp_val: s.temperature,
+            })
+            .collect();
+        win.set_extra_sensors(ModelRc::new(VecModel::from(extras)));
+
+        if self.chart_dirty {
+            let ext_vec: Vec<f32> = st.extruder_history.iter().copied().collect();
+            let bed_vec: Vec<f32> = st.bed_history.iter().copied().collect();
+            let (img, y_max) = render_thermal_chart(
+                &ext_vec,
+                st.extruder_target,
+                &bed_vec,
+                st.bed_target,
+                dark,
+            );
+            win.set_chart_image(img);
+            win.set_chart_max_str(format!("{y_max:.0}°").into());
+            win.set_chart_mid_str(format!("{:.0}°", y_max * 0.5).into());
+            self.chart_dirty = false;
+        }
+
+        // Console lines (last 60, optionally filtering Klipper temp-polling spam)
+        let lines: Vec<ConsoleLineItem> = st
+            .console
+            .iter()
+            .filter(|l| {
+                if !self.hide_temp_spam {
+                    return true;
+                }
+                !is_temp_spam_line(&l.text)
+            })
+            .rev()
+            .take(60)
+            .collect::<Vec<_>>()
+            .into_iter()
+            .rev()
+            .map(|l| {
+                let (has_custom, custom_col) = match l.custom_rgb {
+                    Some([r, g, b]) => (
+                        true,
+                        legible_color([r as f32 / 255.0, g as f32 / 255.0, b as f32 / 255.0], dark),
+                    ),
+                    None => (false, Color::from_rgb_u8(255, 255, 255)),
+                };
+                ConsoleLineItem {
+                    time: l.time.clone().into(),
+                    text: l.text.clone().into(),
+                    kind: match l.kind {
+                        ConsoleKind::Recv => 0,
+                        ConsoleKind::Send => 1,
+                        ConsoleKind::Info => 2,
+                        ConsoleKind::Error => 3,
+                        ConsoleKind::Warning => 4,
+                        ConsoleKind::Accent => 5,
+                    },
+                    bold: l.bold,
+                    has_custom_color: has_custom,
+                    custom_color: custom_col,
+                }
+            })
+            .collect();
+        win.set_console_lines(ModelRc::new(VecModel::from(lines)));
+
+        // Camera name (live/status/image are pushed directly by the camera stream callback)
+        win.set_webcam_name(st.webcam_name.to_uppercase().into());
+
+        // Happy Hare v4 MMU
+        let mmu = &st.mmu;
+        win.set_mmu_present(mmu.present);
+        if !mmu.present && win.get_active_page() == 1 {
+            win.set_active_page(0);
+        }
+        win.set_mmu_paused(mmu.is_paused);
+        win.set_mmu_pause_reason(mmu.reason_for_pause.clone().into());
+        win.set_mmu_has_blobifier(mmu.has_blobifier);
+        win.set_mmu_has_cutter(mmu.has_cutter);
+        let unit_base = if mmu.current_unit.is_empty() {
+            "Happy Hare v4 MMU".to_string()
+        } else {
+            mmu.current_unit.clone()
+        };
+        let unit_label = if mmu.happy_hare_version.is_empty() {
+            unit_base
+        } else {
+            format!("{unit_base} · v{}", mmu.happy_hare_version)
+        };
+        win.set_mmu_unit_name(unit_label.into());
+        let tool_badge = if mmu.active_tool >= 0 {
+            format!("T{} · G{}", mmu.active_tool, mmu.active_gate)
+        } else if mmu.active_gate == -2 {
+            "BYPASS".into()
+        } else {
+            "NONE".into()
+        };
+        win.set_mmu_tool_badge(tool_badge.into());
+        let rgb = mmu.active_gate_color();
+        let raw_col = Color::from_rgb_u8(
+            (rgb[0] * 255.0) as u8,
+            (rgb[1] * 255.0) as u8,
+            (rgb[2] * 255.0) as u8,
+        );
+        let leg_col = legible_color(rgb, dark);
+        win.set_mmu_swatch_color(raw_col);
+        win.set_mmu_active_color(leg_col);
+        win.set_mmu_status_sub(format!("{} · {}", mmu.action, mmu.filament_pos_label()).into());
+        let mut enc_parts = vec![
+            format!("Encoder: {:.1} mm", mmu.filament_position_mm),
+            format!("Swaps: {}", mmu.num_toolchanges),
+        ];
+        if !mmu.selector_grip.is_empty() {
+            enc_parts.push(format!("Grip: {}", mmu.selector_grip));
+        }
+        if mmu.extruder_filament_remaining > 0.0 {
+            enc_parts.push(format!("Extruder: {:.1} mm", mmu.extruder_filament_remaining));
+        }
+        if !mmu.last_toolchange.is_empty() {
+            enc_parts.push(format!("Last: {}", mmu.last_toolchange));
+        }
+        win.set_mmu_encoder_str(enc_parts.join("  ·  ").into());
+        win.set_mmu_filament_pos(mmu.filament_pos);
+        win.set_mmu_bowden_progress(mmu.bowden_progress);
+        win.set_mmu_endless_spool(mmu.endless_spool_enabled);
+
+        let sensors: Vec<MmuSensorItem> = mmu
+            .sensors
+            .iter()
+            .map(|(n, trig)| MmuSensorItem {
+                name: n.clone().into(),
+                triggered: *trig,
+            })
+            .collect();
+        win.set_mmu_sensors(ModelRc::new(VecModel::from(sensors)));
+
+        let gates: Vec<MmuGateItem> = mmu
+            .gates
+            .iter()
+            .map(|g| {
+                let tools = mmu.tools_for_gate(g.index);
+                let tool_label = if tools.is_empty() {
+                    "Unmapped".to_string()
+                } else {
+                    tools
+                        .iter()
+                        .map(|t| format!("T{t}"))
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                };
+                let first_tool = tools.first().map(|&t| t as i32).unwrap_or(-1);
+                let gc = Color::from_rgb_u8(
+                    (g.color_rgb[0] * 255.0) as u8,
+                    (g.color_rgb[1] * 255.0) as u8,
+                    (g.color_rgb[2] * 255.0) as u8,
+                );
+                let lgc = legible_color(g.color_rgb, dark);
+                let spool_label = if g.spool_id > 0 {
+                    format!("Spool #{}", g.spool_id)
+                } else {
+                    "No Spool ID".into()
+                };
+                MmuGateItem {
+                    index: g.index as i32,
+                    label: format!("G{}", g.index).into(),
+                    material: g.material.clone().into(),
+                    name: if g.name.is_empty() {
+                        if g.status == 0 {
+                            "Empty Slot".into()
+                        } else {
+                            "Unnamed".into()
+                        }
+                    } else {
+                        g.name.clone().into()
+                    },
+                    status_label: g.status_label().into(),
+                    status: g.status,
+                    color: gc,
+                    legible_color: lgc,
+                    active: mmu.active_gate == g.index as i32,
+                    tool_label: tool_label.into(),
+                    spool_label: spool_label.into(),
+                    temp: g.temperature,
+                    endless_group: g.endless_spool_group,
+                    first_tool,
+                }
+            })
+            .collect();
+        win.set_mmu_gates(ModelRc::new(VecModel::from(gates)));
+
+        // Macros (excluding Klipper rename_existing overrides + filtered by search query) & Power Devices
+        let mq = self.macro_search.trim().to_lowercase();
+        let macro_list: Vec<SharedString> = st
+            .macros
+            .iter()
+            .filter(|m| !st.rename_existing_macros.contains(&m.to_lowercase()))
+            .filter(|m| mq.is_empty() || m.to_lowercase().contains(&mq))
+            .map(|m| m.clone().into())
+            .collect();
+        win.set_macros(ModelRc::new(VecModel::from(macro_list)));
+
+        let is_printing = st.print_state == "printing";
+        let pdevs: Vec<PowerDeviceItem> = st
+            .power_devices
+            .iter()
+            .map(|d| PowerDeviceItem {
+                name: d.device.clone().into(),
+                on: d.status == "on",
+                locked: d.locked_while_printing && is_printing,
+            })
+            .collect();
+        win.set_power_devices(ModelRc::new(VecModel::from(pdevs)));
+
+        // Output Pins, Extra Fans & Live Machine Limits
+        let pins: Vec<OutputPinItem> = st
+            .output_pins
+            .iter()
+            .map(|pin| OutputPinItem {
+                key: pin.key.clone().into(),
+                name: pin.name.clone().into(),
+                value: (pin.value * 100.0).round(),
+                is_pwm: pin.is_pwm,
+            })
+            .collect();
+        win.set_output_pins(ModelRc::new(VecModel::from(pins)));
+
+        let efans: Vec<ExtraFanItem> = st
+            .extra_fans
+            .iter()
+            .map(|f| ExtraFanItem {
+                key: f.key.clone().into(),
+                name: f.name.clone().into(),
+                speed: (f.speed * 100.0).round(),
+                controllable: f.controllable,
+            })
+            .collect();
+        win.set_extra_fans(ModelRc::new(VecModel::from(efans)));
+
+        let fsens: Vec<FilamentSensorItem> = st
+            .filament_sensors
+            .iter()
+            .map(|s| FilamentSensorItem {
+                name: s.name.clone().into(),
+                display_name: s.display_name.clone().into(),
+                detected: s.detected,
+                enabled: s.enabled,
+            })
+            .collect();
+        win.set_filament_sensors(ModelRc::new(VecModel::from(fsens)));
+
+        win.set_max_velocity(st.max_velocity);
+        win.set_max_accel(st.max_accel);
+        win.set_scv(st.square_corner_velocity);
+        win.set_pressure_advance(st.pressure_advance);
+        win.set_retract_length(st.retract_length);
+        win.set_retract_speed(st.retract_speed);
+
+        // TTG Map (keep draft synced if empty)
+        let active_ttg = if self.ttg_draft.len() == st.mmu.ttg_map.len() && !self.ttg_draft.is_empty() {
+            &self.ttg_draft
+        } else {
+            &st.mmu.ttg_map
+        };
+        let ttg_items: Vec<TtgMapItem> = active_ttg
+            .iter()
+            .enumerate()
+            .map(|(tool, &gate)| {
+                let rgb = st
+                    .mmu
+                    .gates
+                    .get(gate.max(0) as usize)
+                    .map(|g| g.color_rgb)
+                    .unwrap_or([0.24, 0.68, 0.91]);
+                TtgMapItem {
+                    tool: tool as i32,
+                    gate,
+                    color: legible_color(rgb, dark),
+                }
+            })
+            .collect();
+        win.set_mmu_ttg_map(ModelRc::new(VecModel::from(ttg_items)));
+
+        // Bed Mesh / Heightmap
+        let has_mesh = !st.bed_mesh.matrix.is_empty();
+        let has_interp = !st.bed_mesh.mesh_matrix.is_empty() && !st.bed_mesh.probed_matrix.is_empty();
+        win.set_has_mesh(has_mesh);
+        win.set_mesh_has_interpolated(has_interp);
+        win.set_mesh_is_preview(st.bed_mesh.is_preview_only);
+        win.set_mesh_profile(
+            if st.bed_mesh.profile_name.is_empty() {
+                "None".into()
+            } else {
+                st.bed_mesh.profile_name.clone()
+            }
+            .into(),
+        );
+        win.set_mesh_min(format!("{:+.3}", st.bed_mesh.min_z).into());
+        win.set_mesh_max(format!("{:+.3}", st.bed_mesh.max_z).into());
+        win.set_mesh_variance(format!("{:.3} mm", st.bed_mesh.variance).into());
+
+        let (rating_lbl, rating_tier) = st.bed_mesh.flatness_rating();
+        win.set_mesh_rating(rating_lbl.into());
+        win.set_mesh_rating_tier(rating_tier as i32);
+
+        if has_mesh {
+            let (bmin, bmax) = st
+                .bed_mesh
+                .effective_bounds(self.config.bed_size_x, self.config.bed_size_y);
+            let active_mat = if self.hm_opts.use_mesh_matrix && !st.bed_mesh.mesh_matrix.is_empty() {
+                &st.bed_mesh.mesh_matrix
+            } else if !self.hm_opts.use_mesh_matrix && !st.bed_mesh.probed_matrix.is_empty() {
+                &st.bed_mesh.probed_matrix
+            } else {
+                &st.bed_mesh.matrix
+            };
+            let rows = active_mat.len();
+            let cols = active_mat.first().map(|r| r.len()).unwrap_or(0);
+            win.set_mesh_grid_info(
+                format!(
+                    "{cols}×{rows}  ·  [{:.0},{:.0}]→[{:.0},{:.0}] mm",
+                    bmin[0], bmin[1], bmax[0], bmax[1]
+                )
+                .into(),
+            );
+            win.set_mesh_mean_str(format!("{:+.3} mm", st.bed_mesh.mean_z).into());
+            win.set_mesh_stddev_str(format!("σ {:.3} mm", st.bed_mesh.std_dev).into());
+
+            let tx = st.bed_mesh.tilt_x;
+            win.set_mesh_tilt_x_str(format!("{:+.3} mm", tx).into());
+            win.set_mesh_tilt_x_warn(tx.abs() > 0.08);
+            win.set_mesh_tilt_x_hint(
+                if tx > 0.035 {
+                    "Right high"
+                } else if tx < -0.035 {
+                    "Left high"
+                } else {
+                    "Level"
+                }
+                .into(),
+            );
+
+            let ty = st.bed_mesh.tilt_y;
+            win.set_mesh_tilt_y_str(format!("{:+.3} mm", ty).into());
+            win.set_mesh_tilt_y_warn(ty.abs() > 0.08);
+            win.set_mesh_tilt_y_hint(
+                if ty > 0.035 {
+                    "Rear high"
+                } else if ty < -0.035 {
+                    "Front high"
+                } else {
+                    "Level"
+                }
+                .into(),
+            );
+
+            win.set_mesh_peak_str(
+                format!(
+                    "▲ {:+.3} @ ({:.0},{:.0})",
+                    st.bed_mesh.max_z, st.bed_mesh.max_pos[0], st.bed_mesh.max_pos[1]
+                )
+                .into(),
+            );
+            win.set_mesh_valley_str(
+                format!(
+                    "▼ {:+.3} @ ({:.0},{:.0})",
+                    st.bed_mesh.min_z, st.bed_mesh.min_pos[0], st.bed_mesh.min_pos[1]
+                )
+                .into(),
+            );
+
+            let abs_max = st.bed_mesh.min_z.abs().max(st.bed_mesh.max_z.abs()).max(0.05);
+            win.set_mesh_scale_top(format!("+{:.3}", abs_max).into());
+            win.set_mesh_scale_bot(format!("-{:.3}", abs_max).into());
+        }
+
+        let mprofs: Vec<SharedString> = st.bed_mesh.profiles.iter().map(|s| s.clone().into()).collect();
+        win.set_mesh_profiles(ModelRc::new(VecModel::from(mprofs)));
+        if self.colorbar_dark != Some(dark) {
+            win.set_heightmap_colorbar(render_colorbar(dark));
+            self.colorbar_dark = Some(dark);
+        }
+        if self.mesh_dirty && has_mesh {
+            self.hm_opts.dark_mode = dark;
+            self.hm_opts.bed_x = self.config.bed_size_x;
+            self.hm_opts.bed_y = self.config.bed_size_y;
+            let ha = st.homed_axes.to_lowercase();
+            self.hm_opts.toolhead_xy = if ha.contains('x') && ha.contains('y') {
+                Some([st.pos_x, st.pos_y])
+            } else {
+                None
+            };
+            let (img, _) = render_heightmap_interactive(&st.bed_mesh, &self.hm_opts);
+            win.set_heightmap_image(img);
+            self.mesh_dirty = false;
+        }
+
+        // Visual Screws Tilt
+        let sc_items: Vec<ScrewTiltItem> = st
+            .screws_tilt
+            .iter()
+            .map(|s| ScrewTiltItem {
+                name: s.name.clone().into(),
+                is_base: s.is_base,
+                direction: s.direction.clone().into(),
+                amount: s.amount.clone().into(),
+            })
+            .collect();
+        win.set_screws_tilt_items(ModelRc::new(VecModel::from(sc_items)));
+
+        // Exclude Object
+        let eo_items: Vec<ExcludeObjectItem> = st
+            .exclude_object
+            .objects
+            .iter()
+            .map(|o| ExcludeObjectItem {
+                name: o.name.clone().into(),
+                current: st.exclude_object.current_object.as_deref() == Some(o.name.as_str()),
+                excluded: st.exclude_object.excluded_objects.iter().any(|e| e == &o.name),
+            })
+            .collect();
+        win.set_exclude_objects(ModelRc::new(VecModel::from(eo_items)));
+        if self.exclude_dirty {
+            if st.exclude_object.objects.is_empty() {
+                win.set_exclude_map_image(Image::default());
+            } else {
+                let bx = if st.has_axis_bounds {
+                    (st.axis_max[0] - st.axis_min[0]).max(10.0)
+                } else {
+                    self.config.bed_size_x
+                };
+                let by = if st.has_axis_bounds {
+                    (st.axis_max[1] - st.axis_min[1]).max(10.0)
+                } else {
+                    self.config.bed_size_y
+                };
+                win.set_exclude_map_image(render_exclude_map(&st.exclude_object, bx, by, dark));
+            }
+            self.exclude_dirty = false;
+        }
+
+        let svcs: Vec<SharedString> = st
+            .available_services
+            .iter()
+            .map(|s| s.clone().into())
+            .collect();
+        win.set_available_services(ModelRc::new(VecModel::from(svcs)));
+
+        // Host Telemetry, Updates & Print History
+        win.set_cpu_pct(st.host_stats.cpu_usage);
+        win.set_cpu_str(format!("{:.1}%", st.host_stats.cpu_usage).into());
+        let mem_frac = if st.host_stats.mem_total_mb > 0 {
+            st.host_stats.mem_used_mb as f32 / st.host_stats.mem_total_mb as f32
+        } else {
+            0.0
+        };
+        win.set_mem_frac(mem_frac.clamp(0.0, 1.0));
+        win.set_mem_str(
+            format!(
+                "{} / {} MB",
+                st.host_stats.mem_used_mb, st.host_stats.mem_total_mb
+            )
+            .into(),
+        );
+        win.set_host_temp_str(format!("{:.1} °C", st.host_stats.host_temp).into());
+
+        let upd_items: Vec<UpdateItem> = st
+            .updates
+            .iter()
+            .map(|u| UpdateItem {
+                name: u.name.clone().into(),
+                current: u.current_version.clone().into(),
+                remote: u.remote_version.clone().into(),
+                needs_update: u.needs_update,
+            })
+            .collect();
+        win.set_updates(ModelRc::new(VecModel::from(upd_items)));
+
+        let warns: Vec<SharedString> = st
+            .server_warnings
+            .iter()
+            .map(|w| w.clone().into())
+            .collect();
+        win.set_server_warnings(ModelRc::new(VecModel::from(warns)));
+
+        let jq_items: Vec<QueuedJobItem> = st
+            .job_queue
+            .iter()
+            .map(|j| QueuedJobItem {
+                job_id: j.job_id.clone().into(),
+                filename: j.filename.clone().into(),
+            })
+            .collect();
+        win.set_job_queue(ModelRc::new(VecModel::from(jq_items)));
+        win.set_queue_state(st.job_queue_state.clone().into());
+
+        win.set_total_jobs_str(st.history_totals.total_jobs.to_string().into());
+        win.set_total_hours_str(format!("{:.1}h", st.history_totals.total_print_time / 3600.0).into());
+        win.set_total_filament_str(
+            format!("{:.0} m", st.history_totals.total_filament_mm / 1000.0).into(),
+        );
+        let success_str = if st.history_jobs.is_empty() {
+            "--".to_string()
+        } else {
+            let ok_cnt = st
+                .history_jobs
+                .iter()
+                .filter(|j| j.status.eq_ignore_ascii_case("completed"))
+                .count();
+            let pct = ((ok_cnt as f64 / st.history_jobs.len() as f64) * 100.0).round() as u32;
+            format!("{pct}%")
+        };
+        win.set_success_rate_str(success_str.into());
+        let hist_items: Vec<HistoryJobItem> = st
+            .history_jobs
+            .iter()
+            .map(|j| {
+                let dstr = if j.start_time > 0.0 {
+                    Local
+                        .timestamp_opt(j.start_time as i64, 0)
+                        .single()
+                        .map(|dt| dt.format("%Y-%m-%d %H:%M").to_string())
+                        .unwrap_or_default()
+                } else {
+                    String::new()
+                };
+                HistoryJobItem {
+                    filename: j.filename.clone().into(),
+                    status: j.status.to_uppercase().into(),
+                    duration_str: format_duration(j.print_duration).into(),
+                    filament_str: format!("{:.1} m", j.filament_used_mm / 1000.0).into(),
+                    date_str: dstr.into(),
+                }
+            })
+            .collect();
+        win.set_history_jobs(ModelRc::new(VecModel::from(hist_items)));
+
+        // Tray update
+        self.update_tray();
+    }
+
+    fn update_tray(&self) {
+        let st = &self.state;
+        if !st.connection.is_connected() {
+            self.tray.update("LayerOne".into(), "Offline".into());
+            return;
+        }
+        let pct = (st.progress * 100.0).round() as u32;
+        let ext = format!("{:.0}/{:.0}°C", st.extruder_temp, st.extruder_target);
+        let bed = format!("{:.0}/{:.0}°C", st.bed_temp, st.bed_target);
+        let mmu_tag = if st.mmu.present && st.mmu.active_tool >= 0 {
+            format!(" · T{}", st.mmu.active_tool)
+        } else {
+            String::new()
+        };
+        if st.print_state == "printing" || st.print_state == "paused" {
+            self.tray.update(
+                format!("LayerOne — {} ({pct}%)", st.print_state),
+                format!("{} · E:{ext} · B:{bed}{mmu_tag}", st.filename),
+            );
+        } else {
+            self.tray.update(
+                format!("LayerOne — {}", st.print_state),
+                format!("E:{ext} · B:{bed}{mmu_tag}"),
+            );
+        }
+    }
+
+    fn drain_events(&mut self, win: &AppWindow) {
+        while let Ok(evt) = self.evt_rx.try_recv() {
+            self.ui_dirty = true;
+            match evt {
+                MoonrakerEvent::ConnectionChanged(conn) => {
+                    self.state.connection = conn;
+                }
+                MoonrakerEvent::KlippyReset => {
+                    self.state.reset_klippy_session();
+                    self.mesh_dirty = true;
+                    self.exclude_dirty = true;
+                }
+                MoonrakerEvent::KlippyInfo { state, message } => {
+                    self.state.klippy_state = state;
+                    self.state.klippy_message = message;
+                }
+                MoonrakerEvent::StatusPatch(patch) => {
+                    self.apply_status_patch(&patch);
+                }
+                MoonrakerEvent::GcodeStoreLoaded(entries) => {
+                    if self.state.console.len() <= 2 {
+                        for (time_str, kind, text) in entries {
+                            self.state.push_console_at(time_str, kind, text);
+                        }
+                        win.set_console_scroll_seq(win.get_console_scroll_seq().wrapping_add(1));
+                    }
+                }
+                MoonrakerEvent::AvailableServicesUpdated(svcs) => {
+                    self.state.available_services = svcs;
+                }
+                MoonrakerEvent::TempHistory {
+                    ext,
+                    ext_target,
+                    bed,
+                    bed_target,
+                } => {
+                    if !ext.is_empty() {
+                        self.state.extruder_history = VecDeque::from(ext);
+                    }
+                    if !ext_target.is_empty() {
+                        self.state.extruder_target_history = VecDeque::from(ext_target);
+                    }
+                    if !bed.is_empty() {
+                        self.state.bed_history = VecDeque::from(bed);
+                    }
+                    if !bed_target.is_empty() {
+                        self.state.bed_target_history = VecDeque::from(bed_target);
+                    }
+                    self.chart_dirty = true;
+                }
+                MoonrakerEvent::ConsoleLine { kind, text } => {
+                    if let Some(entry) = parse_screws_tilt_line(&text) {
+                        if entry.is_base {
+                            self.state.screws_tilt.clear();
+                        }
+                        if let Some(existing) = self
+                            .state
+                            .screws_tilt
+                            .iter_mut()
+                            .find(|s| s.name == entry.name)
+                        {
+                            *existing = entry;
+                        } else {
+                            self.state.screws_tilt.push(entry);
+                        }
+                    }
+                    self.state.push_console(kind, text);
+                    win.set_console_scroll_seq(win.get_console_scroll_seq().wrapping_add(1));
+                }
+                MoonrakerEvent::FilesUpdated(files) => {
+                    self.state.files = files;
+                    self.sync_files_ui(win);
+                }
+                MoonrakerEvent::MacrosUpdated(macros) => {
+                    self.state.mmu.has_blobifier = macros.iter().any(|m| {
+                        let u = m.to_uppercase();
+                        u == "BLOBIFIER_CLEAN" || u == "BLOBIFIER_PARK"
+                    });
+                    self.state.mmu.has_cutter = macros.iter().any(|m| {
+                        let u = m.to_uppercase();
+                        u == "SERVO_CUTTER_ACTION" || u.contains("CUTTER")
+                    });
+                    if macros
+                        .iter()
+                        .any(|m| m.eq_ignore_ascii_case("set_nozzle_leds_on"))
+                    {
+                        self.state.has_sb_leds = true;
+                    }
+                    self.state.has_shaketune = macros.iter().any(|m| {
+                        m.eq_ignore_ascii_case("axes_shaper_calibration")
+                            || m.eq_ignore_ascii_case("compare_belts_responses")
+                    });
+                    self.state.macros = macros;
+                }
+                MoonrakerEvent::PowerDevicesUpdated(devs) => {
+                    self.state.power_devices = devs;
+                }
+                MoonrakerEvent::PowerDeviceChanged { device, status } => {
+                    if let Some(d) = self
+                        .state
+                        .power_devices
+                        .iter_mut()
+                        .find(|d| d.device == device)
+                    {
+                        d.status = status;
+                    }
+                }
+                MoonrakerEvent::FileMetadata {
+                    estimated_time,
+                    layer_count,
+                    gcode_start_byte,
+                    gcode_end_byte,
+                    filament_total,
+                    object_height,
+                    first_layer_height,
+                    layer_height,
+                    thumbnail,
+                } => {
+                    if let Some(est) = estimated_time {
+                        self.state.estimated_time = est;
+                    }
+                    if let Some(lc) = layer_count {
+                        if self.state.total_layers == 0 {
+                            self.state.total_layers = lc;
+                        }
+                    }
+                    if let Some(sb) = gcode_start_byte {
+                        self.state.gcode_start_byte = sb;
+                    }
+                    if let Some(eb) = gcode_end_byte {
+                        self.state.gcode_end_byte = eb;
+                    }
+                    if let Some(ft) = filament_total {
+                        self.state.filament_total_mm = ft;
+                    }
+                    if let Some(oh) = object_height {
+                        self.state.object_height = oh;
+                    }
+                    if let Some(flh) = first_layer_height {
+                        self.state.first_layer_height = flh;
+                    }
+                    if let Some(lh) = layer_height {
+                        self.state.layer_height = lh;
+                    }
+                    self.state.thumbnail_bytes = thumbnail;
+                    self.thumb_dirty = true;
+                }
+                MoonrakerEvent::WebcamDiscovered {
+                    name,
+                    stream_url,
+                    snapshot_url,
+                    flip_h,
+                    flip_v,
+                    rotation,
+                } => {
+                    let changed = self.state.webcam_stream_url != stream_url
+                        || self.state.webcam_flip_h != flip_h
+                        || self.state.webcam_flip_v != flip_v
+                        || self.state.webcam_rotation != rotation;
+                    self.state.webcam_name = name;
+                    self.state.webcam_stream_url = stream_url;
+                    self.state.webcam_snapshot_url = snapshot_url;
+                    self.state.webcam_flip_h = flip_h;
+                    self.state.webcam_flip_v = flip_v;
+                    self.state.webcam_rotation = rotation;
+                    if win.get_active_page() == 0
+                        && !win.get_show_gantry()
+                        && (self.cam_task.is_none() || changed)
+                    {
+                        self.start_camera(win);
+                    }
+                }
+                MoonrakerEvent::HistoryUpdated { jobs, totals } => {
+                    self.state.history_jobs = jobs;
+                    self.state.history_totals = totals;
+                }
+                MoonrakerEvent::UpdatesUpdated(updates) => {
+                    self.state.updates = updates;
+                }
+                MoonrakerEvent::HostStatsUpdated(stats) => {
+                    self.state.host_stats = stats;
+                }
+                MoonrakerEvent::ServerWarningsUpdated(warnings) => {
+                    self.state.server_warnings = warnings;
+                }
+                MoonrakerEvent::JobQueueUpdated { jobs, queue_state } => {
+                    if let Some(list) = jobs {
+                        self.state.job_queue = list;
+                    }
+                    self.state.job_queue_state = queue_state;
+                }
+                MoonrakerEvent::Toast(msg) => {
+                    self.toast(win, msg);
+                }
+            }
+        }
+    }
+
+    fn apply_status_patch(&mut self, status: &Value) {
+        if let Some(wh) = status.get("webhooks") {
+            if let Some(s) = wh.get("state").and_then(|v| v.as_str()) {
+                self.state.klippy_state = s.to_string();
+            }
+            if let Some(m) = wh.get("state_message").and_then(|v| v.as_str()) {
+                self.state.klippy_message = m.to_string();
+            }
+        }
+
+        if let Some(ps) = status.get("print_stats") {
+            if let Some(new_state) = ps.get("state").and_then(|v| v.as_str()) {
+                if new_state != self.state.print_state {
+                    let old = self.state.print_state.clone();
+                    self.handle_print_transition(&old, new_state);
+                    self.state.print_state = new_state.to_string();
+                }
+            }
+            if let Some(fname) = ps.get("filename").and_then(|v| v.as_str()) {
+                if fname != self.state.filename {
+                    self.state.filename = fname.to_string();
+                    self.state.estimated_time = 0.0;
+                    self.state.progress = 0.0;
+                    self.state.display_progress = 0.0;
+                    self.state.file_position = 0;
+                    self.state.gcode_start_byte = 0;
+                    self.state.gcode_end_byte = 0;
+                    self.state.filament_total_mm = 0.0;
+                    self.state.object_height = 0.0;
+                    self.state.first_layer_height = 0.0;
+                    self.state.layer_height = 0.0;
+                    self.state.current_layer = 0;
+                    self.state.total_layers = 0;
+                    self.state.thumbnail_bytes = None;
+                    self.thumb_dirty = true;
+                }
+            }
+            if let Some(v) = ps.get("print_duration").and_then(|v| v.as_f64()) {
+                self.state.print_duration = v;
+            }
+            if let Some(v) = ps.get("total_duration").and_then(|v| v.as_f64()) {
+                self.state.total_duration = v;
+            }
+            if let Some(v) = ps.get("filament_used").and_then(|v| v.as_f64()) {
+                self.state.filament_used_mm = v;
+            }
+            if let Some(info) = ps.get("info") {
+                if let Some(cl) = info.get("current_layer").and_then(|v| v.as_u64()) {
+                    self.state.current_layer = cl as u32;
+                }
+                if let Some(tl) = info.get("total_layer").and_then(|v| v.as_u64()) {
+                    self.state.total_layers = tl as u32;
+                }
+            }
+        }
+
+        if let Some(vsd) = status.get("virtual_sdcard") {
+            if let Some(p) = vsd.get("progress").and_then(|v| v.as_f64()) {
+                self.state.progress = p as f32;
+            }
+            if let Some(fp) = vsd.get("file_position").and_then(|v| v.as_u64()) {
+                self.state.file_position = fp;
+            }
+        }
+
+        if let Some(ds) = status.get("display_status") {
+            if let Some(m) = ds.get("message").and_then(|v| v.as_str()) {
+                self.state.display_message = m.to_string();
+            }
+            if let Some(p) = ds.get("progress").and_then(|v| v.as_f64()) {
+                self.state.display_progress = p as f32;
+            }
+        }
+
+        if let Some(it) = status.get("idle_timeout") {
+            if let Some(s) = it.get("state").and_then(|v| v.as_str()) {
+                self.state.idle_timeout_state = s.to_string();
+            }
+        }
+
+        if let Some(gc) = status.get("gcode") {
+            if let Some(cmds) = gc.get("commands").and_then(|v| v.as_object()) {
+                self.state.has_z_offset_apply_probe = cmds.contains_key("Z_OFFSET_APPLY_PROBE");
+            }
+        }
+
+        if let Some(ext) = status.get("extruder") {
+            if let Some(t) = ext.get("temperature").and_then(|v| v.as_f64()) {
+                self.state.extruder_temp = t as f32;
+            }
+            if let Some(t) = ext.get("target").and_then(|v| v.as_f64()) {
+                self.state.extruder_target = t as f32;
+            }
+            if let Some(p) = ext.get("power").and_then(|v| v.as_f64()) {
+                self.state.extruder_power = p as f32;
+            }
+            if let Some(pa) = ext.get("pressure_advance").and_then(|v| v.as_f64()) {
+                self.state.pressure_advance = pa as f32;
+            }
+            if let Some(ce) = ext.get("can_extrude").and_then(|v| v.as_bool()) {
+                self.state.can_extrude = ce;
+            }
+        }
+
+        if let Some(fr) = status.get("firmware_retraction") {
+            if let Some(l) = fr.get("retract_length").and_then(|v| v.as_f64()) {
+                self.state.retract_length = l as f32;
+            }
+            if let Some(s) = fr.get("retract_speed").and_then(|v| v.as_f64()) {
+                self.state.retract_speed = s as f32;
+            }
+        }
+
+        if let Some(bm) = status.get("bed_mesh") {
+            let bx = if self.state.has_axis_bounds {
+                (self.state.axis_max[0] - self.state.axis_min[0]).max(10.0)
+            } else {
+                self.config.bed_size_x
+            };
+            let by = if self.state.has_axis_bounds {
+                (self.state.axis_max[1] - self.state.axis_min[1]).max(10.0)
+            } else {
+                self.config.bed_size_y
+            };
+            parse_bed_mesh_patch_with_bed(&mut self.state.bed_mesh, bm, bx, by);
+            self.mesh_dirty = true;
+        }
+
+        if let Some(eo) = status.get("exclude_object") {
+            parse_exclude_object_patch(&mut self.state.exclude_object, eo);
+            self.exclude_dirty = true;
+        }
+
+        if let Some(bed) = status.get("heater_bed") {
+            if let Some(t) = bed.get("temperature").and_then(|v| v.as_f64()) {
+                self.state.bed_temp = t as f32;
+            }
+            if let Some(t) = bed.get("target").and_then(|v| v.as_f64()) {
+                self.state.bed_target = t as f32;
+            }
+            if let Some(p) = bed.get("power").and_then(|v| v.as_f64()) {
+                self.state.bed_power = p as f32;
+            }
+        }
+
+        if let Some(cf) = status.get("configfile") {
+            if let Some(pending) = cf.get("save_config_pending").and_then(|v| v.as_bool()) {
+                self.state.save_config_pending = pending;
+            }
+            if let Some(settings) = cf.get("settings").and_then(|v| v.as_object()) {
+                // Detect Z-offset save target (probe:z_virtual_endstop -> Z_OFFSET_APPLY_PROBE)
+                let kin = settings
+                    .get("printer")
+                    .and_then(|p| p.get("kinematics"))
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("cartesian");
+                let z_stepper_key = match kin {
+                    "delta" => "stepper_a",
+                    "generic_cartesian" => "carriage carriage_z",
+                    _ => "stepper_z",
+                };
+                if let Some(ep) = settings
+                    .get(z_stepper_key)
+                    .and_then(|s| s.get("endstop_pin"))
+                    .and_then(|v| v.as_str())
+                {
+                    let compact: String = ep.chars().filter(|c| !c.is_whitespace()).collect();
+                    self.state.z_offset_uses_probe = compact.contains("probe:z_virtual_endstop");
+                }
+                // Heater min/max temp & extruder max_extrude_only_distance
+                if let Some(ext_cfg) = settings.get("extruder") {
+                    if let Some(v) = ext_cfg.get("min_temp").and_then(|v| v.as_f64()) {
+                        self.state.extruder_min_temp = v as f32;
+                    }
+                    if let Some(v) = ext_cfg.get("max_temp").and_then(|v| v.as_f64()) {
+                        self.state.extruder_max_temp = v as f32;
+                    }
+                    if let Some(v) = ext_cfg
+                        .get("max_extrude_only_distance")
+                        .and_then(|v| v.as_f64())
+                    {
+                        self.state.max_extrude_only_distance = v as f32;
+                    }
+                }
+                if let Some(bed_cfg) = settings.get("heater_bed") {
+                    if let Some(v) = bed_cfg.get("min_temp").and_then(|v| v.as_f64()) {
+                        self.state.bed_min_temp = v as f32;
+                    }
+                    if let Some(v) = bed_cfg.get("max_temp").and_then(|v| v.as_f64()) {
+                        self.state.bed_max_temp = v as f32;
+                    }
+                }
+                // Screws tilt friendly names (screw1_name, screw2_name, ...)
+                if let Some(st_cfg) = settings
+                    .get("screws_tilt_adjust")
+                    .and_then(|v| v.as_object())
+                {
+                    for (sk, sv) in st_cfg {
+                        if let Some(base) = sk.strip_suffix("_name") {
+                            if let Some(name) = sv.as_str() {
+                                self.state
+                                    .screw_names
+                                    .insert(base.to_string(), name.to_string());
+                            }
+                        }
+                    }
+                }
+                // Output pins (pwm & scale) + gcode_macro rename_existing filter
+                for (sk, sv) in settings {
+                    if let Some(pin_name) = sk.strip_prefix("output_pin ") {
+                        let is_pwm = sv.get("pwm").and_then(|v| v.as_bool()).unwrap_or(false);
+                        let scale = sv
+                            .get("scale")
+                            .and_then(|v| v.as_f64())
+                            .unwrap_or(1.0)
+                            .max(0.001) as f32;
+                        self.state
+                            .pin_configs
+                            .insert(pin_name.to_lowercase(), (is_pwm, scale));
+                        if let Some(ep) = self
+                            .state
+                            .output_pins
+                            .iter_mut()
+                            .find(|p| p.key.eq_ignore_ascii_case(pin_name))
+                        {
+                            ep.is_pwm = is_pwm;
+                            ep.scale = scale;
+                        }
+                    } else if let Some(mac_name) = sk.strip_prefix("gcode_macro ") {
+                        if sv.get("rename_existing").is_some() {
+                            self.state
+                                .rename_existing_macros
+                                .insert(mac_name.to_lowercase());
+                        }
+                    }
+                }
+            }
+        }
+
+        if let Some(se) = status.get("stepper_enable") {
+            if let Some(steppers) = se.get("steppers").and_then(|v| v.as_object()) {
+                self.state.steppers_enabled = steppers.values().any(|v| v.as_bool() == Some(true));
+            }
+        }
+
+        if let Some(zt) = status.get("z_tilt").or_else(|| status.get("z_tilt_ng")) {
+            self.state.has_z_tilt = true;
+            if let Some(applied) = zt.get("applied").and_then(|v| v.as_bool()) {
+                self.state.z_tilt_applied = applied;
+            }
+        }
+
+        if let Some(qgl) = status.get("quad_gantry_level") {
+            self.state.has_qgl = true;
+            if let Some(applied) = qgl.get("applied").and_then(|v| v.as_bool()) {
+                self.state.qgl_applied = applied;
+            }
+        }
+
+        if let Some(sta) = status.get("screws_tilt_adjust") {
+            if let Some(err) = sta.get("error").and_then(|v| v.as_bool()) {
+                self.state.screws_tilt_error = err;
+            }
+            if let Some(entries) = parse_screws_tilt_object(sta, &self.state.screw_names) {
+                if !entries.is_empty() {
+                    self.state.screws_tilt = entries;
+                }
+            }
+        }
+
+        if let Some(mm) = status.get("mmu_machine") {
+            parse_mmu_machine_patch(&mut self.state.mmu, mm);
+        }
+
+        if let Some(mmu_val) = status.get("mmu") {
+            let was_paused = self.state.mmu.is_paused;
+            parse_mmu_patch(&mut self.state.mmu, mmu_val);
+            if !was_paused && self.state.mmu.is_paused && self.config.notify_paused {
+                let reason = if self.state.mmu.reason_for_pause.is_empty() {
+                    "MMU requires attention".to_string()
+                } else {
+                    self.state.mmu.reason_for_pause.clone()
+                };
+                send_notification("Happy Hare MMU Paused", &reason, "dialog-warning", true);
+            }
+        }
+
+        if let Some(obj) = status.as_object() {
+            for (k, val) in obj {
+                if k.starts_with("temperature_sensor ")
+                    || k.starts_with("temperature_fan ")
+                    || k.starts_with("heater_generic ")
+                    || k.starts_with("temperature_probe ")
+                    || k.starts_with("temperature_host ")
+                {
+                    let raw_name = k.split_once(' ').map(|(_, n)| n).unwrap_or(k);
+                    let pretty = prettify_name(raw_name);
+                    let temp = val.get("temperature").and_then(|v| v.as_f64());
+                    let target = val.get("target").and_then(|v| v.as_f64());
+                    if let Some(existing) =
+                        self.state.extra_sensors.iter_mut().find(|s| s.key == *k)
+                    {
+                        if let Some(t) = temp {
+                            existing.temperature = t as f32;
+                        }
+                        if let Some(tg) = target {
+                            existing.target = tg as f32;
+                        }
+                    } else {
+                        let sensor = ExtraSensor {
+                            key: k.clone(),
+                            name: pretty,
+                            temperature: temp.unwrap_or(0.0) as f32,
+                            target: target.unwrap_or(0.0) as f32,
+                        };
+                        if k.starts_with("temperature_probe ") {
+                            self.state.extra_sensors.insert(0, sensor);
+                        } else {
+                            self.state.extra_sensors.push(sensor);
+                        }
+                    }
+                } else if let Some(raw_name) = k
+                    .strip_prefix("filament_switch_sensor ")
+                    .or_else(|| k.strip_prefix("filament_motion_sensor "))
+                {
+                    let detected = val.get("filament_detected").and_then(|v| v.as_bool());
+                    let enabled = val.get("enabled").and_then(|v| v.as_bool());
+                    if let Some(existing) = self
+                        .state
+                        .filament_sensors
+                        .iter_mut()
+                        .find(|s| s.name == raw_name)
+                    {
+                        if let Some(d) = detected {
+                            existing.detected = d;
+                        }
+                        if let Some(e) = enabled {
+                            existing.enabled = e;
+                        }
+                    } else {
+                        self.state.filament_sensors.push(FilamentSensor {
+                            name: raw_name.to_string(),
+                            display_name: prettify_name(raw_name),
+                            detected: detected.unwrap_or(false),
+                            enabled: enabled.unwrap_or(true),
+                        });
+                    }
+                } else if let Some(raw_name) = k.strip_prefix("output_pin ") {
+                    if raw_name.starts_with('_') {
+                        continue;
+                    }
+                    let v = val.get("value").and_then(|v| v.as_f64()).unwrap_or(0.0) as f32;
+                    let (is_pwm, scale) = self
+                        .state
+                        .pin_configs
+                        .get(&raw_name.to_lowercase())
+                        .copied()
+                        .unwrap_or((false, 1.0));
+                    let pretty = prettify_name(raw_name);
+                    if let Some(ep) = self.state.output_pins.iter_mut().find(|p| p.key == raw_name) {
+                        ep.value = v;
+                        ep.is_pwm = is_pwm;
+                        ep.scale = scale;
+                    } else {
+                        self.state.output_pins.push(OutputPin {
+                            key: raw_name.to_string(),
+                            name: pretty,
+                            value: v,
+                            is_pwm,
+                            scale,
+                        });
+                    }
+                } else if k.starts_with("fan_generic ")
+                    || k.starts_with("heater_fan ")
+                    || k.starts_with("controller_fan ")
+                {
+                    let controllable = k.starts_with("fan_generic ");
+                    let raw_name = k.split_once(' ').map(|(_, n)| n).unwrap_or(k);
+                    if raw_name.starts_with('_') {
+                        continue;
+                    }
+                    let speed = val.get("speed").and_then(|v| v.as_f64()).unwrap_or(0.0) as f32;
+                    let pretty = prettify_name(raw_name);
+                    if let Some(ef) = self.state.extra_fans.iter_mut().find(|f| f.key == raw_name) {
+                        ef.speed = speed;
+                    } else {
+                        self.state.extra_fans.push(ExtraFan {
+                            key: raw_name.to_string(),
+                            name: pretty,
+                            speed,
+                            controllable,
+                        });
+                    }
+                }
+            }
+        }
+
+        if let Some(fan) = status.get("fan") {
+            if let Some(s) = fan.get("speed").and_then(|v| v.as_f64()) {
+                self.state.fan_speed = s as f32;
+            }
+        }
+
+        if let Some(mr) = status.get("motion_report") {
+            if let Some(lv) = mr.get("live_velocity").and_then(|v| v.as_f64()) {
+                self.state.live_velocity = lv as f32;
+            }
+            if let Some(ev) = mr.get("live_extruder_velocity").and_then(|v| v.as_f64()) {
+                self.state.live_extruder_velocity = ev as f32;
+            }
+        }
+
+        if let Some(th) = status.get("toolhead") {
+            if let Some(pos) = th.get("position").and_then(|v| v.as_array()) {
+                if pos.len() >= 3 {
+                    self.state.pos_x = pos[0].as_f64().unwrap_or(0.0) as f32;
+                    self.state.pos_y = pos[1].as_f64().unwrap_or(0.0) as f32;
+                    self.state.pos_z = pos[2].as_f64().unwrap_or(0.0) as f32;
+                }
+            }
+            if let Some(amin) = th.get("axis_minimum").and_then(|v| v.as_array()) {
+                if amin.len() >= 3 {
+                    self.state.axis_min = [
+                        amin[0].as_f64().unwrap_or(0.0) as f32,
+                        amin[1].as_f64().unwrap_or(0.0) as f32,
+                        amin[2].as_f64().unwrap_or(0.0) as f32,
+                    ];
+                    self.state.has_axis_bounds = true;
+                }
+            }
+            if let Some(amax) = th.get("axis_maximum").and_then(|v| v.as_array()) {
+                if amax.len() >= 3 {
+                    self.state.axis_max = [
+                        amax[0].as_f64().unwrap_or(235.0) as f32,
+                        amax[1].as_f64().unwrap_or(235.0) as f32,
+                        amax[2].as_f64().unwrap_or(250.0) as f32,
+                    ];
+                    self.state.has_axis_bounds = true;
+                }
+            }
+            if let Some(ha) = th.get("homed_axes").and_then(|v| v.as_str()) {
+                self.state.homed_axes = ha.to_string();
+            }
+            if let Some(mv) = th.get("max_velocity").and_then(|v| v.as_f64()) {
+                self.state.max_velocity = mv as f32;
+            }
+            if let Some(ma) = th.get("max_accel").and_then(|v| v.as_f64()) {
+                self.state.max_accel = ma as f32;
+            }
+            if let Some(scv) = th.get("square_corner_velocity").and_then(|v| v.as_f64()) {
+                self.state.square_corner_velocity = scv as f32;
+            }
+        }
+
+        if let Some(gm) = status.get("gcode_move") {
+            if let Some(sf) = gm.get("speed_factor").and_then(|v| v.as_f64()) {
+                self.state.speed_factor = sf as f32;
+            }
+            if let Some(ef) = gm.get("extrude_factor").and_then(|v| v.as_f64()) {
+                self.state.extrude_factor = ef as f32;
+            }
+            if let Some(gp) = gm.get("gcode_position").and_then(|v| v.as_array()) {
+                if gp.len() >= 3 {
+                    self.state.gcode_pos = [
+                        gp[0].as_f64().unwrap_or(0.0) as f32,
+                        gp[1].as_f64().unwrap_or(0.0) as f32,
+                        gp[2].as_f64().unwrap_or(0.0) as f32,
+                    ];
+                }
+            }
+            if let Some(ho) = gm.get("homing_origin").and_then(|v| v.as_array()) {
+                if ho.len() >= 3 {
+                    self.state.z_offset = ho[2].as_f64().unwrap_or(0.0) as f32;
+                }
+            }
+        }
+    }
+
+    fn handle_print_transition(&self, old: &str, new: &str) {
+        if old == "printing" && new == "complete" && self.config.notify_complete {
+            send_notification(
+                "Print Complete",
+                &format!("Finished printing {}.", self.state.filename),
+                "task-complete",
+                false,
+            );
+        } else if (old == "printing" || old == "paused")
+            && new == "error"
+            && self.config.notify_error
+        {
+            send_notification(
+                "Print Error",
+                &format!("Printer reported an error during {}.", self.state.filename),
+                "dialog-error",
+                true,
+            );
+        } else if old == "printing" && new == "paused" && self.config.notify_paused {
+            send_notification(
+                "Print Paused",
+                &format!("Print paused: {}.", self.state.filename),
+                "media-playback-pause",
+                false,
+            );
+        }
+    }
+}
+
+fn legible_color(rgb: [f32; 3], dark: bool) -> Color {
+    let lum = 0.2126 * rgb[0] + 0.7152 * rgb[1] + 0.0722 * rgb[2];
+    let (r, g, b) = if dark && lum < 0.25 {
+        (
+            (rgb[0] + 0.45).min(0.82),
+            (rgb[1] + 0.45).min(0.84),
+            (rgb[2] + 0.48).min(0.88),
+        )
+    } else if !dark && lum > 0.80 {
+        (
+            (rgb[0] * 0.55).max(0.25),
+            (rgb[1] * 0.55).max(0.25),
+            (rgb[2] * 0.55).max(0.25),
+        )
+    } else {
+        (rgb[0], rgb[1], rgb[2])
+    };
+    Color::from_rgb_u8((r * 255.0) as u8, (g * 255.0) as u8, (b * 255.0) as u8)
+}
+
+pub fn run(setup_flag: bool, url_override: Option<String>) -> Result<(), slint::PlatformError> {
+    let rt = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+        .expect("Failed to create Tokio runtime");
+    let _rt_guard = rt.enter();
+
+    let config_exists = AppConfig::exists();
+    let config = AppConfig::load();
+    let show_setup =
+        setup_flag || (!config_exists && !config.setup_completed && url_override.is_none());
+
+    let kde_theme = detect_kde_theme();
+    let tray = TrayHandle::spawn();
+    let (cmd_tx, evt_rx) = spawn_worker();
+
+    let win = AppWindow::new()?;
+    win.set_config_path(AppConfig::config_path().display().to_string().into());
+    win.set_show_setup(show_setup);
+
+    let active_prof = config.active_profile();
+    win.set_setup_name(active_prof.name.into());
+    win.set_setup_url(active_prof.url.into());
+    win.set_setup_api_key(active_prof.api_key.into());
+    win.set_setup_webcam(active_prof.webcam_url.into());
+    win.set_setup_bed_size(config.bed_size_x as i32);
+    win.set_theme_mode(match config.theme {
+        ThemePreference::FollowKde => 0,
+        ThemePreference::Dark => 1,
+        ThemePreference::Light => 2,
+    });
+    win.set_notify_complete(config.notify_complete);
+    win.set_notify_error(config.notify_error);
+    win.set_notify_paused(config.notify_paused);
+
+    let ctrl = Rc::new(RefCell::new(Controller {
+        config,
+        kde_theme,
+        tray,
+        state: PrinterState::default(),
+        url_override,
+        active_base_url: String::new(),
+        cmd_tx,
+        evt_rx,
+        cam_task: None,
+        cam_status: CameraStatus::Idle,
+        cam_live: false,
+        editing_profile_id: None,
+        files_search: String::new(),
+        files_sort_mode: 0,
+        macro_search: String::new(),
+        console_history: Vec::new(),
+        console_hist_idx: None,
+        hide_temp_spam: true,
+        ttg_draft: Vec::new(),
+        pending_modal: None,
+        toast_ttl: 0,
+        sample_counter: 0,
+        ui_dirty: true,
+        chart_dirty: true,
+        mesh_dirty: true,
+        exclude_dirty: true,
+        thumb_dirty: false,
+        hm_opts: HeightmapOptions::default(),
+        colorbar_dark: None,
+    }));
+
+    {
+        let mut c = ctrl.borrow_mut();
+        c.apply_theme(&win);
+        c.sync_profiles_ui(&win);
+        if !show_setup {
+            c.apply_active_profile(&win);
+        }
+        c.sync_ui(&win);
+    }
+
+    // Wire First-Boot Setup callbacks
+    {
+        let w = win.as_weak();
+        win.on_setup_test_connection(move || {
+            let Some(win) = w.upgrade() else { return };
+            let url = AppConfig::normalize_url(win.get_setup_url().as_str());
+            let api_key = win.get_setup_api_key().trim().to_string();
+            win.set_setup_test_state(1);
+            win.set_setup_test_message("Testing connection to Moonraker…".into());
+            let w2 = win.as_weak();
+            tokio::spawn(async move {
+                let res = probe_moonraker(url, api_key).await;
+                let _ = slint::invoke_from_event_loop(move || {
+                    if let Some(win) = w2.upgrade() {
+                        match res {
+                            Ok((host, state, has_mmu)) => {
+                                let mmu = if has_mmu { " · Happy Hare MMU detected" } else { "" };
+                                win.set_setup_test_state(2);
+                                win.set_setup_test_message(
+                                    format!("Connected to {host} (Klipper: {state}{mmu})").into(),
+                                );
+                            }
+                            Err(e) => {
+                                win.set_setup_test_state(3);
+                                win.set_setup_test_message(format!("Connection failed: {e}").into());
+                            }
+                        }
+                    }
+                });
+            });
+        });
+    }
+
+    {
+        let c = Rc::clone(&ctrl);
+        let w = win.as_weak();
+        win.on_setup_save_and_launch(move || {
+            let Some(win) = w.upgrade() else { return };
+            let mut ctrl = c.borrow_mut();
+            let name = {
+                let s = win.get_setup_name().trim().to_string();
+                if s.is_empty() { "My 3D Printer".into() } else { s }
+            };
+            let url = AppConfig::normalize_url(win.get_setup_url().as_str());
+            let api_key = win.get_setup_api_key().trim().to_string();
+            let webcam_url = win.get_setup_webcam().trim().to_string();
+            let bed = win.get_setup_bed_size().max(100) as f32;
+
+            let prof = PrinterProfile {
+                id: "default".into(),
+                name,
+                url,
+                api_key,
+                webcam_url,
+            };
+            if let Some(first) = ctrl.config.profiles.first_mut() {
+                *first = prof;
+            } else {
+                ctrl.config.profiles.push(prof);
+            }
+            ctrl.config.active_profile_id = ctrl.config.profiles[0].id.clone();
+            ctrl.config.bed_size_x = bed;
+            ctrl.config.bed_size_y = bed;
+            ctrl.config.setup_completed = true;
+            ctrl.config.save();
+
+            win.set_show_setup(false);
+            win.set_show_gantry(false);
+            ctrl.sync_profiles_ui(&win);
+            ctrl.apply_active_profile(&win);
+            ctrl.toast(&win, "Saved to ~/.config/layerone/config.json");
+        });
+    }
+
+    // Top bar & Navigation
+    {
+        let c = Rc::clone(&ctrl);
+        let w = win.as_weak();
+        win.on_page_selected(move |idx| {
+            let Some(win) = w.upgrade() else { return };
+            let mut ctrl = c.borrow_mut();
+            if idx == 0 && !win.get_show_gantry() {
+                if ctrl.cam_task.is_none() {
+                    ctrl.start_camera(&win);
+                }
+            } else {
+                ctrl.stop_camera();
+            }
+        });
+    }
+
+    {
+        let c = Rc::clone(&ctrl);
+        let w = win.as_weak();
+        win.on_cycle_profile(move || {
+            let Some(win) = w.upgrade() else { return };
+            let mut ctrl = c.borrow_mut();
+            if ctrl.config.profiles.len() <= 1 {
+                return;
+            }
+            let pos = ctrl
+                .config
+                .profiles
+                .iter()
+                .position(|p| p.id == ctrl.config.active_profile_id)
+                .unwrap_or(0);
+            let next = (pos + 1) % ctrl.config.profiles.len();
+            ctrl.config.active_profile_id = ctrl.config.profiles[next].id.clone();
+            ctrl.config.save();
+            ctrl.sync_profiles_ui(&win);
+            ctrl.apply_active_profile(&win);
+        });
+    }
+
+    {
+        let c = Rc::clone(&ctrl);
+        let w = win.as_weak();
+        win.on_reconnect(move || {
+            let Some(win) = w.upgrade() else { return };
+            let mut ctrl = c.borrow_mut();
+            let _ = ctrl.cmd_tx.send(MoonrakerCommand::Reconnect);
+            ctrl.toast(&win, "Reconnecting to Moonraker…");
+        });
+    }
+
+    // Print & Safety Controls
+    {
+        let c = Rc::clone(&ctrl);
+        win.on_pause_print(move || {
+            let _ = c.borrow().cmd_tx.send(MoonrakerCommand::PausePrint);
+        });
+    }
+    {
+        let c = Rc::clone(&ctrl);
+        win.on_resume_print(move || {
+            let _ = c.borrow().cmd_tx.send(MoonrakerCommand::ResumePrint);
+        });
+    }
+    {
+        let c = Rc::clone(&ctrl);
+        let w = win.as_weak();
+        win.on_request_cancel_print(move || {
+            let Some(win) = w.upgrade() else { return };
+            let mut ctrl = c.borrow_mut();
+            let fname = ctrl.state.filename.clone();
+            ctrl.pending_modal = Some(ConfirmAction::CancelPrint);
+            win.set_modal_title("Cancel Current Print?".into());
+            win.set_modal_body(format!("Are you sure you want to cancel \"{fname}\"?").into());
+            win.set_modal_confirm_label("Cancel Print".into());
+            win.set_modal_danger(true);
+            win.set_modal_visible(true);
+        });
+    }
+    {
+        let c = Rc::clone(&ctrl);
+        let w = win.as_weak();
+        win.on_request_start_print(move |path| {
+            let Some(win) = w.upgrade() else { return };
+            let mut ctrl = c.borrow_mut();
+            let p_str = path.to_string();
+            ctrl.pending_modal = Some(ConfirmAction::StartPrint(p_str.clone()));
+            win.set_modal_title("Start Print?".into());
+            win.set_modal_body(format!("Begin printing \"{p_str}\"?").into());
+            win.set_modal_confirm_label("Start Print".into());
+            win.set_modal_danger(false);
+            win.set_modal_visible(true);
+        });
+    }
+    {
+        let c = Rc::clone(&ctrl);
+        let w = win.as_weak();
+        win.on_request_estop(move || {
+            let Some(win) = w.upgrade() else { return };
+            c.borrow_mut().pending_modal = Some(ConfirmAction::EmergencyStop);
+            win.set_modal_title("Trigger Emergency Stop?".into());
+            win.set_modal_body("Immediately halts all heaters and motors via Klipper M112. Any active print will be lost.".into());
+            win.set_modal_confirm_label("Trigger Emergency Stop".into());
+            win.set_modal_danger(true);
+            win.set_modal_visible(true);
+        });
+    }
+    {
+        let c = Rc::clone(&ctrl);
+        let w = win.as_weak();
+        win.on_modal_dismiss(move || {
+            c.borrow_mut().pending_modal = None;
+            if let Some(win) = w.upgrade() {
+                win.set_modal_visible(false);
+            }
+        });
+    }
+    {
+        let c = Rc::clone(&ctrl);
+        let w = win.as_weak();
+        win.on_modal_accept(move || {
+            let Some(win) = w.upgrade() else { return };
+            win.set_modal_visible(false);
+            let mut ctrl = c.borrow_mut();
+            if let Some(action) = ctrl.pending_modal.take() {
+                match action {
+                    ConfirmAction::EmergencyStop => {
+                        let _ = ctrl.cmd_tx.send(MoonrakerCommand::EmergencyStop);
+                    }
+                    ConfirmAction::CancelPrint => {
+                        let _ = ctrl.cmd_tx.send(MoonrakerCommand::CancelPrint);
+                    }
+                    ConfirmAction::StartPrint(path) => {
+                        let _ = ctrl.cmd_tx.send(MoonrakerCommand::StartPrint(path));
+                        win.set_active_page(0);
+                    }
+                    ConfirmAction::DeleteFile(path) => {
+                        let _ = ctrl.cmd_tx.send(MoonrakerCommand::DeleteGcode(path));
+                    }
+                    ConfirmAction::ExcludeObject(name) => {
+                        let _ = ctrl
+                            .cmd_tx
+                            .send(MoonrakerCommand::SendGcode(format!("EXCLUDE_OBJECT NAME={name}")));
+                        ctrl.toast(&win, format!("Excluded {name}"));
+                    }
+                    ConfirmAction::RemoveMesh(prof) => {
+                        let clean = prof.replace('"', "");
+                        let _ = ctrl.cmd_tx.send(MoonrakerCommand::SendGcode(format!(
+                            "BED_MESH_PROFILE REMOVE=\"{clean}\""
+                        )));
+                        ctrl.toast(&win, format!("Removed bed mesh profile \"{clean}\""));
+                    }
+                    ConfirmAction::SaveConfig => {
+                        let _ = ctrl
+                            .cmd_tx
+                            .send(MoonrakerCommand::SendGcode("SAVE_CONFIG".into()));
+                        ctrl.toast(&win, "Saving config & restarting Klipper…");
+                    }
+                    ConfirmAction::HostReboot => {
+                        let _ = ctrl.cmd_tx.send(MoonrakerCommand::HostReboot);
+                    }
+                    ConfirmAction::HostShutdown => {
+                        let _ = ctrl.cmd_tx.send(MoonrakerCommand::HostShutdown);
+                    }
+                }
+            }
+        });
+    }
+
+    // Save Config, Delete file, Exclude object, Host Reboot/Shutdown modals
+    {
+        let c = Rc::clone(&ctrl);
+        let w = win.as_weak();
+        win.on_request_save_config(move || {
+            let Some(win) = w.upgrade() else { return };
+            c.borrow_mut().pending_modal = Some(ConfirmAction::SaveConfig);
+            win.set_modal_title("Save Configuration & Restart?".into());
+            win.set_modal_body(
+                "Write pending Klipper changes (Z-offset, bed mesh, PID, etc.) to printer.cfg and restart firmware now?"
+                    .into(),
+            );
+            win.set_modal_confirm_label("Save & Restart".into());
+            win.set_modal_danger(false);
+            win.set_modal_visible(true);
+        });
+    }
+    {
+        let c = Rc::clone(&ctrl);
+        let w = win.as_weak();
+        win.on_request_delete_file(move |path| {
+            let Some(win) = w.upgrade() else { return };
+            let p_str = path.to_string();
+            c.borrow_mut().pending_modal = Some(ConfirmAction::DeleteFile(p_str.clone()));
+            win.set_modal_title("Delete G-Code File?".into());
+            win.set_modal_body(format!("Permanently delete \"{p_str}\" from the printer?").into());
+            win.set_modal_confirm_label("Delete File".into());
+            win.set_modal_danger(true);
+            win.set_modal_visible(true);
+        });
+    }
+    {
+        let c = Rc::clone(&ctrl);
+        let w = win.as_weak();
+        win.on_request_exclude_object(move |name| {
+            let Some(win) = w.upgrade() else { return };
+            let n = name.to_string();
+            c.borrow_mut().pending_modal = Some(ConfirmAction::ExcludeObject(n.clone()));
+            win.set_modal_title("Exclude Object Mid-Print?".into());
+            win.set_modal_body(
+                format!("Stop printing \"{n}\" while continuing all other parts on the bed?")
+                    .into(),
+            );
+            win.set_modal_confirm_label("Exclude Object".into());
+            win.set_modal_danger(true);
+            win.set_modal_visible(true);
+        });
+    }
+    {
+        let c = Rc::clone(&ctrl);
+        let w = win.as_weak();
+        win.on_request_reboot(move || {
+            let Some(win) = w.upgrade() else { return };
+            c.borrow_mut().pending_modal = Some(ConfirmAction::HostReboot);
+            win.set_modal_title("Reboot Host?".into());
+            win.set_modal_body("Reboot the Raspberry Pi / Klipper host machine now?".into());
+            win.set_modal_confirm_label("Reboot".into());
+            win.set_modal_danger(true);
+            win.set_modal_visible(true);
+        });
+    }
+    {
+        let c = Rc::clone(&ctrl);
+        let w = win.as_weak();
+        win.on_request_shutdown(move || {
+            let Some(win) = w.upgrade() else { return };
+            c.borrow_mut().pending_modal = Some(ConfirmAction::HostShutdown);
+            win.set_modal_title("Shutdown Host?".into());
+            win.set_modal_body("Power off the Klipper host machine safely?".into());
+            win.set_modal_confirm_label("Shutdown".into());
+            win.set_modal_danger(true);
+            win.set_modal_visible(true);
+        });
+    }
+
+    // Happy Hare v4 Gate Map Editor & TTG Map callbacks
+    {
+        let c = Rc::clone(&ctrl);
+        let w = win.as_weak();
+        win.on_edit_gate(move |idx| {
+            let Some(win) = w.upgrade() else { return };
+            let ctrl = c.borrow();
+            if let Some(g) = ctrl.state.mmu.gates.get(idx as usize) {
+                let hex = format!(
+                    "{:02x}{:02x}{:02x}",
+                    (g.color_rgb[0] * 255.0) as u8,
+                    (g.color_rgb[1] * 255.0) as u8,
+                    (g.color_rgb[2] * 255.0) as u8
+                );
+                win.set_gate_edit_index(idx);
+                win.set_gate_edit_name(g.name.clone().into());
+                win.set_gate_edit_material(
+                    if g.material.is_empty() {
+                        "PLA".into()
+                    } else {
+                        g.material.clone()
+                    }
+                    .into(),
+                );
+                win.set_gate_edit_temp(
+                    if g.temperature > 0 {
+                        g.temperature.to_string()
+                    } else {
+                        "210".into()
+                    }
+                    .into(),
+                );
+                win.set_gate_edit_color_hex(hex.into());
+                win.set_gate_edit_status(g.status.clamp(-1, 2));
+                win.set_gate_edit_endless_group(g.endless_spool_group.max(0));
+                win.set_gate_editor_visible(true);
+            }
+        });
+    }
+    {
+        let c = Rc::clone(&ctrl);
+        let w = win.as_weak();
+        win.on_save_gate_edit(move || {
+            let Some(win) = w.upgrade() else { return };
+            let mut ctrl = c.borrow_mut();
+            let idx = win.get_gate_edit_index();
+            let name = win.get_gate_edit_name().trim().replace('"', "");
+            let mat = win.get_gate_edit_material().trim().replace('"', "");
+            let temp = win
+                .get_gate_edit_temp()
+                .trim()
+                .parse::<i32>()
+                .unwrap_or(210);
+            let hex = win
+                .get_gate_edit_color_hex()
+                .trim()
+                .trim_start_matches('#')
+                .replace('"', "");
+            let status = win.get_gate_edit_status();
+            let es_group = win.get_gate_edit_endless_group();
+
+            let cmd = format!(
+                "MMU_GATE_MAP GATE={idx} MATERIAL=\"{mat}\" TEMP={temp} COLOR=\"{hex}\" STATUS={status} NAME=\"{name}\" QUIET=1"
+            );
+            let _ = ctrl.cmd_tx.send(MoonrakerCommand::SendGcode(cmd));
+
+            // Only update Endless Spool groups if this gate's group actually changed
+            let group_changed = ctrl
+                .state
+                .mmu
+                .gates
+                .iter()
+                .find(|g| g.index as i32 == idx)
+                .map(|g| g.endless_spool_group != es_group)
+                .unwrap_or(false);
+            if group_changed && !ctrl.state.mmu.gates.is_empty() {
+                let groups: Vec<String> = ctrl
+                    .state
+                    .mmu
+                    .gates
+                    .iter()
+                    .map(|g| {
+                        if g.index as i32 == idx {
+                            es_group.to_string()
+                        } else {
+                            g.endless_spool_group.to_string()
+                        }
+                    })
+                    .collect();
+                if !groups.is_empty() {
+                    let gstr = groups.join(",");
+                    let _ = ctrl.cmd_tx.send(MoonrakerCommand::SendGcode(format!(
+                        "MMU_ENDLESS_SPOOL GROUPS=\"{gstr}\" QUIET=1"
+                    )));
+                }
+            }
+
+            win.set_gate_editor_visible(false);
+            ctrl.toast(&win, format!("Updated Gate {idx} via MMU_GATE_MAP"));
+        });
+    }
+    {
+        let c = Rc::clone(&ctrl);
+        win.on_cycle_ttg(move |tool| {
+            let mut ctrl = c.borrow_mut();
+            let n_gates = ctrl.state.mmu.gates.len().max(1) as i32;
+            if ctrl.ttg_draft.len() != ctrl.state.mmu.ttg_map.len() {
+                ctrl.ttg_draft = ctrl.state.mmu.ttg_map.clone();
+            }
+            if let Some(slot) = ctrl.ttg_draft.get_mut(tool as usize) {
+                *slot = (*slot + 1) % n_gates;
+                ctrl.ui_dirty = true;
+            }
+        });
+    }
+    {
+        let c = Rc::clone(&ctrl);
+        let w = win.as_weak();
+        win.on_apply_ttg(move || {
+            let Some(win) = w.upgrade() else { return };
+            let mut ctrl = c.borrow_mut();
+            let map = if ctrl.ttg_draft.is_empty() {
+                ctrl.state.mmu.ttg_map.clone()
+            } else {
+                ctrl.ttg_draft.clone()
+            };
+            if !map.is_empty() {
+                let s = map
+                    .iter()
+                    .map(|g| g.to_string())
+                    .collect::<Vec<_>>()
+                    .join(",");
+                let _ = ctrl
+                    .cmd_tx
+                    .send(MoonrakerCommand::SendGcode(format!("MMU_TTG_MAP MAP={s}")));
+                ctrl.toast(&win, format!("Applied TTG Map: {s}"));
+            }
+        });
+    }
+    {
+        let c = Rc::clone(&ctrl);
+        let w = win.as_weak();
+        win.on_reset_ttg(move || {
+            let Some(win) = w.upgrade() else { return };
+            let mut ctrl = c.borrow_mut();
+            let n = ctrl
+                .state
+                .mmu
+                .ttg_map
+                .len()
+                .max(ctrl.state.mmu.gates.len());
+            if n > 0 {
+                let map: Vec<i32> = (0..n as i32).collect();
+                let s = map
+                    .iter()
+                    .map(|g| g.to_string())
+                    .collect::<Vec<_>>()
+                    .join(",");
+                ctrl.ttg_draft = map;
+                ctrl.ui_dirty = true;
+                let _ = ctrl
+                    .cmd_tx
+                    .send(MoonrakerCommand::SendGcode(format!("MMU_TTG_MAP MAP={s}")));
+                ctrl.toast(&win, format!("Reset TTG Map 1:1 ({s})"));
+            }
+        });
+    }
+    {
+        let c = Rc::clone(&ctrl);
+        win.on_macro_search_changed(move |q| {
+            let mut ctrl = c.borrow_mut();
+            ctrl.macro_search = q.to_string();
+            ctrl.ui_dirty = true;
+        });
+    }
+
+    // Console temp-spam filter
+    {
+        let c = Rc::clone(&ctrl);
+        win.on_toggle_temp_filter(move |on| {
+            let mut ctrl = c.borrow_mut();
+            ctrl.hide_temp_spam = on;
+            ctrl.ui_dirty = true;
+        });
+    }
+
+    // Output Pins, Extra Fans, Limits, PA & Retraction
+    {
+        let c = Rc::clone(&ctrl);
+        win.on_set_output_pin(move |key, pct| {
+            let ctrl = c.borrow();
+            let (is_pwm, scale) = ctrl
+                .state
+                .output_pins
+                .iter()
+                .find(|p| p.key == key.as_str())
+                .map(|p| (p.is_pwm, p.scale))
+                .unwrap_or((false, 1.0));
+            let val = if is_pwm {
+                (pct / 100.0).clamp(0.0, 1.0) * scale
+            } else if pct >= 50.0 {
+                scale
+            } else {
+                0.0
+            };
+            let _ = ctrl.cmd_tx.send(MoonrakerCommand::SendGcode(format!(
+                "SET_PIN PIN={key} VALUE={val:.2}"
+            )));
+        });
+    }
+    {
+        let c = Rc::clone(&ctrl);
+        win.on_set_extra_fan(move |key, pct| {
+            let val = (pct / 100.0).clamp(0.0, 1.0);
+            let _ = c.borrow().cmd_tx.send(MoonrakerCommand::SendGcode(format!(
+                "SET_FAN_SPEED FAN={key} SPEED={val:.2}"
+            )));
+        });
+    }
+    {
+        let c = Rc::clone(&ctrl);
+        win.on_set_limits(move |vel, acc, scv| {
+            let _ = c.borrow().cmd_tx.send(MoonrakerCommand::SendGcode(format!(
+                "SET_VELOCITY_LIMIT VELOCITY={vel:.0} ACCEL={acc:.0} SQUARE_CORNER_VELOCITY={scv:.1}"
+            )));
+        });
+    }
+    {
+        let c = Rc::clone(&ctrl);
+        win.on_set_pa(move |pa| {
+            let _ = c.borrow().cmd_tx.send(MoonrakerCommand::SendGcode(format!(
+                "SET_PRESSURE_ADVANCE ADVANCE={pa:.4}"
+            )));
+        });
+    }
+    {
+        let c = Rc::clone(&ctrl);
+        win.on_set_retraction(move |len, spd| {
+            let _ = c.borrow().cmd_tx.send(MoonrakerCommand::SendGcode(format!(
+                "SET_RETRACTION RETRACT_LENGTH={len:.2} RETRACT_SPEED={spd:.0}"
+            )));
+        });
+    }
+    {
+        let c = Rc::clone(&ctrl);
+        let w = win.as_weak();
+        win.on_set_filament_sensor(move |name, on| {
+            let mut ctrl = c.borrow_mut();
+            let flag = if on { 1 } else { 0 };
+            let _ = ctrl.cmd_tx.send(MoonrakerCommand::SendGcode(format!(
+                "SET_FILAMENT_SENSOR SENSOR={name} ENABLE={flag}"
+            )));
+            if let Some(win) = w.upgrade() {
+                ctrl.toast(
+                    &win,
+                    format!(
+                        "{} {}",
+                        prettify_name(name.as_str()),
+                        if on { "enabled" } else { "disabled" }
+                    ),
+                );
+            }
+        });
+    }
+
+    // Native KDE File Picker Upload
+    {
+        let c = Rc::clone(&ctrl);
+        let w = win.as_weak();
+        win.on_upload_file(move || {
+            let tx = c.borrow().cmd_tx.clone();
+            let w2 = w.clone();
+            std::thread::spawn(move || {
+                if let Some(path) = rfd::FileDialog::new()
+                    .add_filter("G-Code", &["gcode", "gco", "g"])
+                    .set_title("Upload G-Code to Moonraker")
+                    .pick_file()
+                {
+                    let _ = tx.send(MoonrakerCommand::UploadGcode {
+                        local_path: path,
+                        start_print: false,
+                    });
+                    let _ = slint::invoke_from_event_loop(move || {
+                        if let Some(win) = w2.upgrade() {
+                            win.set_toast_text("Uploading G-code…".into());
+                        }
+                    });
+                }
+            });
+        });
+    }
+
+    // Machine: Refresh, Update Manager, Service Restarts
+    {
+        let c = Rc::clone(&ctrl);
+        win.on_refresh_machine(move || {
+            let ctrl = c.borrow();
+            let _ = ctrl.cmd_tx.send(MoonrakerCommand::RefreshHostStats);
+            let _ = ctrl.cmd_tx.send(MoonrakerCommand::RefreshUpdates);
+            let _ = ctrl.cmd_tx.send(MoonrakerCommand::RefreshHistory);
+        });
+    }
+    {
+        let c = Rc::clone(&ctrl);
+        win.on_trigger_update(move |name| {
+            let _ = c
+                .borrow()
+                .cmd_tx
+                .send(MoonrakerCommand::TriggerUpdate(name.to_string()));
+        });
+    }
+    {
+        let c = Rc::clone(&ctrl);
+        let w = win.as_weak();
+        win.on_restart_service(move |svc| {
+            let mut ctrl = c.borrow_mut();
+            if ctrl.state.print_state == "printing" {
+                if let Some(win) = w.upgrade() {
+                    ctrl.toast(&win, "Cannot restart services while printing");
+                }
+                return;
+            }
+            let _ = ctrl
+                .cmd_tx
+                .send(MoonrakerCommand::RestartService(svc.to_string()));
+        });
+    }
+    {
+        let c = Rc::clone(&ctrl);
+        let w = win.as_weak();
+        win.on_request_remove_mesh(move |prof| {
+            let Some(win) = w.upgrade() else { return };
+            let p_str = prof.to_string();
+            c.borrow_mut().pending_modal = Some(ConfirmAction::RemoveMesh(p_str.clone()));
+            win.set_modal_title("Remove Bed Mesh Profile?".into());
+            win.set_modal_body(format!("Remove saved bed mesh profile \"{p_str}\"?").into());
+            win.set_modal_confirm_label("Remove Profile".into());
+            win.set_modal_danger(true);
+            win.set_modal_visible(true);
+        });
+    }
+
+    // Heaters, Motion, Console, Camera
+    {
+        let c = Rc::clone(&ctrl);
+        let w = win.as_weak();
+        win.on_cooldown(move || {
+            let Some(win) = w.upgrade() else { return };
+            let mut ctrl = c.borrow_mut();
+            let _ = ctrl
+                .cmd_tx
+                .send(MoonrakerCommand::SendGcode("TURN_OFF_HEATERS".into()));
+            ctrl.toast(&win, "Heaters turned off");
+        });
+    }
+    {
+        let c = Rc::clone(&ctrl);
+        win.on_firmware_restart(move || {
+            let _ = c.borrow().cmd_tx.send(MoonrakerCommand::FirmwareRestart);
+        });
+    }
+    {
+        let c = Rc::clone(&ctrl);
+        win.on_home_axes(move |axes| {
+            let a = axes.trim();
+            let cmd = if a.is_empty() {
+                "G28".to_string()
+            } else {
+                format!("G28 {a}")
+            };
+            let _ = c.borrow().cmd_tx.send(MoonrakerCommand::SendGcode(cmd));
+        });
+    }
+    {
+        let c = Rc::clone(&ctrl);
+        let w = win.as_weak();
+        win.on_jog_axis(move |axis, dist| {
+            let mut ctrl = c.borrow_mut();
+            if ctrl.state.print_state == "printing" {
+                if let Some(win) = w.upgrade() {
+                    ctrl.toast(&win, "Jogging disabled while printing");
+                }
+                return;
+            }
+            let feed = if axis == "Z" { 600 } else { 6000 };
+            let _ = ctrl.cmd_tx.send(MoonrakerCommand::SendGcode(format!(
+                "SAVE_GCODE_STATE NAME=_layerone_jog\nG91\nG1 {axis}{dist:.2} F{feed}\nRESTORE_GCODE_STATE NAME=_layerone_jog"
+            )));
+        });
+    }
+    {
+        let c = Rc::clone(&ctrl);
+        let w = win.as_weak();
+        win.on_move_absolute(move |axis, val| {
+            if let Ok(pos) = val.trim().parse::<f32>() {
+                let mut ctrl = c.borrow_mut();
+                if ctrl.state.print_state == "printing" {
+                    if let Some(win) = w.upgrade() {
+                        ctrl.toast(&win, "Absolute move disabled while printing");
+                    }
+                    return;
+                }
+                let feed = if axis == "Z" { 600 } else { 6000 };
+                let _ = ctrl.cmd_tx.send(MoonrakerCommand::SendGcode(format!(
+                    "SAVE_GCODE_STATE NAME=_layerone_move\nG90\nG1 {axis}{pos:.2} F{feed}\nRESTORE_GCODE_STATE NAME=_layerone_move"
+                )));
+                if let Some(win) = w.upgrade() {
+                    ctrl.toast(&win, format!("Moving {axis} → {pos:.2} mm"));
+                }
+            }
+        });
+    }
+    {
+        let c = Rc::clone(&ctrl);
+        let w = win.as_weak();
+        win.on_center_bed(move || {
+            let mut ctrl = c.borrow_mut();
+            if ctrl.state.print_state == "printing" {
+                if let Some(win) = w.upgrade() {
+                    ctrl.toast(&win, "Center Bed disabled while printing");
+                }
+                return;
+            }
+            let (cx, cy) = if ctrl.state.has_axis_bounds {
+                (
+                    (ctrl.state.axis_min[0] + ctrl.state.axis_max[0]) * 0.5,
+                    (ctrl.state.axis_min[1] + ctrl.state.axis_max[1]) * 0.5,
+                )
+            } else {
+                (ctrl.config.bed_size_x * 0.5, ctrl.config.bed_size_y * 0.5)
+            };
+            let _ = ctrl.cmd_tx.send(MoonrakerCommand::SendGcode(format!(
+                "SAVE_GCODE_STATE NAME=_layerone_center\nG90\nG1 X{cx:.1} Y{cy:.1} F6000\nRESTORE_GCODE_STATE NAME=_layerone_center"
+            )));
+            if let Some(win) = w.upgrade() {
+                ctrl.toast(&win, format!("Centering bed ({cx:.0}, {cy:.0})"));
+            }
+        });
+    }
+    {
+        let c = Rc::clone(&ctrl);
+        let w = win.as_weak();
+        win.on_disable_steppers(move || {
+            let Some(win) = w.upgrade() else { return };
+            let mut ctrl = c.borrow_mut();
+            let _ = ctrl.cmd_tx.send(MoonrakerCommand::SendGcode("M84".into()));
+            ctrl.toast(&win, "Stepper motors disabled");
+        });
+    }
+    {
+        let c = Rc::clone(&ctrl);
+        let w = win.as_weak();
+        win.on_screws_tilt(move || {
+            let Some(win) = w.upgrade() else { return };
+            let mut ctrl = c.borrow_mut();
+            let _ = ctrl
+                .cmd_tx
+                .send(MoonrakerCommand::SendGcode("SCREWS_TILT_CALCULATE".into()));
+            ctrl.toast(&win, "Running SCREWS_TILT_CALCULATE…");
+        });
+    }
+    // Interactive Bed Mesh Heightmap callbacks
+    {
+        let c = Rc::clone(&ctrl);
+        let w = win.as_weak();
+        win.on_hm_set_mode(move |is_3d| {
+            let Some(win) = w.upgrade() else { return };
+            let mut ctrl = c.borrow_mut();
+            ctrl.hm_opts.view = if is_3d {
+                HeightmapView::Surface3D
+            } else {
+                HeightmapView::TopDown2D
+            };
+            ctrl.hm_opts.hover_uv = None;
+            win.set_hm_is_3d(is_3d);
+            ctrl.render_heightmap_now(&win);
+        });
+    }
+    {
+        let c = Rc::clone(&ctrl);
+        let w = win.as_weak();
+        win.on_hm_preset_camera(move |preset| {
+            let Some(win) = w.upgrade() else { return };
+            let mut ctrl = c.borrow_mut();
+            match preset.as_str() {
+                "front" => {
+                    ctrl.hm_opts.yaw_deg = 0.0;
+                    ctrl.hm_opts.pitch_deg = 22.0;
+                }
+                "side" => {
+                    ctrl.hm_opts.yaw_deg = -90.0;
+                    ctrl.hm_opts.pitch_deg = 22.0;
+                }
+                _ => {
+                    ctrl.hm_opts.yaw_deg = -36.0;
+                    ctrl.hm_opts.pitch_deg = 32.0;
+                    ctrl.hm_opts.z_scale = 1.0;
+                    win.set_hm_z_scale_str("1.0×".into());
+                }
+            }
+            ctrl.render_heightmap_now(&win);
+        });
+    }
+    {
+        let c = Rc::clone(&ctrl);
+        let w = win.as_weak();
+        win.on_hm_toggle_wireframe(move || {
+            let Some(win) = w.upgrade() else { return };
+            let mut ctrl = c.borrow_mut();
+            ctrl.hm_opts.show_wireframe = !ctrl.hm_opts.show_wireframe;
+            win.set_hm_wireframe(ctrl.hm_opts.show_wireframe);
+            ctrl.render_heightmap_now(&win);
+        });
+    }
+    {
+        let c = Rc::clone(&ctrl);
+        let w = win.as_weak();
+        win.on_hm_toggle_zero_plane(move || {
+            let Some(win) = w.upgrade() else { return };
+            let mut ctrl = c.borrow_mut();
+            ctrl.hm_opts.show_zero_plane = !ctrl.hm_opts.show_zero_plane;
+            win.set_hm_zero_plane(ctrl.hm_opts.show_zero_plane);
+            ctrl.render_heightmap_now(&win);
+        });
+    }
+    {
+        let c = Rc::clone(&ctrl);
+        let w = win.as_weak();
+        win.on_hm_toggle_contours(move || {
+            let Some(win) = w.upgrade() else { return };
+            let mut ctrl = c.borrow_mut();
+            ctrl.hm_opts.show_contours = !ctrl.hm_opts.show_contours;
+            win.set_hm_contours(ctrl.hm_opts.show_contours);
+            ctrl.render_heightmap_now(&win);
+        });
+    }
+    {
+        let c = Rc::clone(&ctrl);
+        let w = win.as_weak();
+        win.on_hm_toggle_values(move || {
+            let Some(win) = w.upgrade() else { return };
+            let mut ctrl = c.borrow_mut();
+            ctrl.hm_opts.show_values = !ctrl.hm_opts.show_values;
+            win.set_hm_values(ctrl.hm_opts.show_values);
+            ctrl.render_heightmap_now(&win);
+        });
+    }
+    {
+        let c = Rc::clone(&ctrl);
+        let w = win.as_weak();
+        win.on_hm_move_to(move |u, v| {
+            let Some(win) = w.upgrade() else { return };
+            let mut ctrl = c.borrow_mut();
+            if ctrl.state.print_state == "printing" {
+                ctrl.toast(&win, "Cannot move nozzle while printing");
+                return;
+            }
+            let ha = ctrl.state.homed_axes.to_lowercase();
+            if !ha.contains('x') || !ha.contains('y') {
+                ctrl.toast(&win, "Home X & Y before moving nozzle");
+                return;
+            }
+            ctrl.hm_opts.bed_x = ctrl.config.bed_size_x;
+            ctrl.hm_opts.bed_y = ctrl.config.bed_size_y;
+            if let Some((bx, by)) = map_2d_uv_to_bed_xy(&ctrl.state.bed_mesh, &ctrl.hm_opts, u, v) {
+                let _ = ctrl.cmd_tx.send(MoonrakerCommand::SendGcode(format!(
+                    "SAVE_GCODE_STATE NAME=_layerone_hm_move\nG90\nG1 X{bx:.1} Y{by:.1} F6000\nRESTORE_GCODE_STATE NAME=_layerone_hm_move"
+                )));
+                ctrl.toast(&win, format!("Moving nozzle → X{bx:.1} Y{by:.1}"));
+            }
+        });
+    }
+    {
+        let c = Rc::clone(&ctrl);
+        let w = win.as_weak();
+        win.on_hm_toggle_matrix_source(move || {
+            let Some(win) = w.upgrade() else { return };
+            let mut ctrl = c.borrow_mut();
+            ctrl.hm_opts.use_mesh_matrix = !ctrl.hm_opts.use_mesh_matrix;
+            win.set_hm_use_interpolated(ctrl.hm_opts.use_mesh_matrix);
+            ctrl.render_heightmap_now(&win);
+        });
+    }
+    {
+        let c = Rc::clone(&ctrl);
+        let w = win.as_weak();
+        win.on_hm_adjust_z_scale(move |delta| {
+            let Some(win) = w.upgrade() else { return };
+            let mut ctrl = c.borrow_mut();
+            ctrl.hm_opts.z_scale = (ctrl.hm_opts.z_scale + delta).clamp(0.4, 3.5);
+            win.set_hm_z_scale_str(format!("{:.1}×", ctrl.hm_opts.z_scale).into());
+            ctrl.render_heightmap_now(&win);
+        });
+    }
+    {
+        let c = Rc::clone(&ctrl);
+        let w = win.as_weak();
+        win.on_hm_orbit(move |dx, dy| {
+            let Some(win) = w.upgrade() else { return };
+            let mut ctrl = c.borrow_mut();
+            ctrl.hm_opts.yaw_deg = (ctrl.hm_opts.yaw_deg + dx * 0.55) % 360.0;
+            ctrl.hm_opts.pitch_deg = (ctrl.hm_opts.pitch_deg + dy * 0.45).clamp(8.0, 86.0);
+            ctrl.hm_opts.hover_uv = None;
+            ctrl.render_heightmap_now(&win);
+        });
+    }
+    {
+        let c = Rc::clone(&ctrl);
+        let w = win.as_weak();
+        win.on_hm_hover(move |u, v| {
+            let Some(win) = w.upgrade() else { return };
+            let mut ctrl = c.borrow_mut();
+            ctrl.hm_opts.hover_uv = if u >= 0.0 && v >= 0.0 && u <= 1.0 && v <= 1.0 {
+                Some((u, v))
+            } else {
+                None
+            };
+            ctrl.render_heightmap_now(&win);
+        });
+    }
+    {
+        let c = Rc::clone(&ctrl);
+        win.on_adjust_z_offset(move |delta| {
+            let ctrl = c.borrow();
+            let homed_all = ctrl.state.homed_axes.to_lowercase() == "xyz";
+            let cmd = if homed_all {
+                format!("SET_GCODE_OFFSET Z_ADJUST={delta:+.3} MOVE=1")
+            } else {
+                format!("SET_GCODE_OFFSET Z_ADJUST={delta:+.3}")
+            };
+            let _ = ctrl.cmd_tx.send(MoonrakerCommand::SendGcode(cmd));
+        });
+    }
+    {
+        let c = Rc::clone(&ctrl);
+        let w = win.as_weak();
+        win.on_save_z_offset(move || {
+            let Some(win) = w.upgrade() else { return };
+            let mut ctrl = c.borrow_mut();
+            // Mainsail rule: apply babystepping to probe or endstop FIRST (never raw SAVE_CONFIG!)
+            let cmd = if ctrl.state.z_offset_uses_probe || ctrl.state.has_z_offset_apply_probe {
+                "Z_OFFSET_APPLY_PROBE"
+            } else {
+                "Z_OFFSET_APPLY_ENDSTOP"
+            };
+            let _ = ctrl.cmd_tx.send(MoonrakerCommand::SendGcode(cmd.into()));
+            if ctrl.state.print_state == "printing" {
+                ctrl.toast(
+                    &win,
+                    format!("Applied Z-offset via {cmd} — click Save Config after print finishes"),
+                );
+            } else {
+                ctrl.toast(
+                    &win,
+                    format!("Applied Z-offset via {cmd} — click amber Save Config to persist"),
+                );
+            }
+        });
+    }
+    {
+        let c = Rc::clone(&ctrl);
+        win.on_set_fan(move |pct| {
+            let pwm = (pct.clamp(0.0, 100.0) * 2.55).round() as u32;
+            let _ = c
+                .borrow()
+                .cmd_tx
+                .send(MoonrakerCommand::SendGcode(format!("M106 S{pwm}")));
+        });
+    }
+    {
+        let c = Rc::clone(&ctrl);
+        win.on_set_speed(move |pct| {
+            let _ = c
+                .borrow()
+                .cmd_tx
+                .send(MoonrakerCommand::SendGcode(format!("M220 S{pct:.0}")));
+        });
+    }
+    {
+        let c = Rc::clone(&ctrl);
+        win.on_set_flow(move |pct| {
+            let _ = c
+                .borrow()
+                .cmd_tx
+                .send(MoonrakerCommand::SendGcode(format!("M221 S{pct:.0}")));
+        });
+    }
+    {
+        let c = Rc::clone(&ctrl);
+        let w = win.as_weak();
+        win.on_extrude(move |len| {
+            let mut ctrl = c.borrow_mut();
+            if !ctrl.state.can_extrude {
+                if let Some(win) = w.upgrade() {
+                    ctrl.toast(&win, "Extruder below minimum extrude temperature");
+                }
+                return;
+            }
+            let max_d = ctrl.state.max_extrude_only_distance.max(10.0);
+            if len.abs() * ctrl.state.extrude_factor > max_d {
+                if let Some(win) = w.upgrade() {
+                    ctrl.toast(
+                        &win,
+                        format!("Exceeds max_extrude_only_distance ({max_d:.0} mm)"),
+                    );
+                }
+                return;
+            }
+            let _ = ctrl.cmd_tx.send(MoonrakerCommand::SendGcode(format!(
+                "SAVE_GCODE_STATE NAME=_layerone_extrude\nM83\nG1 E{len:.1} F300\nRESTORE_GCODE_STATE NAME=_layerone_extrude"
+            )));
+        });
+    }
+    {
+        let c = Rc::clone(&ctrl);
+        win.on_send_gcode(move |cmd| {
+            let s = cmd.trim();
+            if !s.is_empty() {
+                let mut ctrl = c.borrow_mut();
+                if ctrl.console_history.last().map(|x| x.as_str()) != Some(s) {
+                    ctrl.console_history.push(s.to_string());
+                    if ctrl.console_history.len() > 80 {
+                        ctrl.console_history.remove(0);
+                    }
+                }
+                ctrl.console_hist_idx = None;
+                let _ = ctrl
+                    .cmd_tx
+                    .send(MoonrakerCommand::SendGcode(s.to_string()));
+            }
+        });
+    }
+    {
+        let c = Rc::clone(&ctrl);
+        let w = win.as_weak();
+        win.on_console_history_prev(move || {
+            let Some(win) = w.upgrade() else { return };
+            let mut ctrl = c.borrow_mut();
+            if ctrl.console_history.is_empty() {
+                return;
+            }
+            let next_idx = match ctrl.console_hist_idx {
+                None => ctrl.console_history.len() - 1,
+                Some(i) => i.saturating_sub(1),
+            };
+            ctrl.console_hist_idx = Some(next_idx);
+            win.set_console_input(ctrl.console_history[next_idx].clone().into());
+        });
+    }
+    {
+        let c = Rc::clone(&ctrl);
+        let w = win.as_weak();
+        win.on_console_history_next(move || {
+            let Some(win) = w.upgrade() else { return };
+            let mut ctrl = c.borrow_mut();
+            let Some(i) = ctrl.console_hist_idx else {
+                return;
+            };
+            if i + 1 < ctrl.console_history.len() {
+                ctrl.console_hist_idx = Some(i + 1);
+                win.set_console_input(ctrl.console_history[i + 1].clone().into());
+            } else {
+                ctrl.console_hist_idx = None;
+                win.set_console_input("".into());
+            }
+        });
+    }
+    {
+        let c = Rc::clone(&ctrl);
+        win.on_clear_console(move || {
+            let mut ctrl = c.borrow_mut();
+            ctrl.state.console.clear();
+            ctrl.ui_dirty = true;
+        });
+    }
+    {
+        let c = Rc::clone(&ctrl);
+        win.on_apply_ext_target(move |val| {
+            if let Ok(t) = val.trim().parse::<f32>() {
+                let ctrl = c.borrow();
+                let max_t = ctrl.state.extruder_max_temp.max(250.0);
+                let clamped = if t <= 0.0 { 0.0 } else { t.clamp(0.0, max_t) };
+                let _ = ctrl.cmd_tx.send(MoonrakerCommand::SendGcode(format!(
+                    "SET_HEATER_TEMPERATURE HEATER=extruder TARGET={clamped:.0}"
+                )));
+            }
+        });
+    }
+    {
+        let c = Rc::clone(&ctrl);
+        win.on_apply_bed_target(move |val| {
+            if let Ok(t) = val.trim().parse::<f32>() {
+                let ctrl = c.borrow();
+                let max_t = ctrl.state.bed_max_temp.max(100.0);
+                let clamped = if t <= 0.0 { 0.0 } else { t.clamp(0.0, max_t) };
+                let _ = ctrl.cmd_tx.send(MoonrakerCommand::SendGcode(format!(
+                    "SET_HEATER_TEMPERATURE HEATER=heater_bed TARGET={clamped:.0}"
+                )));
+            }
+        });
+    }
+    {
+        let c = Rc::clone(&ctrl);
+        let w = win.as_weak();
+        win.on_apply_preset(move |ext, bed| {
+            let Some(win) = w.upgrade() else { return };
+            let mut ctrl = c.borrow_mut();
+            let e_clamped = ext.clamp(0.0, ctrl.state.extruder_max_temp.max(250.0));
+            let b_clamped = bed.clamp(0.0, ctrl.state.bed_max_temp.max(100.0));
+            let _ = ctrl.cmd_tx.send(MoonrakerCommand::SendGcode(format!(
+                "SET_HEATER_TEMPERATURE HEATER=extruder TARGET={e_clamped:.0}\nSET_HEATER_TEMPERATURE HEATER=heater_bed TARGET={b_clamped:.0}"
+            )));
+            ctrl.toast(&win, format!("Preheating to {e_clamped:.0}°C / {b_clamped:.0}°C"));
+        });
+    }
+    {
+        let c = Rc::clone(&ctrl);
+        let w = win.as_weak();
+        win.on_retry_camera(move || {
+            if let Some(win) = w.upgrade() {
+                c.borrow_mut().start_camera(&win);
+            }
+        });
+    }
+    {
+        let c = Rc::clone(&ctrl);
+        let w = win.as_weak();
+        win.on_stage_changed(move |show_gantry| {
+            let mut ctrl = c.borrow_mut();
+            if show_gantry {
+                ctrl.stop_camera();
+            } else if let Some(win) = w.upgrade() {
+                ctrl.start_camera(&win);
+            }
+        });
+    }
+    {
+        let c = Rc::clone(&ctrl);
+        let w = win.as_weak();
+        win.on_set_power(move |device, on| {
+            let mut ctrl = c.borrow_mut();
+            let locked = ctrl.state.print_state == "printing"
+                && ctrl
+                    .state
+                    .power_devices
+                    .iter()
+                    .any(|d| d.device == device.as_str() && d.locked_while_printing);
+            if locked {
+                if let Some(win) = w.upgrade() {
+                    ctrl.toast(&win, format!("{device} is locked while printing"));
+                }
+                return;
+            }
+            let _ = ctrl.cmd_tx.send(MoonrakerCommand::SetPowerDevice {
+                device: device.to_string(),
+                on,
+            });
+        });
+    }
+
+    // Files
+    {
+        let c = Rc::clone(&ctrl);
+        let w = win.as_weak();
+        win.on_files_search_changed(move |q| {
+            let Some(win) = w.upgrade() else { return };
+            let mut ctrl = c.borrow_mut();
+            ctrl.files_search = q.to_string();
+            ctrl.sync_files_ui(&win);
+        });
+    }
+    {
+        let c = Rc::clone(&ctrl);
+        let w = win.as_weak();
+        win.on_files_sort_changed(move |mode| {
+            let Some(win) = w.upgrade() else { return };
+            let mut ctrl = c.borrow_mut();
+            ctrl.files_sort_mode = mode;
+            ctrl.sync_files_ui(&win);
+        });
+    }
+    {
+        let c = Rc::clone(&ctrl);
+        win.on_refresh_files(move || {
+            let ctrl = c.borrow();
+            let _ = ctrl.cmd_tx.send(MoonrakerCommand::RefreshFiles);
+            let _ = ctrl.cmd_tx.send(MoonrakerCommand::RefreshJobQueue);
+        });
+    }
+    {
+        let c = Rc::clone(&ctrl);
+        win.on_enqueue_file(move |path| {
+            let _ = c
+                .borrow()
+                .cmd_tx
+                .send(MoonrakerCommand::EnqueuePrint(path.to_string()));
+        });
+    }
+    {
+        let c = Rc::clone(&ctrl);
+        win.on_remove_queued_job(move |job_id| {
+            let _ = c
+                .borrow()
+                .cmd_tx
+                .send(MoonrakerCommand::RemoveQueuedJob(job_id.to_string()));
+        });
+    }
+    {
+        let c = Rc::clone(&ctrl);
+        win.on_start_queue(move || {
+            let _ = c.borrow().cmd_tx.send(MoonrakerCommand::StartJobQueue);
+        });
+    }
+    {
+        let c = Rc::clone(&ctrl);
+        win.on_pause_queue(move || {
+            let _ = c.borrow().cmd_tx.send(MoonrakerCommand::PauseJobQueue);
+        });
+    }
+    {
+        let c = Rc::clone(&ctrl);
+        win.on_clear_queue(move || {
+            let _ = c.borrow().cmd_tx.send(MoonrakerCommand::ClearJobQueue);
+        });
+    }
+
+    // Settings
+    {
+        let c = Rc::clone(&ctrl);
+        let w = win.as_weak();
+        win.on_select_profile(move |id| {
+            let Some(win) = w.upgrade() else { return };
+            let mut ctrl = c.borrow_mut();
+            let id_s = id.to_string();
+            if ctrl.config.active_profile_id != id_s {
+                ctrl.config.active_profile_id = id_s;
+                ctrl.config.save();
+                ctrl.sync_profiles_ui(&win);
+                ctrl.apply_active_profile(&win);
+            }
+        });
+    }
+    {
+        let c = Rc::clone(&ctrl);
+        let w = win.as_weak();
+        win.on_edit_profile(move |id| {
+            let Some(win) = w.upgrade() else { return };
+            let mut ctrl = c.borrow_mut();
+            if let Some(p) = ctrl.config.profiles.iter().find(|p| p.id == id.as_str()).cloned() {
+                ctrl.editing_profile_id = Some(p.id);
+                win.set_editor_name(p.name.into());
+                win.set_editor_url(p.url.into());
+                win.set_editor_api_key(p.api_key.into());
+                win.set_editor_webcam(p.webcam_url.into());
+                win.set_editor_is_edit(true);
+            }
+        });
+    }
+    {
+        let c = Rc::clone(&ctrl);
+        let w = win.as_weak();
+        win.on_delete_profile(move |id| {
+            let Some(win) = w.upgrade() else { return };
+            let mut ctrl = c.borrow_mut();
+            if ctrl.config.profiles.len() > 1 {
+                ctrl.config.profiles.retain(|p| p.id != id.as_str());
+                if ctrl.config.active_profile_id == id.as_str() {
+                    ctrl.config.active_profile_id = ctrl.config.profiles[0].id.clone();
+                    ctrl.apply_active_profile(&win);
+                }
+                ctrl.config.save();
+                ctrl.sync_profiles_ui(&win);
+            }
+        });
+    }
+    {
+        let c = Rc::clone(&ctrl);
+        let w = win.as_weak();
+        win.on_save_profile(move || {
+            let Some(win) = w.upgrade() else { return };
+            let mut ctrl = c.borrow_mut();
+            let name = {
+                let s = win.get_editor_name().trim().to_string();
+                if s.is_empty() { "3D Printer".into() } else { s }
+            };
+            let url = AppConfig::normalize_url(win.get_editor_url().as_str());
+            let api_key = win.get_editor_api_key().trim().to_string();
+            let webcam_url = win.get_editor_webcam().trim().to_string();
+
+            if let Some(eid) = ctrl.editing_profile_id.take() {
+                if let Some(p) = ctrl.config.profiles.iter_mut().find(|p| p.id == eid) {
+                    p.name = name;
+                    p.url = url;
+                    p.api_key = api_key;
+                    p.webcam_url = webcam_url;
+                }
+                if ctrl.config.active_profile_id == eid {
+                    ctrl.apply_active_profile(&win);
+                }
+            } else {
+                let new_id = format!("p{}", chrono::Utc::now().timestamp_millis() % 100_000);
+                ctrl.config.profiles.push(PrinterProfile {
+                    id: new_id.clone(),
+                    name,
+                    url,
+                    api_key,
+                    webcam_url,
+                });
+                ctrl.config.active_profile_id = new_id;
+                ctrl.apply_active_profile(&win);
+            }
+            ctrl.config.save();
+            ctrl.sync_profiles_ui(&win);
+            win.set_editor_name("".into());
+            win.set_editor_url("".into());
+            win.set_editor_api_key("".into());
+            win.set_editor_webcam("".into());
+            win.set_editor_is_edit(false);
+            ctrl.toast(&win, "Printer profile saved");
+        });
+    }
+    {
+        let c = Rc::clone(&ctrl);
+        let w = win.as_weak();
+        win.on_reset_editor(move || {
+            c.borrow_mut().editing_profile_id = None;
+            if let Some(win) = w.upgrade() {
+                win.set_editor_name("".into());
+                win.set_editor_url("".into());
+                win.set_editor_api_key("".into());
+                win.set_editor_webcam("".into());
+                win.set_editor_is_edit(false);
+            }
+        });
+    }
+    {
+        let c = Rc::clone(&ctrl);
+        let w = win.as_weak();
+        win.on_set_theme_mode(move |m| {
+            let Some(win) = w.upgrade() else { return };
+            let mut ctrl = c.borrow_mut();
+            ctrl.config.theme = match m {
+                1 => ThemePreference::Dark,
+                2 => ThemePreference::Light,
+                _ => ThemePreference::FollowKde,
+            };
+            ctrl.config.save();
+            ctrl.apply_theme(&win);
+            ctrl.chart_dirty = true;
+            ctrl.ui_dirty = true;
+        });
+    }
+    {
+        let c = Rc::clone(&ctrl);
+        win.on_toggle_notify_complete(move |v| {
+            let mut ctrl = c.borrow_mut();
+            ctrl.config.notify_complete = v;
+            ctrl.config.save();
+        });
+    }
+    {
+        let c = Rc::clone(&ctrl);
+        win.on_toggle_notify_error(move |v| {
+            let mut ctrl = c.borrow_mut();
+            ctrl.config.notify_error = v;
+            ctrl.config.save();
+        });
+    }
+    {
+        let c = Rc::clone(&ctrl);
+        win.on_toggle_notify_paused(move |v| {
+            let mut ctrl = c.borrow_mut();
+            ctrl.config.notify_paused = v;
+            ctrl.config.save();
+        });
+    }
+    {
+        let w = win.as_weak();
+        win.on_open_setup(move || {
+            if let Some(win) = w.upgrade() {
+                win.set_show_setup(true);
+            }
+        });
+    }
+
+    // 100ms Slint UI pump draining Moonraker & Camera channels smoothly
+    let timer = Timer::default();
+    let ctrl_tick = Rc::clone(&ctrl);
+    let win_weak = win.as_weak();
+    timer.start(TimerMode::Repeated, Duration::from_millis(100), move || {
+        let Some(win) = win_weak.upgrade() else { return };
+        let mut ctrl = ctrl_tick.borrow_mut();
+        ctrl.drain_events(&win);
+
+        ctrl.sample_counter = ctrl.sample_counter.wrapping_add(1);
+        if ctrl.sample_counter % 10 == 0 && ctrl.state.connection.is_connected() {
+            if ctrl.state.extruder_history.len() > MAX_TEMP_HISTORY {
+                ctrl.state.extruder_history.pop_front();
+            }
+            ctrl.state.push_temp_sample();
+            ctrl.chart_dirty = true;
+            ctrl.ui_dirty = true;
+        }
+
+        if ctrl.toast_ttl > 0 {
+            ctrl.toast_ttl -= 1;
+            if ctrl.toast_ttl == 0 {
+                win.set_toast_text("".into());
+            }
+        }
+
+        if ctrl.ui_dirty {
+            ctrl.sync_ui(&win);
+            ctrl.ui_dirty = false;
+        }
+    });
+
+    win.run()
+}
+
+async fn probe_moonraker(base_url: String, api_key: String) -> Result<(String, String, bool), String> {
+    let client = reqwest::Client::builder()
+        .timeout(Duration::from_secs(5))
+        .build()
+        .map_err(|e| e.to_string())?;
+
+    let mut req = client.get(format!("{base_url}/printer/info"));
+    if !api_key.is_empty() {
+        req = req.header("X-Api-Key", &api_key);
+    }
+    let resp = req.send().await.map_err(|e| e.to_string())?;
+    if !resp.status().is_success() {
+        return Err(format!("HTTP {}", resp.status()));
+    }
+    let json: Value = resp.json().await.map_err(|e| format!("Invalid JSON: {e}"))?;
+    let res = json.get("result").unwrap_or(&json);
+    let hostname = res
+        .get("hostname")
+        .and_then(|v| v.as_str())
+        .unwrap_or("Moonraker")
+        .to_string();
+    let state = res
+        .get("state")
+        .and_then(|v| v.as_str())
+        .unwrap_or("ready")
+        .to_string();
+
+    let mut oreq = client.get(format!("{base_url}/printer/objects/list"));
+    if !api_key.is_empty() {
+        oreq = oreq.header("X-Api-Key", &api_key);
+    }
+    let has_mmu = if let Ok(or) = oreq.send().await {
+        if let Ok(ov) = or.json::<Value>().await {
+            ov.get("result")
+                .and_then(|r| r.get("objects"))
+                .and_then(|a| a.as_array())
+                .map(|arr| arr.iter().any(|x| x.as_str() == Some("mmu")))
+                .unwrap_or(false)
+        } else {
+            false
+        }
+    } else {
+        false
+    };
+
+    Ok((hostname, state, has_mmu))
+}
+
+fn prettify_name(raw: &str) -> String {
+    raw.trim_start_matches('_')
+        .split('_')
+        .filter(|w| !w.is_empty())
+        .map(|w| {
+            let mut c = w.chars();
+            match c.next() {
+                None => String::new(),
+                Some(f) => f.to_uppercase().collect::<String>() + c.as_str(),
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+fn parse_z_matrix(val: &Value) -> Option<(Vec<Vec<f32>>, f32, f32)> {
+    let rows = val.as_array()?;
+    let mut matrix = Vec::new();
+    let mut min_z = f32::INFINITY;
+    let mut max_z = f32::NEG_INFINITY;
+    for row in rows {
+        if let Some(cols) = row.as_array() {
+            let mut r_vec = Vec::new();
+            for c in cols {
+                if let Some(f) = c.as_f64() {
+                    let z = f as f32;
+                    min_z = min_z.min(z);
+                    max_z = max_z.max(z);
+                    r_vec.push(z);
+                }
+            }
+            if !r_vec.is_empty() {
+                matrix.push(r_vec);
+            }
+        }
+    }
+    if matrix.is_empty() {
+        None
+    } else {
+        Some((matrix, min_z, max_z))
+    }
+}
+
+#[allow(dead_code)]
+pub fn parse_bed_mesh_patch(mesh: &mut crate::state::BedMeshState, val: &Value) {
+    parse_bed_mesh_patch_with_bed(mesh, val, 235.0, 235.0);
+}
+
+pub fn parse_bed_mesh_patch_with_bed(
+    mesh: &mut crate::state::BedMeshState,
+    val: &Value,
+    bed_x: f32,
+    bed_y: f32,
+) {
+    let mut cleared_profile = false;
+    if let Some(p) = val.get("profile_name").and_then(|v| v.as_str()) {
+        if p.is_empty() && !mesh.profile_name.is_empty() && !mesh.is_preview_only {
+            cleared_profile = true;
+        }
+        mesh.profile_name = p.to_string();
+    }
+    if let Some(arr) = val.get("mesh_min").and_then(|v| v.as_array()) {
+        if arr.len() >= 2 {
+            if let (Some(x), Some(y)) = (arr[0].as_f64(), arr[1].as_f64()) {
+                mesh.mesh_min = [x as f32, y as f32];
+                mesh.has_bounds = x != 0.0 || y != 0.0 || mesh.mesh_max[0] > 0.0;
+            }
+        }
+    }
+    if let Some(arr) = val.get("mesh_max").and_then(|v| v.as_array()) {
+        if arr.len() >= 2 {
+            if let (Some(x), Some(y)) = (arr[0].as_f64(), arr[1].as_f64()) {
+                mesh.mesh_max = [x as f32, y as f32];
+                mesh.has_bounds = x > 0.0 && y > 0.0;
+            }
+        }
+    }
+
+    if let Some(profs) = val.get("profiles").and_then(|v| v.as_object()) {
+        let mut names: Vec<String> = profs.keys().cloned().collect();
+        names.sort();
+        mesh.profiles = names;
+        for (name, pval) in profs {
+            if let Some(pts) = pval.get("points").or_else(|| pval.get("mesh_matrix")) {
+                if let Some((mat, _, _)) = parse_z_matrix(pts) {
+                    mesh.profile_matrices.insert(name.clone(), mat);
+                }
+            }
+            if let Some(params) = pval.get("mesh_params") {
+                if let (Some(min_x), Some(min_y), Some(max_x), Some(max_y)) = (
+                    params.get("min_x").and_then(|v| v.as_f64()),
+                    params.get("min_y").and_then(|v| v.as_f64()),
+                    params.get("max_x").and_then(|v| v.as_f64()),
+                    params.get("max_y").and_then(|v| v.as_f64()),
+                ) {
+                    mesh.profile_bounds.insert(
+                        name.clone(),
+                        ([min_x as f32, min_y as f32], [max_x as f32, max_y as f32]),
+                    );
+                }
+            }
+        }
+    }
+
+    // Explicitly clear matrices when Klipper sends empty `[[]]` on BED_MESH_CLEAR
+    let mut probed_cleared = false;
+    if let Some(pm) = val.get("probed_matrix") {
+        if let Some((mat, _, _)) = parse_z_matrix(pm) {
+            mesh.probed_matrix = mat;
+        } else {
+            mesh.probed_matrix.clear();
+            probed_cleared = true;
+        }
+    }
+    let mut mesh_cleared = false;
+    if let Some(mm) = val.get("mesh_matrix") {
+        if let Some((mat, _, _)) = parse_z_matrix(mm) {
+            mesh.mesh_matrix = mat;
+        } else {
+            mesh.mesh_matrix.clear();
+            mesh_cleared = true;
+        }
+    }
+
+    let active_mat = val
+        .get("probed_matrix")
+        .and_then(parse_z_matrix)
+        .or_else(|| val.get("mesh_matrix").and_then(parse_z_matrix));
+
+    if let Some((matrix, _, _)) = active_mat {
+        mesh.matrix = matrix;
+        mesh.is_preview_only = false;
+        mesh.recompute_stats(bed_x, bed_y);
+    } else if cleared_profile || (probed_cleared && mesh_cleared && !mesh.is_preview_only && !mesh.matrix.is_empty()) {
+        // Active mesh was explicitly cleared via BED_MESH_CLEAR
+        mesh.matrix.clear();
+        mesh.has_bounds = false;
+        mesh.min_z = 0.0;
+        mesh.max_z = 0.0;
+        mesh.variance = 0.0;
+        mesh.is_preview_only = false;
+    } else if mesh.matrix.is_empty() || mesh.is_preview_only {
+        // Preview saved profile (e.g. "default") when Klipper booted idle without loading a mesh
+        let preview_name = if !mesh.profile_name.is_empty()
+            && mesh.profile_matrices.contains_key(&mesh.profile_name)
+        {
+            Some(mesh.profile_name.clone())
+        } else if mesh.profile_matrices.contains_key("default") {
+            Some("default".to_string())
+        } else {
+            mesh.profiles
+                .iter()
+                .find(|p| mesh.profile_matrices.contains_key(*p))
+                .cloned()
+        };
+        if let Some(pname) = preview_name {
+            if let Some(mat) = mesh.profile_matrices.get(&pname).cloned() {
+                if let Some(&(bmin, bmax)) = mesh.profile_bounds.get(&pname) {
+                    mesh.mesh_min = bmin;
+                    mesh.mesh_max = bmax;
+                    mesh.has_bounds = true;
+                }
+                mesh.matrix = mat;
+                mesh.is_preview_only = true;
+                if mesh.profile_name.is_empty() {
+                    mesh.profile_name = pname;
+                }
+                mesh.recompute_stats(bed_x, bed_y);
+            }
+        }
+    }
+}
+
+fn parse_exclude_object_patch(eo: &mut crate::state::ExcludeObjectState, val: &Value) {
+    if let Some(cur) = val.get("current_object") {
+        eo.current_object = cur.as_str().map(|s| s.to_string());
+    }
+    if let Some(ex) = val.get("excluded_objects").and_then(|v| v.as_array()) {
+        eo.excluded_objects = ex
+            .iter()
+            .filter_map(|v| v.as_str().map(|s| s.to_string()))
+            .collect();
+    }
+    if let Some(objs) = val.get("objects").and_then(|v| v.as_array()) {
+        let mut entries = Vec::new();
+        for o in objs {
+            let Some(name) = o.get("name").and_then(|v| v.as_str()) else {
+                continue;
+            };
+            let mut min_x = f32::INFINITY;
+            let mut min_y = f32::INFINITY;
+            let mut max_x = f32::NEG_INFINITY;
+            let mut max_y = f32::NEG_INFINITY;
+            if let Some(poly) = o.get("polygon").and_then(|v| v.as_array()) {
+                for pt in poly {
+                    if let Some(arr) = pt.as_array() {
+                        if arr.len() >= 2 {
+                            let x = arr[0].as_f64().unwrap_or(0.0) as f32;
+                            let y = arr[1].as_f64().unwrap_or(0.0) as f32;
+                            min_x = min_x.min(x);
+                            min_y = min_y.min(y);
+                            max_x = max_x.max(x);
+                            max_y = max_y.max(y);
+                        }
+                    }
+                }
+            }
+            if !min_x.is_finite() {
+                if let Some(ctr) = o.get("center").and_then(|v| v.as_array()) {
+                    if ctr.len() >= 2 {
+                        let cx = ctr[0].as_f64().unwrap_or(100.0) as f32;
+                        let cy = ctr[1].as_f64().unwrap_or(100.0) as f32;
+                        min_x = cx - 15.0;
+                        max_x = cx + 15.0;
+                        min_y = cy - 15.0;
+                        max_y = cy + 15.0;
+                    }
+                }
+            }
+            entries.push(ExcludeObjectEntry {
+                name: name.to_string(),
+                min_x: if min_x.is_finite() { min_x } else { 20.0 },
+                min_y: if min_y.is_finite() { min_y } else { 20.0 },
+                max_x: if max_x.is_finite() { max_x } else { 60.0 },
+                max_y: if max_y.is_finite() { max_y } else { 60.0 },
+            });
+        }
+        eo.objects = entries;
+    }
+}
+
+/// Parses Klipper `SCREWS_TILT_CALCULATE` console output lines into structured visual entries.
+pub fn parse_screws_tilt_line(line: &str) -> Option<ScrewTiltEntry> {
+    let trimmed = line.trim().trim_start_matches("//").trim();
+    if !trimmed.contains(": x=") {
+        return None;
+    }
+    let (left, rest) = trimmed.split_once(':')?;
+    let is_base = left.to_lowercase().contains("(base)");
+    let name = left.replace("(base)", "").replace("(BASE)", "").trim().to_string();
+    if is_base {
+        return Some(ScrewTiltEntry {
+            name,
+            is_base: true,
+            direction: "BASE".into(),
+            amount: "00:00".into(),
+        });
+    }
+    if let Some((_, adj)) = rest.split_once("adjust ") {
+        let parts: Vec<&str> = adj.trim().split_whitespace().collect();
+        if parts.len() >= 2 {
+            return Some(ScrewTiltEntry {
+                name,
+                is_base: false,
+                direction: parts[0].to_uppercase(),
+                amount: parts[1].to_string(),
+            });
+        }
+    }
+    None
+}
+
+/// Parses native Klipper `screws_tilt_adjust` status object (`{ results: { screw1: { sign, adjust, is_base, z } } }`).
+pub fn parse_screws_tilt_object(
+    val: &Value,
+    screw_names: &std::collections::HashMap<String, String>,
+) -> Option<Vec<ScrewTiltEntry>> {
+    let results = val.get("results")?.as_object()?;
+    let mut keys: Vec<&String> = results.keys().collect();
+    keys.sort();
+    let mut out = Vec::with_capacity(keys.len());
+    for key in keys {
+        let Some(item) = results.get(key) else {
+            continue;
+        };
+        let is_base = item
+            .get("is_base")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false);
+        let direction = if is_base {
+            "BASE".to_string()
+        } else {
+            item.get("sign")
+                .and_then(|v| v.as_str())
+                .unwrap_or("CW")
+                .to_uppercase()
+        };
+        let amount = if is_base {
+            "00:00".to_string()
+        } else {
+            item.get("adjust")
+                .and_then(|v| v.as_str())
+                .unwrap_or("00:00")
+                .to_string()
+        };
+        let name = screw_names
+            .get(key)
+            .cloned()
+            .unwrap_or_else(|| prettify_name(key));
+        out.push(ScrewTiltEntry {
+            name,
+            is_base,
+            direction,
+            amount,
+        });
+    }
+    Some(out)
+}
+
+/// Parses Happy Hare v4 `printer.mmu_machine` metadata (unit display name & version).
+pub fn parse_mmu_machine_patch(mmu: &mut MmuState, val: &Value) {
+    if let Some(ver) = val.get("happy_hare_version").and_then(|v| v.as_str()) {
+        if !ver.is_empty() {
+            mmu.happy_hare_version = ver.to_string();
+        }
+    }
+    let unit_key = format!("unit_{}", mmu.active_unit.max(0));
+    if let Some(u) = val.get(&unit_key).or_else(|| val.get("unit_0")) {
+        if let Some(dn) = u
+            .get("display_name")
+            .or_else(|| u.get("name"))
+            .and_then(|v| v.as_str())
+        {
+            if !dn.is_empty() {
+                mmu.current_unit = dn.to_string();
+            }
+        }
+    }
+}
+
+/// Parses Happy Hare v3/v4 `printer.mmu` JSON updates into `MmuState`.
+pub fn parse_mmu_patch(mmu: &mut MmuState, val: &Value) {
+    mmu.present = true;
+
+    if let Some(b) = val.get("enabled").and_then(|v| v.as_bool()) {
+        mmu.enabled = b;
+    }
+    if let Some(n) = val.get("num_gates").and_then(|v| v.as_u64()) {
+        mmu.num_gates = n as usize;
+    }
+    if let Some(g) = val.get("gate").and_then(|v| v.as_i64()) {
+        mmu.active_gate = g as i32;
+    }
+    if let Some(t) = val.get("tool").and_then(|v| v.as_i64()) {
+        mmu.active_tool = t as i32;
+    }
+    if let Some(f) = val.get("filament").and_then(|v| v.as_str()) {
+        mmu.filament = f.to_string();
+    }
+    if let Some(fp) = val.get("filament_pos").and_then(|v| v.as_i64()) {
+        mmu.filament_pos = fp as i32;
+    }
+    if let Some(pos) = val.get("filament_position").and_then(|v| v.as_f64()) {
+        mmu.filament_position_mm = pos as f32;
+    }
+    if let Some(bp) = val.get("bowden_progress").and_then(|v| v.as_i64()) {
+        mmu.bowden_progress = bp as i32;
+    }
+    if let Some(a) = val.get("action").and_then(|v| v.as_str()) {
+        mmu.action = a.to_string();
+    }
+    if let Some(b) = val.get("is_homed").and_then(|v| v.as_bool()) {
+        mmu.is_homed = b;
+    }
+    if let Some(b) = val.get("is_paused").and_then(|v| v.as_bool()) {
+        mmu.is_paused = b;
+    }
+    if let Some(b) = val.get("is_locked").and_then(|v| v.as_bool()) {
+        mmu.is_locked = b;
+    }
+    if let Some(r) = val.get("reason_for_pause").and_then(|v| v.as_str()) {
+        mmu.reason_for_pause = r.to_string();
+    }
+    if let Some(b) = val
+        .get("endless_spool_enabled")
+        .and_then(|v| v.as_bool().or_else(|| v.as_i64().map(|n| n != 0)))
+    {
+        mmu.endless_spool_enabled = b;
+    }
+    if let Some(tc) = val.get("num_toolchanges").and_then(|v| v.as_u64()) {
+        mmu.num_toolchanges = tc as u32;
+    }
+    if let Some(u_num) = val.get("unit").and_then(|v| v.as_i64()) {
+        mmu.active_unit = u_num as i32;
+    } else if let Some(u) = val.get("unit").and_then(|v| v.as_str()) {
+        if !u.is_empty() {
+            mmu.current_unit = u.to_string();
+        }
+    }
+    if let Some(grip) = val
+        .get("selector")
+        .and_then(|s| s.get("grip"))
+        .or_else(|| val.get("grip"))
+        .and_then(|v| v.as_str())
+    {
+        mmu.selector_grip = grip.to_string();
+    }
+    if let Some(rem) = val
+        .get("extruder_filament_remaining")
+        .and_then(|v| v.as_f64())
+    {
+        mmu.extruder_filament_remaining = rem as f32;
+    }
+    if let Some(lt) = val.get("last_toolchange").and_then(|v| v.as_str()) {
+        mmu.last_toolchange = lt.to_string();
+    }
+    if let Some(ttg) = val.get("ttg_map").and_then(|v| v.as_array()) {
+        mmu.ttg_map = ttg
+            .iter()
+            .filter_map(|v| v.as_i64().map(|x| x as i32))
+            .collect();
+    }
+    if let Some(sensors_obj) = val.get("sensors").and_then(|v| v.as_object()) {
+        let mut s_vec: Vec<(String, bool)> = sensors_obj
+            .iter()
+            .filter_map(|(k, v)| v.as_bool().map(|b| (k.clone(), b)))
+            .collect();
+        s_vec.sort_by(|a, b| a.0.cmp(&b.0));
+        mmu.sensors = s_vec;
+    }
+
+    let status_arr = val.get("gate_status").and_then(|v| v.as_array());
+    let inferred = status_arr.map(|a| a.len()).unwrap_or(0);
+    let count = mmu.num_gates.max(inferred);
+    if count > 0 && mmu.gates.len() != count {
+        mmu.gates = (0..count)
+            .map(|i| MmuGate {
+                index: i,
+                status: -1,
+                color_rgb: [0.45, 0.50, 0.56],
+                material: String::new(),
+                name: String::new(),
+                spool_id: -1,
+                temperature: 0,
+                endless_spool_group: i as i32,
+            })
+            .collect();
+    }
+
+    if let Some(arr) = status_arr {
+        for (i, v) in arr.iter().enumerate() {
+            if let (Some(g), Some(s)) = (mmu.gates.get_mut(i), v.as_i64()) {
+                g.status = s as i32;
+            }
+        }
+    }
+    if let Some(arr) = val.get("gate_color_rgb").and_then(|v| v.as_array()) {
+        for (i, v) in arr.iter().enumerate() {
+            if let (Some(g), Some(rgb)) = (mmu.gates.get_mut(i), v.as_array()) {
+                if rgb.len() >= 3 {
+                    let r = rgb[0].as_f64().unwrap_or(0.0) as f32;
+                    let gr = rgb[1].as_f64().unwrap_or(0.0) as f32;
+                    let b = rgb[2].as_f64().unwrap_or(0.0) as f32;
+                    if r > 0.001 || gr > 0.001 || b > 0.001 {
+                        g.color_rgb = [r, gr, b];
+                    }
+                }
+            }
+        }
+    }
+    // Also parse Happy Hare v3/v4 `gate_color` hex/named strings (e.g. ["ff6b4a", "blue", ""])
+    if let Some(arr) = val.get("gate_color").and_then(|v| v.as_array()) {
+        for (i, v) in arr.iter().enumerate() {
+            if let (Some(g), Some(s)) = (mmu.gates.get_mut(i), v.as_str()) {
+                if let Some(rgb) = parse_color_string(s) {
+                    g.color_rgb = rgb;
+                }
+            }
+        }
+    }
+    if let Some(arr) = val.get("gate_material").and_then(|v| v.as_array()) {
+        for (i, v) in arr.iter().enumerate() {
+            if let (Some(g), Some(s)) = (mmu.gates.get_mut(i), v.as_str()) {
+                g.material = s.to_string();
+            }
+        }
+    }
+    if let Some(arr) = val
+        .get("gate_filament_name")
+        .or_else(|| val.get("gate_name"))
+        .and_then(|v| v.as_array())
+    {
+        for (i, v) in arr.iter().enumerate() {
+            if let (Some(g), Some(s)) = (mmu.gates.get_mut(i), v.as_str()) {
+                g.name = s.to_string();
+            }
+        }
+    }
+    if let Some(arr) = val.get("gate_spool_id").and_then(|v| v.as_array()) {
+        for (i, v) in arr.iter().enumerate() {
+            if let (Some(g), Some(id)) = (mmu.gates.get_mut(i), v.as_i64()) {
+                g.spool_id = id as i32;
+            }
+        }
+    }
+    if let Some(arr) = val.get("gate_temperature").and_then(|v| v.as_array()) {
+        for (i, v) in arr.iter().enumerate() {
+            if let (Some(g), Some(t)) = (mmu.gates.get_mut(i), v.as_i64()) {
+                g.temperature = t as i32;
+            }
+        }
+    }
+    if let Some(arr) = val.get("endless_spool_groups").and_then(|v| v.as_array()) {
+        for (i, v) in arr.iter().enumerate() {
+            if let (Some(g), Some(grp)) = (mmu.gates.get_mut(i), v.as_i64()) {
+                g.endless_spool_group = grp as i32;
+            }
+        }
+    }
+}
+
+fn parse_color_string(raw: &str) -> Option<[f32; 3]> {
+    let s = raw.trim().trim_start_matches('#').to_lowercase();
+    if s.is_empty() {
+        return None;
+    }
+    match s.as_str() {
+        "red" => return Some([0.94, 0.27, 0.27]),
+        "orange" => return Some([0.98, 0.45, 0.09]),
+        "yellow" | "gold" => return Some([0.98, 0.80, 0.08]),
+        "green" | "lime" => return Some([0.13, 0.77, 0.37]),
+        "cyan" | "teal" => return Some([0.13, 0.83, 0.93]),
+        "blue" => return Some([0.22, 0.74, 0.97]),
+        "purple" | "violet" | "magenta" => return Some([0.66, 0.33, 0.97]),
+        "pink" => return Some([0.93, 0.29, 0.60]),
+        "white" | "natural" | "clear" => return Some([0.94, 0.96, 0.98]),
+        "grey" | "gray" | "silver" => return Some([0.58, 0.64, 0.72]),
+        "black" => return Some([0.14, 0.16, 0.20]),
+        "brown" => return Some([0.55, 0.35, 0.22]),
+        _ => {}
+    }
+    if s.len() >= 6 && s[..6].chars().all(|c| c.is_ascii_hexdigit()) {
+        let r = u8::from_str_radix(&s[0..2], 16).ok()? as f32 / 255.0;
+        let g = u8::from_str_radix(&s[2..4], 16).ok()? as f32 / 255.0;
+        let b = u8::from_str_radix(&s[4..6], 16).ok()? as f32 / 255.0;
+        return Some([r, g, b]);
+    }
+    None
+}

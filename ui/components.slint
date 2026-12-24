@@ -1,0 +1,811 @@
+import { Theme } from "theme.slint";
+
+// Elevated glass-gradient card with specular top rim highlight & soft ambient shadow
+export component SurfaceCard inherits Rectangle {
+    border-radius: 16px;
+    background: Theme.card-brush;
+    border-width: 1px;
+    border-color: Theme.rim-border;
+    drop-shadow-blur: Theme.dark-mode ? 20px : 12px;
+    drop-shadow-offset-y: 5px;
+    drop-shadow-color: Theme.dark-mode ? #0000005c : #0f172a14;
+}
+
+// Recessed dark instrument well
+export component Well inherits Rectangle {
+    border-radius: 12px;
+    background: Theme.well;
+    border-width: 1px;
+    border-color: Theme.border;
+}
+
+// Recessed pill tray for segmented controls
+export component SegmentedTrack inherits Rectangle {
+    border-radius: 10px;
+    background: Theme.well;
+    border-width: 1px;
+    border-color: Theme.border;
+}
+
+export component SegBtn inherits Rectangle {
+    in property <string> label;
+    in property <bool> active: false;
+    in property <bool> alert: false;
+    in property <length> pad-x: 11px;
+    in property <length> pad-y: 5px;
+    in property <length> font-sz: 12px;
+    callback clicked();
+
+    border-radius: 8px;
+    background: active
+        ? @linear-gradient(180deg, Theme.card-elevated.brighter(0.14) 0%, Theme.card-elevated 100%)
+        : alert ? Theme.danger.with-alpha(0.24)
+        : ta.has-hover ? Theme.text.with-alpha(0.07)
+        : transparent;
+    border-width: active ? 1px : 0px;
+    border-color: active ? Theme.border-strong : transparent;
+    drop-shadow-blur: active ? 6px : 0px;
+    drop-shadow-offset-y: active ? 2px : 0px;
+    drop-shadow-color: #00000044;
+
+    animate background { duration: 130ms; easing: ease-out; }
+
+    HorizontalLayout {
+        padding-left: pad-x;
+        padding-right: pad-x;
+        padding-top: pad-y;
+        padding-bottom: pad-y;
+        alignment: center;
+        Text {
+            text: label;
+            font-size: font-sz;
+            font-weight: active ? 600 : 500;
+            color: alert && !active ? Theme.danger : active ? Theme.text : Theme.text-muted;
+            vertical-alignment: center;
+            animate color { duration: 130ms; }
+        }
+    }
+
+    ta := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+}
+
+// Sculpted gradient / tonal button with tactile specular highlight
+export component ModernButton inherits Rectangle {
+    in property <string> label;
+    in property <string> variant: "secondary"; // "primary" | "secondary" | "danger" | "danger-solid" | "tinted" | "key"
+    in property <color> tint: Theme.accent;
+    in property <length> pad-x: 12px;
+    in property <length> pad-y: 6px;
+    in property <length> font-sz: 12px;
+    in property <bool> enabled: true;
+    callback clicked();
+
+    border-radius: 9px;
+    opacity: enabled ? 1.0 : 0.45;
+
+    background: variant == "primary"
+        ? (ta.pressed ? @linear-gradient(180deg, tint.darker(0.15) 0%, tint.darker(0.25) 100%)
+            : ta.has-hover ? @linear-gradient(180deg, tint.brighter(0.18) 0%, tint.brighter(0.04) 100%)
+            : @linear-gradient(180deg, tint.brighter(0.10) 0%, tint.darker(0.08) 100%))
+        : variant == "danger-solid"
+        ? (ta.pressed ? @linear-gradient(180deg, #be123c 0%, #9f1239 100%)
+            : ta.has-hover ? @linear-gradient(180deg, #fb7185 0%, #e11d48 100%)
+            : @linear-gradient(180deg, #f43f5e 0%, #be123c 100%))
+        : variant == "danger"
+        ? (ta.pressed ? Theme.danger.with-alpha(0.36) : ta.has-hover ? Theme.danger.with-alpha(0.26) : Theme.danger.with-alpha(0.16))
+        : variant == "tinted"
+        ? (ta.pressed ? tint.with-alpha(0.32) : ta.has-hover ? tint.with-alpha(0.24) : tint.with-alpha(0.14))
+        : variant == "key"
+        ? (ta.pressed ? Theme.accent.with-alpha(0.28) : ta.has-hover ? Theme.hover : @linear-gradient(180deg, Theme.card-elevated.brighter(0.10) 0%, Theme.card-elevated 100%))
+        : (ta.pressed ? Theme.pressed : ta.has-hover ? Theme.hover : @linear-gradient(180deg, Theme.card-elevated.brighter(0.06) 0%, Theme.card-elevated 100%));
+
+    border-width: (variant == "primary" || variant == "danger-solid") ? 1px : 1px;
+    border-color: variant == "primary" ? #ffffff2a
+        : variant == "danger-solid" ? #ffffff30
+        : variant == "tinted" ? tint.with-alpha(0.28)
+        : variant == "danger" ? Theme.danger.with-alpha(0.32)
+        : Theme.border;
+
+    drop-shadow-blur: (variant == "primary" || variant == "danger-solid") ? 12px : 0px;
+    drop-shadow-offset-y: (variant == "primary" || variant == "danger-solid") ? 2px : 0px;
+    drop-shadow-color: variant == "danger-solid" ? Theme.danger.with-alpha(0.42) : tint.with-alpha(0.35);
+
+    animate background { duration: 110ms; easing: ease-out; }
+
+    HorizontalLayout {
+        padding-left: pad-x;
+        padding-right: pad-x;
+        padding-top: pad-y;
+        padding-bottom: pad-y;
+        alignment: center;
+        Text {
+            text: label;
+            font-size: font-sz;
+            font-weight: (variant == "primary" || variant == "danger" || variant == "danger-solid") ? 600 : 500;
+            color: (variant == "primary" || variant == "danger-solid") ? #ffffff
+                : variant == "danger" ? Theme.danger
+                : variant == "tinted" ? tint
+                : Theme.text;
+            vertical-alignment: center;
+            horizontal-alignment: center;
+        }
+    }
+
+    ta := TouchArea {
+        enabled: root.enabled;
+        mouse-cursor: root.enabled ? pointer : default;
+        clicked => { root.clicked(); }
+    }
+}
+
+export component StatusPill inherits Rectangle {
+    in property <string> label;
+    in property <color> tint: Theme.accent;
+    in property <bool> show-dot: false;
+    in property <color> dot-color: tint;
+
+    horizontal-stretch: 0;
+    border-radius: 999px;
+    background: tint.with-alpha(0.15);
+    border-width: 1px;
+    border-color: tint.with-alpha(0.28);
+    height: 22px;
+
+    HorizontalLayout {
+        padding-left: 9px;
+        padding-right: 9px;
+        spacing: 5px;
+        alignment: center;
+
+        if show-dot: Rectangle {
+            width: 7px;
+            height: 7px;
+            border-radius: 4px;
+            background: dot-color;
+            y: (parent.height - self.height) / 2;
+        }
+
+        Text {
+            text: label;
+            font-size: 10px;
+            font-weight: 700;
+            letter-spacing: 0.4px;
+            color: tint;
+            vertical-alignment: center;
+        }
+    }
+}
+
+export component SectionTitle inherits Text {
+    font-size: 10.5px;
+    font-weight: 700;
+    letter-spacing: 1.0px;
+    color: Theme.text-muted;
+}
+
+// Luminous animated progress beam
+export component ModernProgress inherits Rectangle {
+    in property <float> value: 0.0;
+    in property <color> fill-color: Theme.accent;
+
+    height: 6px;
+    border-radius: 999px;
+    background: Theme.well;
+    border-width: 1px;
+    border-color: Theme.border;
+    clip: true;
+
+    Rectangle {
+        x: 0;
+        y: 0;
+        height: parent.height;
+        width: parent.width * max(0.0, min(1.0, root.value));
+        border-radius: 999px;
+        background: @linear-gradient(90deg, root.fill-color.darker(0.15) 0%, root.fill-color 70%, root.fill-color.brighter(0.22) 100%);
+        animate width { duration: 240ms; easing: ease-out; }
+    }
+}
+
+// Sleek luminous slider with glowing halo thumb
+export component ModernSlider inherits Rectangle {
+    in-out property <float> value: 50.0;
+    in property <float> minimum: 0.0;
+    in property <float> maximum: 100.0;
+    in property <float> step: 1.0;
+    in property <color> tint: Theme.accent;
+    callback released(float);
+
+    height: 24px;
+    background: transparent;
+
+    property <float> ratio: max(0.0, min(1.0, (value - minimum) / max(0.001, maximum - minimum)));
+
+    Rectangle {
+        x: 8px;
+        y: (parent.height - 6px) / 2;
+        width: max(0px, parent.width - 16px);
+        height: 6px;
+        border-radius: 3px;
+        background: Theme.well;
+        border-width: 1px;
+        border-color: Theme.border;
+
+        Rectangle {
+            x: 0;
+            y: 0;
+            width: parent.width * root.ratio;
+            height: parent.height;
+            border-radius: 3px;
+            background: @linear-gradient(90deg, root.tint.darker(0.1) 0%, root.tint.brighter(0.15) 100%);
+        }
+    }
+
+    Rectangle {
+        property <length> halo-sz: ta.pressed ? 22px : (ta.has-hover ? 19px : 0px);
+        width: halo-sz;
+        height: halo-sz;
+        border-radius: halo-sz / 2;
+        x: 8px + (parent.width - 16px) * root.ratio - self.width / 2;
+        y: (parent.height - self.height) / 2;
+        background: root.tint.with-alpha(0.28);
+        animate width, height { duration: 120ms; easing: ease-out; }
+    }
+
+    Rectangle {
+        width: 14px;
+        height: 14px;
+        border-radius: 7px;
+        x: 8px + (parent.width - 16px) * root.ratio - self.width / 2;
+        y: (parent.height - self.height) / 2;
+        background: #ffffff;
+        border-width: 2.5px;
+        border-color: root.tint;
+        drop-shadow-blur: 6px;
+        drop-shadow-offset-y: 1px;
+        drop-shadow-color: #00000066;
+    }
+
+    ta := TouchArea {
+        mouse-cursor: pointer;
+        function update-from-x(mx: length) {
+            if (root.width <= 16px) { return; }
+            let frac = max(0.0, min(1.0, (mx - 8px) / (root.width - 16px)));
+            let raw = root.minimum + frac * (root.maximum - root.minimum);
+            let snapped = Math.round(raw / root.step) * root.step;
+            root.value = max(root.minimum, min(root.maximum, snapped));
+        }
+        pointer-event(ev) => {
+            if (ev.kind == PointerEventKind.down || (ev.kind == PointerEventKind.move && self.pressed)) {
+                update-from-x(self.mouse-x);
+            }
+            if (ev.kind == PointerEventKind.up) {
+                update-from-x(self.mouse-x);
+                root.released(root.value);
+            }
+        }
+    }
+}
+
+export component ModernInput inherits Rectangle {
+    in-out property <string> text;
+    in property <string> placeholder: "";
+    in property <color> placeholder-color: Theme.text-dim;
+    in property <bool> monospace: false;
+    in property <length> font-sz: 12.5px;
+    callback accepted(string);
+    callback edited(string);
+
+    height: 34px;
+    border-radius: 9px;
+    background: Theme.well;
+    border-width: ti.has-focus ? 1.5px : 1px;
+    border-color: ti.has-focus ? Theme.accent : Theme.border;
+    drop-shadow-blur: ti.has-focus ? 8px : 0px;
+    drop-shadow-color: Theme.accent.with-alpha(0.32);
+    animate border-color, drop-shadow-blur { duration: 140ms; }
+
+    if text == "" && placeholder != "": Text {
+        x: 10px;
+        y: 0;
+        width: parent.width - 20px;
+        height: parent.height;
+        text: placeholder;
+        font-size: font-sz;
+        font-family: monospace ? "monospace" : "";
+        color: root.placeholder-color;
+        vertical-alignment: center;
+        overflow: elide;
+    }
+
+    ti := TextInput {
+        x: 10px;
+        y: 0;
+        width: parent.width - 20px;
+        height: parent.height;
+        text <=> root.text;
+        font-size: font-sz;
+        font-family: monospace ? "monospace" : "";
+        color: Theme.text;
+        selection-background-color: Theme.accent.with-alpha(0.35);
+        vertical-alignment: center;
+        single-line: true;
+        accepted => { root.accepted(self.text); }
+        edited => { root.edited(self.text); }
+    }
+}
+
+export component ToggleSwitch inherits Rectangle {
+    in-out property <bool> checked: false;
+    callback toggled(bool);
+
+    width: 42px;
+    height: 22px;
+    border-radius: 11px;
+    background: checked ? @linear-gradient(90deg, Theme.accent.darker(0.1) 0%, Theme.accent.brighter(0.15) 100%) : Theme.text.with-alpha(0.15);
+    animate background { duration: 160ms; easing: ease-out; }
+
+    Rectangle {
+        width: 16px;
+        height: 16px;
+        border-radius: 8px;
+        x: checked ? parent.width - self.width - 3px : 3px;
+        y: 3px;
+        background: #ffffff;
+        drop-shadow-blur: 5px;
+        drop-shadow-offset-y: 1px;
+        drop-shadow-color: #00000055;
+        animate x { duration: 160ms; easing: ease-out; }
+    }
+
+    TouchArea {
+        mouse-cursor: pointer;
+        clicked => {
+            root.checked = !root.checked;
+            root.toggled(root.checked);
+        }
+    }
+}
+
+// =========================================================================
+// BESPOKE SLINT INSTRUMENT 1: 270° THERMAL ARC GAUGE
+// =========================================================================
+export component ThermalArcGauge inherits Rectangle {
+    in property <string> label: "EXTRUDER";
+    in property <float> temp: 0.0;
+    in property <float> max-temp: 300.0;
+    in property <string> temp-str: "0.0°";
+    in property <string> target-str: "/ 0°C";
+    in property <float> power: 0.0;
+    in property <string> power-str: "0%";
+    in property <color> tint: Theme.extruder;
+    in-out property <string> input-text: "";
+    callback apply-target(string);
+
+    property <float> progress: max(0.0, min(1.0, temp / max(1.0, max-temp)));
+    // 270 degree sweep starting at 135 deg (bottom-left) to 405 deg (bottom-right)
+    property <angle> start-ang: 135deg;
+    property <angle> sweep-ang: 270deg * progress;
+
+    border-radius: 14px;
+    background: @linear-gradient(180deg, Theme.card-elevated 0%, Theme.well 100%);
+    border-width: 1px;
+    border-color: power > 0.02 ? tint.with-alpha(0.35) : Theme.border;
+    animate border-color { duration: 300ms; }
+
+    // Ambient thermal glow when heater is active
+    if power > 0.02: Rectangle {
+        x: (parent.width - 110px) / 2;
+        y: 8px;
+        width: 110px;
+        height: 110px;
+        border-radius: 55px;
+        background: @radial-gradient(circle, root.tint.with-alpha(0.18 * root.power + 0.06) 0%, transparent 72%);
+    }
+
+    VerticalLayout {
+        padding: 9px;
+        spacing: 5px;
+        alignment: center;
+
+        // Clean top header row outside the ring (zero collision with arc!)
+        HorizontalLayout {
+            alignment: space-between;
+            Text {
+                text: root.label;
+                font-size: 9.5px;
+                font-weight: 700;
+                letter-spacing: 0.9px;
+                color: root.tint;
+                vertical-alignment: center;
+            }
+            Rectangle {
+                height: 16px;
+                border-radius: 8px;
+                background: root.tint.with-alpha(0.16);
+                HorizontalLayout {
+                    padding-left: 6px;
+                    padding-right: 6px;
+                    Text {
+                        text: root.power-str;
+                        font-size: 9px;
+                        font-weight: 700;
+                        color: root.tint;
+                        vertical-alignment: center;
+                    }
+                }
+            }
+        }
+
+        // Circular 270° Gauge Ring (only crisp temp + target inside!)
+        Rectangle {
+            height: 86px;
+            background: transparent;
+
+            // Background track arc (270°)
+            Path {
+                width: 86px;
+                height: 86px;
+                x: (parent.width - self.width) / 2;
+                y: 0;
+                viewbox-x: 0;
+                viewbox-y: 0;
+                viewbox-width: 100;
+                viewbox-height: 100;
+                stroke: Theme.text.with-alpha(0.10);
+                stroke-width: 7px;
+                stroke-line-cap: round;
+                MoveTo { x: 21.7; y: 78.3; }
+                ArcTo {
+                    radius-x: 40;
+                    radius-y: 40;
+                    x-rotation: 0;
+                    large-arc: true;
+                    sweep: true;
+                    x: 78.3;
+                    y: 78.3;
+                }
+            }
+
+            // Active temperature arc
+            if progress > 0.01: Path {
+                width: 86px;
+                height: 86px;
+                x: (parent.width - self.width) / 2;
+                y: 0;
+                viewbox-x: 0;
+                viewbox-y: 0;
+                viewbox-width: 100;
+                viewbox-height: 100;
+                stroke: root.tint;
+                stroke-width: 7px;
+                stroke-line-cap: round;
+                MoveTo { x: 21.7; y: 78.3; }
+                ArcTo {
+                    radius-x: 40;
+                    radius-y: 40;
+                    x-rotation: 0;
+                    large-arc: root.sweep-ang > 180deg;
+                    sweep: true;
+                    x: 50 + 40 * Math.cos(root.start-ang + root.sweep-ang);
+                    y: 50 + 40 * Math.sin(root.start-ang + root.sweep-ang);
+                }
+            }
+
+            // Center readout inside ring
+            VerticalLayout {
+                width: 86px;
+                height: 86px;
+                x: (parent.width - self.width) / 2;
+                y: 2px;
+                alignment: center;
+                spacing: 1px;
+
+                Text {
+                    text: root.temp-str;
+                    font-size: 20px;
+                    font-weight: 700;
+                    color: Theme.text;
+                    horizontal-alignment: center;
+                }
+                Text {
+                    text: root.target-str;
+                    font-size: 10.5px;
+                    color: Theme.text-muted;
+                    horizontal-alignment: center;
+                }
+            }
+        }
+
+        // Compact inline target setter
+        HorizontalLayout {
+            spacing: 5px;
+            ModernInput {
+                horizontal-stretch: 1;
+                height: 27px;
+                text <=> root.input-text;
+                placeholder: "Target °C";
+                font-sz: 11.5px;
+                accepted(v) => { root.apply-target(v); root.input-text = ""; }
+            }
+            ModernButton {
+                height: 27px;
+                label: "Set";
+                variant: "tinted";
+                tint: root.tint;
+                pad-x: 10px;
+                pad-y: 0px;
+                font-sz: 11.5px;
+                clicked => { root.apply-target(root.input-text); root.input-text = ""; }
+            }
+        }
+    }
+}
+
+// =========================================================================
+// BESPOKE SLINT INSTRUMENT 2: CNC-STYLE CIRCULAR XY JOG DIAL + Z ROCKER
+// =========================================================================
+export component CircularJogDial inherits Rectangle {
+    in property <float> step-size: 10.0;
+    in property <bool> homed-xy: false;
+    in property <bool> homed-z: false;
+    callback jog(string, float);
+    callback home-xy();
+    callback home-z();
+
+    width: 196px;
+    height: 140px;
+    background: transparent;
+
+    // Sculpted circular XY dial (left, 138x138)
+    Rectangle {
+        x: 0;
+        y: 1px;
+        width: 138px;
+        height: 138px;
+        border-radius: 69px;
+        background: @radial-gradient(circle, Theme.card-elevated 0%, Theme.well 100%);
+        border-width: 1.5px;
+        border-color: homed-xy ? Theme.accent.with-alpha(0.42) : Theme.rim-border;
+        drop-shadow-blur: 10px;
+        drop-shadow-offset-y: 2px;
+        drop-shadow-color: #00000044;
+
+        // Subtle inner ring guide
+        Rectangle {
+            x: 22px; y: 22px; width: 94px; height: 94px; border-radius: 47px;
+            background: transparent;
+            border-width: 1px;
+            border-color: Theme.text.with-alpha(0.06);
+        }
+
+        // Y+ (Top)
+        Rectangle {
+            x: 45px; y: 5px; width: 48px; height: 34px; border-radius: 14px;
+            background: ta-yp.pressed ? Theme.accent.with-alpha(0.34) : ta-yp.has-hover ? Theme.text.with-alpha(0.11) : transparent;
+            animate background { duration: 100ms; }
+            VerticalLayout {
+                alignment: center;
+                spacing: 0px;
+                Text { text: "▲"; font-size: 10px; color: ta-yp.has-hover ? Theme.accent : Theme.text; horizontal-alignment: center; }
+                Text { text: "Y+"; font-size: 9.5px; font-weight: 700; color: ta-yp.has-hover ? Theme.accent : Theme.text-muted; horizontal-alignment: center; }
+            }
+            ta-yp := TouchArea { mouse-cursor: pointer; clicked => { root.jog("Y", root.step-size); } }
+        }
+
+        // Y- (Bottom)
+        Rectangle {
+            x: 45px; y: 99px; width: 48px; height: 34px; border-radius: 14px;
+            background: ta-ym.pressed ? Theme.accent.with-alpha(0.34) : ta-ym.has-hover ? Theme.text.with-alpha(0.11) : transparent;
+            animate background { duration: 100ms; }
+            VerticalLayout {
+                alignment: center;
+                spacing: 0px;
+                Text { text: "Y-"; font-size: 9.5px; font-weight: 700; color: ta-ym.has-hover ? Theme.accent : Theme.text-muted; horizontal-alignment: center; }
+                Text { text: "▼"; font-size: 10px; color: ta-ym.has-hover ? Theme.accent : Theme.text; horizontal-alignment: center; }
+            }
+            ta-ym := TouchArea { mouse-cursor: pointer; clicked => { root.jog("Y", -root.step-size); } }
+        }
+
+        // X- (Left)
+        Rectangle {
+            x: 5px; y: 45px; width: 34px; height: 48px; border-radius: 14px;
+            background: ta-xm.pressed ? Theme.accent.with-alpha(0.34) : ta-xm.has-hover ? Theme.text.with-alpha(0.11) : transparent;
+            animate background { duration: 100ms; }
+            HorizontalLayout {
+                alignment: center;
+                spacing: 2px;
+                Text { text: "◄"; font-size: 10px; color: ta-xm.has-hover ? Theme.accent : Theme.text; vertical-alignment: center; }
+                Text { text: "X-"; font-size: 9.5px; font-weight: 700; color: ta-xm.has-hover ? Theme.accent : Theme.text-muted; vertical-alignment: center; }
+            }
+            ta-xm := TouchArea { mouse-cursor: pointer; clicked => { root.jog("X", -root.step-size); } }
+        }
+
+        // X+ (Right)
+        Rectangle {
+            x: 99px; y: 45px; width: 34px; height: 48px; border-radius: 14px;
+            background: ta-xp.pressed ? Theme.accent.with-alpha(0.34) : ta-xp.has-hover ? Theme.text.with-alpha(0.11) : transparent;
+            animate background { duration: 100ms; }
+            HorizontalLayout {
+                alignment: center;
+                spacing: 2px;
+                Text { text: "X+"; font-size: 9.5px; font-weight: 700; color: ta-xp.has-hover ? Theme.accent : Theme.text-muted; vertical-alignment: center; }
+                Text { text: "►"; font-size: 10px; color: ta-xp.has-hover ? Theme.accent : Theme.text; vertical-alignment: center; }
+            }
+            ta-xp := TouchArea { mouse-cursor: pointer; clicked => { root.jog("X", root.step-size); } }
+        }
+
+        // Glowing Center Home XY Hub
+        Rectangle {
+            x: 45px; y: 45px; width: 48px; height: 48px; border-radius: 24px;
+            background: ta-home.pressed ? Theme.accent.darker(0.15)
+                : ta-home.has-hover ? @linear-gradient(180deg, Theme.accent.brighter(0.15) 0%, Theme.accent 100%)
+                : homed-xy ? @linear-gradient(180deg, Theme.positive.with-alpha(0.28) 0%, Theme.positive.with-alpha(0.14) 100%)
+                : @linear-gradient(180deg, Theme.accent.with-alpha(0.26) 0%, Theme.accent.with-alpha(0.12) 100%);
+            border-width: 1.5px;
+            border-color: homed-xy ? Theme.positive.with-alpha(0.65) : Theme.accent.with-alpha(0.55);
+            drop-shadow-blur: 8px;
+            drop-shadow-color: homed-xy ? Theme.positive.with-alpha(0.30) : Theme.accent.with-alpha(0.30);
+            animate background { duration: 120ms; }
+
+            Text {
+                text: "XY";
+                font-size: 12px;
+                font-weight: 700;
+                color: ta-home.has-hover ? #ffffff : (homed-xy ? Theme.positive : Theme.accent);
+                horizontal-alignment: center;
+                vertical-alignment: center;
+            }
+            ta-home := TouchArea { mouse-cursor: pointer; clicked => { root.home-xy(); } }
+        }
+    }
+
+    // Vertical Z Rocker Pill (right, 48x138)
+    Rectangle {
+        x: 148px;
+        y: 1px;
+        width: 48px;
+        height: 138px;
+        border-radius: 24px;
+        background: @linear-gradient(180deg, Theme.card-elevated 0%, Theme.well 100%);
+        border-width: 1.5px;
+        border-color: homed-z ? Theme.bed.with-alpha(0.45) : Theme.rim-border;
+
+        VerticalLayout {
+            padding: 4px;
+            spacing: 4px;
+
+            Rectangle {
+                vertical-stretch: 1;
+                border-radius: 19px;
+                background: ta-zp.pressed ? Theme.bed.with-alpha(0.34) : ta-zp.has-hover ? Theme.text.with-alpha(0.11) : transparent;
+                animate background { duration: 100ms; }
+                VerticalLayout {
+                    alignment: center;
+                    Text { text: "▲"; font-size: 9px; color: ta-zp.has-hover ? Theme.bed : Theme.text; horizontal-alignment: center; }
+                    Text { text: "Z+"; font-size: 10.5px; font-weight: 700; color: ta-zp.has-hover ? Theme.bed : Theme.text-muted; horizontal-alignment: center; }
+                }
+                ta-zp := TouchArea { mouse-cursor: pointer; clicked => { root.jog("Z", root.step-size); } }
+            }
+            Rectangle {
+                height: 30px;
+                border-radius: 15px;
+                background: ta-z0.has-hover ? Theme.bed.with-alpha(0.30)
+                    : homed-z ? Theme.positive.with-alpha(0.20)
+                    : Theme.bed.with-alpha(0.15);
+                border-width: 1px;
+                border-color: homed-z ? Theme.positive.with-alpha(0.55) : Theme.bed.with-alpha(0.42);
+                Text {
+                    text: "Z0";
+                    font-size: 10.5px;
+                    font-weight: 700;
+                    color: homed-z ? Theme.positive : Theme.bed;
+                    horizontal-alignment: center;
+                    vertical-alignment: center;
+                }
+                ta-z0 := TouchArea { mouse-cursor: pointer; clicked => { root.home-z(); } }
+            }
+            Rectangle {
+                vertical-stretch: 1;
+                border-radius: 19px;
+                background: ta-zm.pressed ? Theme.bed.with-alpha(0.34) : ta-zm.has-hover ? Theme.text.with-alpha(0.11) : transparent;
+                animate background { duration: 100ms; }
+                VerticalLayout {
+                    alignment: center;
+                    Text { text: "Z-"; font-size: 10.5px; font-weight: 700; color: ta-zm.has-hover ? Theme.bed : Theme.text-muted; horizontal-alignment: center; }
+                    Text { text: "▼"; font-size: 9px; color: ta-zm.has-hover ? Theme.bed : Theme.text; horizontal-alignment: center; }
+                }
+                ta-zm := TouchArea { mouse-cursor: pointer; clicked => { root.jog("Z", -root.step-size); } }
+            }
+        }
+    }
+}
+
+// =========================================================================
+// BESPOKE SLINT INSTRUMENT 3: VISUAL HAPPY HARE v4 SPOOL CARTRIDGE
+// =========================================================================
+export component SpoolCartridge inherits Rectangle {
+    in property <string> label: "G0";
+    in property <string> sub-label: "ASA";
+    in property <string> badge: "";
+    in property <color> spool-color: Theme.accent;
+    in property <color> legible-color: Theme.accent;
+    in property <bool> active: false;
+    in property <bool> empty: false;
+    in property <bool> enabled: true;
+    callback clicked();
+
+    height: 46px;
+    border-radius: 11px;
+    opacity: enabled ? 1.0 : 0.55;
+    background: active
+        ? @linear-gradient(180deg, root.legible-color.with-alpha(0.24) 0%, root.legible-color.with-alpha(0.10) 100%)
+        : (ta.has-hover && enabled) ? Theme.hover
+        : @linear-gradient(180deg, Theme.card-elevated 0%, Theme.well 100%);
+    border-width: active ? 1.5px : 1px;
+    border-color: active ? root.legible-color.with-alpha(0.75) : Theme.border;
+    drop-shadow-blur: active ? 10px : 0px;
+    drop-shadow-color: root.legible-color.with-alpha(0.28);
+    animate background, border-color { duration: 150ms; }
+
+    HorizontalLayout {
+        padding-left: 9px;
+        padding-right: 9px;
+        spacing: 8px;
+
+        // Visual mini filament spool icon (outer colored ring + dark hub)
+        Rectangle {
+            width: 24px;
+            height: 24px;
+            border-radius: 12px;
+            y: (parent.height - self.height) / 2;
+            background: empty ? Theme.text-dim.with-alpha(0.25) : root.spool-color;
+            border-width: 1.5px;
+            border-color: Theme.text.with-alpha(0.32);
+
+            Rectangle {
+                x: 7px; y: 7px; width: 10px; height: 10px; border-radius: 5px;
+                background: Theme.well;
+                border-width: 1px;
+                border-color: Theme.text.with-alpha(0.25);
+            }
+        }
+
+        VerticalLayout {
+            horizontal-stretch: 1;
+            alignment: center;
+            spacing: 1px;
+            HorizontalLayout {
+                spacing: 4px;
+                Text {
+                    text: root.label;
+                    font-size: 12px;
+                    font-weight: 700;
+                    color: Theme.text;
+                }
+                if root.badge != "": Text {
+                    text: root.badge;
+                    font-size: 9.5px;
+                    font-weight: 600;
+                    color: Theme.text-dim;
+                    vertical-alignment: center;
+                    overflow: elide;
+                }
+            }
+            Text {
+                text: root.sub-label;
+                font-size: 10px;
+                color: active ? root.legible-color : Theme.text-muted;
+                overflow: elide;
+            }
+        }
+    }
+
+    ta := TouchArea {
+        enabled: root.enabled;
+        mouse-cursor: root.enabled ? pointer : default;
+        clicked => { root.clicked(); }
+    }
+}

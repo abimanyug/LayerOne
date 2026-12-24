@@ -1,0 +1,1794 @@
+//! Async Moonraker WebSocket (JSON-RPC 2.0) + REST worker.
+
+use crate::state::{
+    ConnectionState, ConsoleKind, GcodeFile, HistoryJob, HistoryTotals, HostStats, PowerDevice,
+    QueuedJob, UpdateComponent,
+};
+use chrono::TimeZone;
+use futures_util::{SinkExt, StreamExt};
+use serde_json::{json, Value};
+use std::collections::HashMap;
+use std::path::PathBuf;
+use std::time::Duration;
+use tokio::sync::mpsc;
+use tokio_tungstenite::tungstenite::{client::IntoClientRequest, Message as WsMessage};
+use url::Url;
+
+#[derive(Debug, Clone)]
+pub enum MoonrakerCommand {
+    Configure {
+        base_url: String,
+        api_key: String,
+        custom_webcam_url: String,
+    },
+    Reconnect,
+    SendGcode(String),
+    PausePrint,
+    ResumePrint,
+    CancelPrint,
+    StartPrint(String),
+    EmergencyStop,
+    FirmwareRestart,
+    RefreshFiles,
+    UploadGcode {
+        local_path: PathBuf,
+        start_print: bool,
+    },
+    DeleteGcode(String),
+    SetPowerDevice {
+        device: String,
+        on: bool,
+    },
+    RefreshHistory,
+    RefreshUpdates,
+    TriggerUpdate(String),
+    RefreshHostStats,
+    RestartService(String),
+    HostReboot,
+    HostShutdown,
+    EnqueuePrint(String),
+    RemoveQueuedJob(String),
+    StartJobQueue,
+    PauseJobQueue,
+    ClearJobQueue,
+    RefreshJobQueue,
+}
+
+#[derive(Debug, Clone)]
+pub enum MoonrakerEvent {
+    ConnectionChanged(ConnectionState),
+    KlippyReset,
+    StatusPatch(Value),
+    KlippyInfo {
+        state: String,
+        message: String,
+    },
+    TempHistory {
+        ext: Vec<f32>,
+        ext_target: Vec<f32>,
+        bed: Vec<f32>,
+        bed_target: Vec<f32>,
+    },
+    ConsoleLine {
+        kind: ConsoleKind,
+        text: String,
+    },
+    GcodeStoreLoaded(Vec<(String, ConsoleKind, String)>),
+    FilesUpdated(Vec<GcodeFile>),
+    MacrosUpdated(Vec<String>),
+    PowerDevicesUpdated(Vec<PowerDevice>),
+    PowerDeviceChanged {
+        device: String,
+        status: String,
+    },
+    FileMetadata {
+        estimated_time: Option<f64>,
+        layer_count: Option<u32>,
+        gcode_start_byte: Option<u64>,
+        gcode_end_byte: Option<u64>,
+        filament_total: Option<f64>,
+        object_height: Option<f32>,
+        first_layer_height: Option<f32>,
+        layer_height: Option<f32>,
+        thumbnail: Option<Vec<u8>>,
+    },
+    WebcamDiscovered {
+        name: String,
+        stream_url: String,
+        snapshot_url: String,
+        flip_h: bool,
+        flip_v: bool,
+        rotation: u16,
+    },
+    HistoryUpdated {
+        jobs: Vec<HistoryJob>,
+        totals: HistoryTotals,
+    },
+    UpdatesUpdated(Vec<UpdateComponent>),
+    HostStatsUpdated(HostStats),
+    ServerWarningsUpdated(Vec<String>),
+    AvailableServicesUpdated(Vec<String>),
+    JobQueueUpdated {
+        jobs: Option<Vec<QueuedJob>>,
+        queue_state: String,
+    },
+    Toast(String),
+}
+
+pub fn spawn_worker() -> (
+    mpsc::UnboundedSender<MoonrakerCommand>,
+    mpsc::UnboundedReceiver<MoonrakerEvent>,
+) {
+    let (cmd_tx, cmd_rx) = mpsc::unbounded_channel();
+    let (evt_tx, evt_rx) = mpsc::unbounded_channel();
+
+    tokio::spawn(async move {
+        run_supervisor(cmd_rx, evt_tx).await;
+    });
+
+    (cmd_tx, evt_rx)
+}
+
+async fn run_supervisor(
+    mut cmd_rx: mpsc::UnboundedReceiver<MoonrakerCommand>,
+    evt_tx: mpsc::UnboundedSender<MoonrakerEvent>,
+) {
+    let mut active_task: Option<tokio::task::JoinHandle<()>> = None;
+    let mut active_cmd_tx: Option<mpsc::UnboundedSender<MoonrakerCommand>> = None;
+    let mut last_cfg: Option<(String, String, String)> = None;
+
+    while let Some(cmd) = cmd_rx.recv().await {
+        match cmd {
+            MoonrakerCommand::Configure {
+                base_url,
+                api_key,
+                custom_webcam_url,
+            } => {
+                if let Some(h) = active_task.take() {
+                    h.abort();
+                }
+                last_cfg = Some((
+                    base_url.clone(),
+                    api_key.clone(),
+                    custom_webcam_url.clone(),
+                ));
+                let (inner_tx, inner_rx) = mpsc::unbounded_channel();
+                active_cmd_tx = Some(inner_tx);
+                let tx_clone = evt_tx.clone();
+                active_task = Some(tokio::spawn(run_moonraker_loop(
+                    base_url,
+                    api_key,
+                    custom_webcam_url,
+                    inner_rx,
+                    tx_clone,
+                )));
+            }
+            MoonrakerCommand::Reconnect => {
+                if let Some((base_url, api_key, custom_webcam_url)) = last_cfg.clone() {
+                    if let Some(h) = active_task.take() {
+                        h.abort();
+                    }
+                    let (inner_tx, inner_rx) = mpsc::unbounded_channel();
+                    active_cmd_tx = Some(inner_tx);
+                    let tx_clone = evt_tx.clone();
+                    active_task = Some(tokio::spawn(run_moonraker_loop(
+                        base_url,
+                        api_key,
+                        custom_webcam_url,
+                        inner_rx,
+                        tx_clone,
+                    )));
+                }
+            }
+            other => {
+                if let Some(tx) = &active_cmd_tx {
+                    let _ = tx.send(other);
+                }
+            }
+        }
+    }
+}
+
+fn build_ws_url(base_url: &str) -> Result<String, String> {
+    let parsed = Url::parse(base_url).map_err(|e| format!("Invalid URL: {e}"))?;
+    let scheme = if parsed.scheme() == "https" {
+        "wss"
+    } else {
+        "ws"
+    };
+    let host = parsed.host_str().ok_or("Missing host")?;
+    let port = parsed
+        .port()
+        .map(|p| format!(":{p}"))
+        .unwrap_or_default();
+    let path = parsed.path().trim_end_matches('/');
+    Ok(format!("{scheme}://{host}{port}{path}/websocket"))
+}
+
+async fn run_moonraker_loop(
+    base_url: String,
+    api_key: String,
+    custom_webcam_url: String,
+    mut cmd_rx: mpsc::UnboundedReceiver<MoonrakerCommand>,
+    evt_tx: mpsc::UnboundedSender<MoonrakerEvent>,
+) {
+    let http = reqwest::Client::builder()
+        .timeout(Duration::from_secs(10))
+        .build()
+        .unwrap_or_default();
+
+    let mut attempt: u32 = 0;
+
+    loop {
+        let _ = evt_tx.send(MoonrakerEvent::ConnectionChanged(
+            ConnectionState::Connecting,
+        ));
+
+        let ws_url = match build_ws_url(&base_url) {
+            Ok(u) => u,
+            Err(e) => {
+                let _ = evt_tx.send(MoonrakerEvent::ConnectionChanged(ConnectionState::Error(
+                    e,
+                )));
+                tokio::time::sleep(Duration::from_secs(5)).await;
+                continue;
+            }
+        };
+
+        let mut req = match ws_url.into_client_request() {
+            Ok(r) => r,
+            Err(e) => {
+                let _ = evt_tx.send(MoonrakerEvent::ConnectionChanged(ConnectionState::Error(
+                    e.to_string(),
+                )));
+                tokio::time::sleep(Duration::from_secs(5)).await;
+                continue;
+            }
+        };
+        if !api_key.is_empty() {
+            if let Ok(hv) = api_key.parse() {
+                req.headers_mut().insert("X-Api-Key", hv);
+            }
+        }
+
+        match tokio_tungstenite::connect_async(req).await {
+            Ok((ws_stream, _)) => {
+                attempt = 0;
+                let _ = evt_tx.send(MoonrakerEvent::ConnectionChanged(
+                    ConnectionState::Connected,
+                ));
+                let _ = evt_tx.send(MoonrakerEvent::ConsoleLine {
+                    kind: ConsoleKind::Info,
+                    text: format!("Connected to Moonraker at {base_url}"),
+                });
+
+                let (mut ws_write, mut ws_read) = ws_stream.split();
+                let mut rpc_id: u64 = 1;
+                let mut pending: HashMap<u64, String> = HashMap::new();
+                let mut last_filename = String::new();
+                let mut klippy_ready = false;
+                let mut last_ws_activity = tokio::time::Instant::now();
+                let mut ping_interval = tokio::time::interval(Duration::from_secs(15));
+                ping_interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+                let mut klippy_poll = tokio::time::interval(Duration::from_secs(2));
+                klippy_poll.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+
+                let _ = evt_tx.send(MoonrakerEvent::KlippyReset);
+
+                // 1. Identify desktop client to Moonraker (required for some notifications/auth)
+                {
+                    let id = rpc_id;
+                    rpc_id += 1;
+                    pending.insert(id, "server.connection.identify".into());
+                    let msg = json!({
+                        "jsonrpc": "2.0",
+                        "method": "server.connection.identify",
+                        "params": {
+                            "client_name": "LayerOne",
+                            "version": env!("CARGO_PKG_VERSION"),
+                            "type": "desktop",
+                            "url": "https://github.com/abimanyug/LayerOne"
+                        },
+                        "id": id
+                    });
+                    let _ = ws_write.send(WsMessage::Text(msg.to_string())).await;
+                }
+
+                // 2. Kick off initial RPC queries (server.info -> printer.info -> objects.list)
+                for method in ["server.info", "printer.info", "printer.objects.list"] {
+                    let id = rpc_id;
+                    rpc_id += 1;
+                    pending.insert(id, method.to_string());
+                    let msg = json!({"jsonrpc": "2.0", "method": method, "id": id});
+                    let _ = ws_write.send(WsMessage::Text(msg.to_string())).await;
+                }
+
+                // Kick off initial REST fetches in background
+                spawn_rest_initial(
+                    http.clone(),
+                    base_url.clone(),
+                    api_key.clone(),
+                    custom_webcam_url.clone(),
+                    evt_tx.clone(),
+                );
+
+                loop {
+                    tokio::select! {
+                        _ = ping_interval.tick() => {
+                            if last_ws_activity.elapsed() > Duration::from_secs(40) {
+                                let _ = evt_tx.send(MoonrakerEvent::ConsoleLine {
+                                    kind: ConsoleKind::Warning,
+                                    text: "WebSocket heartbeat timeout — reconnecting…".into(),
+                                });
+                                break;
+                            }
+                            if ws_write.send(WsMessage::Ping(vec![])).await.is_err() {
+                                break;
+                            }
+                        }
+                        _ = klippy_poll.tick(), if !klippy_ready => {
+                            let id = rpc_id;
+                            rpc_id += 1;
+                            pending.insert(id, "printer.info".into());
+                            let msg = json!({"jsonrpc": "2.0", "method": "printer.info", "id": id});
+                            let _ = ws_write.send(WsMessage::Text(msg.to_string())).await;
+                        }
+                        Some(msg_res) = ws_read.next() => {
+                            last_ws_activity = tokio::time::Instant::now();
+                            match msg_res {
+                                Ok(WsMessage::Text(text)) => {
+                                    if let Ok(val) = serde_json::from_str::<Value>(&text) {
+                                        handle_ws_json(
+                                            val,
+                                            &mut ws_write,
+                                            &mut rpc_id,
+                                            &mut pending,
+                                            &mut last_filename,
+                                            &mut klippy_ready,
+                                            &http,
+                                            &base_url,
+                                            &api_key,
+                                            &custom_webcam_url,
+                                            &evt_tx,
+                                        ).await;
+                                    }
+                                }
+                                Ok(WsMessage::Ping(payload)) => {
+                                    let _ = ws_write.send(WsMessage::Pong(payload)).await;
+                                }
+                                Ok(WsMessage::Pong(_)) => {}
+                                Ok(WsMessage::Close(_)) | Err(_) => {
+                                    break;
+                                }
+                                _ => {}
+                            }
+                        }
+                        Some(cmd) = cmd_rx.recv() => {
+                            match cmd {
+                                MoonrakerCommand::SendGcode(script) => {
+                                    // Mainsail rule: intercept M112 and send immediate emergency_stop
+                                    if script.trim().eq_ignore_ascii_case("m112") {
+                                        let id = rpc_id;
+                                        rpc_id += 1;
+                                        pending.insert(id, "printer.emergency_stop".into());
+                                        let msg = json!({"jsonrpc": "2.0", "method": "printer.emergency_stop", "id": id});
+                                        let _ = ws_write.send(WsMessage::Text(msg.to_string())).await;
+                                        let _ = evt_tx.send(MoonrakerEvent::ConsoleLine {
+                                            kind: ConsoleKind::Error,
+                                            text: "!! M112 intercepted -> printer.emergency_stop".into(),
+                                        });
+                                        let _ = evt_tx.send(MoonrakerEvent::Toast("Emergency Stop sent!".into()));
+                                    } else {
+                                        let _ = evt_tx.send(MoonrakerEvent::ConsoleLine {
+                                            kind: ConsoleKind::Send,
+                                            text: script.clone(),
+                                        });
+                                        let id = rpc_id;
+                                        rpc_id += 1;
+                                        pending.insert(id, "printer.gcode.script".into());
+                                        let msg = json!({
+                                            "jsonrpc": "2.0",
+                                            "method": "printer.gcode.script",
+                                            "params": {"script": script},
+                                            "id": id
+                                        });
+                                        let _ = ws_write.send(WsMessage::Text(msg.to_string())).await;
+                                    }
+                                }
+                                MoonrakerCommand::PausePrint => {
+                                    let id = rpc_id; rpc_id += 1;
+                                    pending.insert(id, "printer.print.pause".into());
+                                    let msg = json!({"jsonrpc": "2.0", "method": "printer.print.pause", "id": id});
+                                    let _ = ws_write.send(WsMessage::Text(msg.to_string())).await;
+                                    let _ = evt_tx.send(MoonrakerEvent::Toast("Pausing print…".into()));
+                                }
+                                MoonrakerCommand::ResumePrint => {
+                                    let id = rpc_id; rpc_id += 1;
+                                    pending.insert(id, "printer.print.resume".into());
+                                    let msg = json!({"jsonrpc": "2.0", "method": "printer.print.resume", "id": id});
+                                    let _ = ws_write.send(WsMessage::Text(msg.to_string())).await;
+                                    let _ = evt_tx.send(MoonrakerEvent::Toast("Resuming print…".into()));
+                                }
+                                MoonrakerCommand::CancelPrint => {
+                                    let id = rpc_id; rpc_id += 1;
+                                    pending.insert(id, "printer.print.cancel".into());
+                                    let msg = json!({"jsonrpc": "2.0", "method": "printer.print.cancel", "id": id});
+                                    let _ = ws_write.send(WsMessage::Text(msg.to_string())).await;
+                                    let _ = evt_tx.send(MoonrakerEvent::Toast("Cancelling print…".into()));
+                                }
+                                MoonrakerCommand::StartPrint(filename) => {
+                                    let id = rpc_id; rpc_id += 1;
+                                    pending.insert(id, "printer.print.start".into());
+                                    let msg = json!({
+                                        "jsonrpc": "2.0",
+                                        "method": "printer.print.start",
+                                        "params": {"filename": filename},
+                                        "id": id
+                                    });
+                                    let _ = ws_write.send(WsMessage::Text(msg.to_string())).await;
+                                    let _ = evt_tx.send(MoonrakerEvent::Toast(format!("Starting {filename}…")));
+                                }
+                                MoonrakerCommand::EmergencyStop => {
+                                    let id = rpc_id; rpc_id += 1;
+                                    pending.insert(id, "printer.emergency_stop".into());
+                                    let msg = json!({"jsonrpc": "2.0", "method": "printer.emergency_stop", "id": id});
+                                    let _ = ws_write.send(WsMessage::Text(msg.to_string())).await;
+                                    let _ = evt_tx.send(MoonrakerEvent::ConsoleLine {
+                                        kind: ConsoleKind::Error,
+                                        text: "!! Sent EMERGENCY STOP".into(),
+                                    });
+                                    let _ = evt_tx.send(MoonrakerEvent::Toast("Emergency Stop sent!".into()));
+                                }
+                                MoonrakerCommand::FirmwareRestart => {
+                                    let id = rpc_id; rpc_id += 1;
+                                    pending.insert(id, "printer.firmware_restart".into());
+                                    let msg = json!({"jsonrpc": "2.0", "method": "printer.firmware_restart", "id": id});
+                                    let _ = ws_write.send(WsMessage::Text(msg.to_string())).await;
+                                    let _ = evt_tx.send(MoonrakerEvent::Toast("Restarting Klipper firmware…".into()));
+                                }
+                                MoonrakerCommand::RefreshFiles => {
+                                    let h = http.clone();
+                                    let b = base_url.clone();
+                                    let k = api_key.clone();
+                                    let tx = evt_tx.clone();
+                                    tokio::spawn(async move {
+                                        fetch_files(&h, &b, &k, &tx).await;
+                                    });
+                                }
+                                MoonrakerCommand::UploadGcode { local_path, start_print } => {
+                                    let b = base_url.clone();
+                                    let k = api_key.clone();
+                                    let tx = evt_tx.clone();
+                                    let h_files = http.clone();
+                                    tokio::spawn(async move {
+                                        // Dedicated 10-minute timeout client so large G-code uploads never abort at 10s
+                                        let upload_http = reqwest::Client::builder()
+                                            .timeout(Duration::from_secs(600))
+                                            .build()
+                                            .unwrap_or_else(|_| h_files.clone());
+                                        upload_gcode(&upload_http, &b, &k, local_path, start_print, &tx).await;
+                                    });
+                                }
+                                MoonrakerCommand::DeleteGcode(path) => {
+                                    // Use JSON-RPC server.files.delete_file (handles spaces/#/%)
+                                    let id = rpc_id; rpc_id += 1;
+                                    pending.insert(id, format!("server.files.delete_file:{path}"));
+                                    let msg = json!({
+                                        "jsonrpc": "2.0",
+                                        "method": "server.files.delete_file",
+                                        "params": {"path": format!("gcodes/{path}")},
+                                        "id": id
+                                    });
+                                    let _ = ws_write.send(WsMessage::Text(msg.to_string())).await;
+                                }
+                                MoonrakerCommand::SetPowerDevice { device, on } => {
+                                    // Use JSON-RPC machine.device_power.post_device (handles spaces in device names)
+                                    let action = if on { "on" } else { "off" };
+                                    let id = rpc_id; rpc_id += 1;
+                                    pending.insert(id, "machine.device_power.post_device".into());
+                                    let msg = json!({
+                                        "jsonrpc": "2.0",
+                                        "method": "machine.device_power.post_device",
+                                        "params": {"device": device, "action": action},
+                                        "id": id
+                                    });
+                                    let _ = ws_write.send(WsMessage::Text(msg.to_string())).await;
+                                }
+                                MoonrakerCommand::RefreshHistory => {
+                                    let h = http.clone();
+                                    let b = base_url.clone();
+                                    let k = api_key.clone();
+                                    let tx = evt_tx.clone();
+                                    tokio::spawn(async move {
+                                        fetch_history(&h, &b, &k, &tx).await;
+                                    });
+                                }
+                                MoonrakerCommand::RefreshUpdates => {
+                                    let h = http.clone();
+                                    let b = base_url.clone();
+                                    let k = api_key.clone();
+                                    let tx = evt_tx.clone();
+                                    tokio::spawn(async move {
+                                        fetch_updates(&h, &b, &k, true, &tx).await;
+                                    });
+                                }
+                                MoonrakerCommand::TriggerUpdate(name) => {
+                                    // Route through proper Moonraker WS JSON-RPC endpoints (no 10s HTTP timeout!)
+                                    let id = rpc_id; rpc_id += 1;
+                                    let (method, params) = match name.as_str() {
+                                        "all" => ("machine.update.full", json!({})),
+                                        "klipper" => ("machine.update.klipper", json!({})),
+                                        "moonraker" => ("machine.update.moonraker", json!({})),
+                                        "system" => ("machine.update.system", json!({})),
+                                        other => ("machine.update.client", json!({"name": other})),
+                                    };
+                                    pending.insert(id, method.to_string());
+                                    let msg = json!({
+                                        "jsonrpc": "2.0",
+                                        "method": method,
+                                        "params": params,
+                                        "id": id
+                                    });
+                                    let _ = ws_write.send(WsMessage::Text(msg.to_string())).await;
+                                    let _ = evt_tx.send(MoonrakerEvent::Toast(format!("Updating {name}…")));
+                                }
+                                MoonrakerCommand::RefreshHostStats => {
+                                    let h = http.clone();
+                                    let b = base_url.clone();
+                                    let k = api_key.clone();
+                                    let tx = evt_tx.clone();
+                                    tokio::spawn(async move {
+                                        fetch_host_stats(&h, &b, &k, &tx).await;
+                                    });
+                                }
+                                MoonrakerCommand::RestartService(svc) => {
+                                    let id = rpc_id; rpc_id += 1;
+                                    pending.insert(id, format!("machine.services.restart:{svc}"));
+                                    let msg = json!({
+                                        "jsonrpc": "2.0",
+                                        "method": "machine.services.restart",
+                                        "params": {"service": svc},
+                                        "id": id
+                                    });
+                                    let _ = ws_write.send(WsMessage::Text(msg.to_string())).await;
+                                    let _ = evt_tx.send(MoonrakerEvent::Toast(format!("Restarting {svc}…")));
+                                }
+                                MoonrakerCommand::HostReboot => {
+                                    let id = rpc_id; rpc_id += 1;
+                                    pending.insert(id, "machine.reboot".into());
+                                    let msg = json!({"jsonrpc": "2.0", "method": "machine.reboot", "id": id});
+                                    let _ = ws_write.send(WsMessage::Text(msg.to_string())).await;
+                                    let _ = evt_tx.send(MoonrakerEvent::Toast("Rebooting host…".into()));
+                                }
+                                MoonrakerCommand::HostShutdown => {
+                                    let id = rpc_id; rpc_id += 1;
+                                    pending.insert(id, "machine.shutdown".into());
+                                    let msg = json!({"jsonrpc": "2.0", "method": "machine.shutdown", "id": id});
+                                    let _ = ws_write.send(WsMessage::Text(msg.to_string())).await;
+                                    let _ = evt_tx.send(MoonrakerEvent::Toast("Shutting down host…".into()));
+                                }
+                                MoonrakerCommand::EnqueuePrint(filename) => {
+                                    let h = http.clone();
+                                    let b = base_url.clone();
+                                    let k = api_key.clone();
+                                    let tx = evt_tx.clone();
+                                    tokio::spawn(async move {
+                                        let mut r = h
+                                            .post(format!("{b}/server/job_queue/job"))
+                                            .json(&json!({ "filenames": [filename] }));
+                                        if !k.is_empty() {
+                                            r = r.header("X-Api-Key", &k);
+                                        }
+                                        match r.send().await {
+                                            Ok(resp) if resp.status().is_success() => {
+                                                let _ = tx.send(MoonrakerEvent::Toast(format!("Queued {filename}")));
+                                                fetch_job_queue(&h, &b, &k, &tx).await;
+                                            }
+                                            Ok(resp) => {
+                                                let _ = tx.send(MoonrakerEvent::Toast(format!("Queue error: HTTP {}", resp.status())));
+                                            }
+                                            Err(e) => {
+                                                let _ = tx.send(MoonrakerEvent::Toast(format!("Queue error: {e}")));
+                                            }
+                                        }
+                                    });
+                                }
+                                MoonrakerCommand::RemoveQueuedJob(job_id) => {
+                                    let h = http.clone();
+                                    let b = base_url.clone();
+                                    let k = api_key.clone();
+                                    let tx = evt_tx.clone();
+                                    tokio::spawn(async move {
+                                        let mut r = h.delete(format!(
+                                            "{b}/server/job_queue/job?job_ids={job_id}"
+                                        ));
+                                        if !k.is_empty() {
+                                            r = r.header("X-Api-Key", &k);
+                                        }
+                                        let _ = r.send().await;
+                                        fetch_job_queue(&h, &b, &k, &tx).await;
+                                    });
+                                }
+                                MoonrakerCommand::StartJobQueue => {
+                                    let h = http.clone();
+                                    let b = base_url.clone();
+                                    let k = api_key.clone();
+                                    let tx = evt_tx.clone();
+                                    tokio::spawn(async move {
+                                        let mut r = h.post(format!("{b}/server/job_queue/start"));
+                                        if !k.is_empty() {
+                                            r = r.header("X-Api-Key", &k);
+                                        }
+                                        let _ = r.send().await;
+                                        fetch_job_queue(&h, &b, &k, &tx).await;
+                                    });
+                                }
+                                MoonrakerCommand::PauseJobQueue => {
+                                    let h = http.clone();
+                                    let b = base_url.clone();
+                                    let k = api_key.clone();
+                                    let tx = evt_tx.clone();
+                                    tokio::spawn(async move {
+                                        let mut r = h.post(format!("{b}/server/job_queue/pause"));
+                                        if !k.is_empty() {
+                                            r = r.header("X-Api-Key", &k);
+                                        }
+                                        let _ = r.send().await;
+                                        fetch_job_queue(&h, &b, &k, &tx).await;
+                                    });
+                                }
+                                MoonrakerCommand::ClearJobQueue => {
+                                    let h = http.clone();
+                                    let b = base_url.clone();
+                                    let k = api_key.clone();
+                                    let tx = evt_tx.clone();
+                                    tokio::spawn(async move {
+                                        let mut r = h.delete(format!("{b}/server/job_queue/job?all=true"));
+                                        if !k.is_empty() {
+                                            r = r.header("X-Api-Key", &k);
+                                        }
+                                        let _ = r.send().await;
+                                        fetch_job_queue(&h, &b, &k, &tx).await;
+                                    });
+                                }
+                                MoonrakerCommand::RefreshJobQueue => {
+                                    let h = http.clone();
+                                    let b = base_url.clone();
+                                    let k = api_key.clone();
+                                    let tx = evt_tx.clone();
+                                    tokio::spawn(async move {
+                                        fetch_job_queue(&h, &b, &k, &tx).await;
+                                    });
+                                }
+                                _ => {}
+                            }
+                        }
+                        else => break,
+                    }
+                }
+
+                let _ = evt_tx.send(MoonrakerEvent::ConnectionChanged(
+                    ConnectionState::Disconnected,
+                ));
+            }
+            Err(e) => {
+                let _ = evt_tx.send(MoonrakerEvent::ConnectionChanged(ConnectionState::Error(
+                    e.to_string(),
+                )));
+            }
+        }
+
+        let delay = (2u64 * (1u64 << attempt.min(4))).min(30);
+        attempt = attempt.saturating_add(1);
+        tokio::time::sleep(Duration::from_secs(delay)).await;
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn handle_ws_json<S>(
+    val: Value,
+    ws_write: &mut S,
+    rpc_id: &mut u64,
+    pending: &mut HashMap<u64, String>,
+    last_filename: &mut String,
+    klippy_ready: &mut bool,
+    http: &reqwest::Client,
+    base_url: &str,
+    api_key: &str,
+    custom_webcam_url: &str,
+    evt_tx: &mpsc::UnboundedSender<MoonrakerEvent>,
+) where
+    S: futures_util::Sink<WsMessage> + Unpin,
+{
+    if let Some(method) = val.get("method").and_then(|v| v.as_str()) {
+        let params = val.get("params").and_then(|v| v.as_array());
+        match method {
+            "notify_status_update" => {
+                if let Some(status) = params.and_then(|a| a.first()) {
+                    maybe_fetch_metadata(status, last_filename, http, base_url, api_key, evt_tx);
+                    let _ = evt_tx.send(MoonrakerEvent::StatusPatch(status.clone()));
+                }
+            }
+            "notify_gcode_response" => {
+                if let Some(line) = params.and_then(|a| a.first()).and_then(|v| v.as_str()) {
+                    let kind = if line.starts_with("!!") || line.starts_with("Error") {
+                        ConsoleKind::Error
+                    } else {
+                        ConsoleKind::Recv
+                    };
+                    let _ = evt_tx.send(MoonrakerEvent::ConsoleLine {
+                        kind,
+                        text: line.to_string(),
+                    });
+                }
+            }
+            "notify_klippy_ready" => {
+                *klippy_ready = true;
+                *last_filename = String::new();
+                let _ = evt_tx.send(MoonrakerEvent::KlippyReset);
+                let _ = evt_tx.send(MoonrakerEvent::KlippyInfo {
+                    state: "ready".into(),
+                    message: "Printer is ready".into(),
+                });
+                for m in ["printer.info", "printer.objects.list"] {
+                    let id = *rpc_id;
+                    *rpc_id += 1;
+                    pending.insert(id, m.into());
+                    let msg = json!({"jsonrpc": "2.0", "method": m, "id": id});
+                    let _ = ws_write.send(WsMessage::Text(msg.to_string())).await;
+                }
+                let h = http.clone();
+                let b = base_url.to_string();
+                let k = api_key.to_string();
+                let tx = evt_tx.clone();
+                tokio::spawn(async move {
+                    fetch_temp_store(&h, &b, &k, &tx).await;
+                });
+            }
+            "notify_klippy_shutdown" => {
+                *klippy_ready = false;
+                // Fetch real state_message from printer.info (e.g. thermal runaway / MCU error)
+                let id = *rpc_id;
+                *rpc_id += 1;
+                pending.insert(id, "printer.info".into());
+                let msg = json!({"jsonrpc": "2.0", "method": "printer.info", "id": id});
+                let _ = ws_write.send(WsMessage::Text(msg.to_string())).await;
+                let _ = evt_tx.send(MoonrakerEvent::KlippyInfo {
+                    state: "shutdown".into(),
+                    message: "Klippy shutdown — querying reason…".into(),
+                });
+            }
+            "notify_klippy_disconnected" => {
+                *klippy_ready = false;
+                let _ = evt_tx.send(MoonrakerEvent::KlippyInfo {
+                    state: "offline".into(),
+                    message: "Klippy disconnected".into(),
+                });
+            }
+            "notify_filelist_changed" => {
+                let h = http.clone();
+                let b = base_url.to_string();
+                let k = api_key.to_string();
+                let tx = evt_tx.clone();
+                tokio::spawn(async move {
+                    fetch_files(&h, &b, &k, &tx).await;
+                });
+            }
+            "notify_power_changed" => {
+                if let Some(dev) = params.and_then(|a| a.first()) {
+                    if let (Some(name), Some(status)) = (
+                        dev.get("device").and_then(|v| v.as_str()),
+                        dev.get("status").and_then(|v| v.as_str()),
+                    ) {
+                        let _ = evt_tx.send(MoonrakerEvent::PowerDeviceChanged {
+                            device: name.to_string(),
+                            status: status.to_string(),
+                        });
+                    }
+                }
+            }
+            "notify_proc_stat_update" => {
+                if let Some(res) = params.and_then(|a| a.first()) {
+                    if let Some(stats) = parse_proc_stats_value(res) {
+                        let _ = evt_tx.send(MoonrakerEvent::HostStatsUpdated(stats));
+                    }
+                }
+            }
+            "notify_cpu_throttled" => {
+                if let Some(flags) = params
+                    .and_then(|a| a.first())
+                    .and_then(|v| v.get("flags"))
+                    .and_then(|v| v.as_array())
+                {
+                    let active: Vec<&str> = flags.iter().filter_map(|v| v.as_str()).collect();
+                    if !active.is_empty() {
+                        let _ = evt_tx.send(MoonrakerEvent::ConsoleLine {
+                            kind: ConsoleKind::Warning,
+                            text: format!("Host CPU throttled: {}", active.join(", ")),
+                        });
+                    }
+                }
+            }
+            "notify_history_changed" => {
+                let h = http.clone();
+                let b = base_url.to_string();
+                let k = api_key.to_string();
+                let tx = evt_tx.clone();
+                tokio::spawn(async move {
+                    fetch_history(&h, &b, &k, &tx).await;
+                });
+            }
+            "notify_job_queue_changed" => {
+                if let Some(payload) = params.and_then(|a| a.first()) {
+                    let queue_state = payload
+                        .get("queue_state")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("ready")
+                        .to_string();
+                    let jobs = payload
+                        .get("updated_queue")
+                        .and_then(|v| v.as_array())
+                        .map(|arr| {
+                            arr.iter()
+                                .filter_map(|j| {
+                                    Some(QueuedJob {
+                                        job_id: j.get("job_id")?.as_str()?.to_string(),
+                                        filename: j.get("filename")?.as_str()?.to_string(),
+                                    })
+                                })
+                                .collect()
+                        });
+                    let _ = evt_tx.send(MoonrakerEvent::JobQueueUpdated { jobs, queue_state });
+                }
+            }
+            "notify_update_response" => {
+                if let Some(payload) = params.and_then(|a| a.first()) {
+                    if let Some(msg) = payload.get("message").and_then(|v| v.as_str()) {
+                        let _ = evt_tx.send(MoonrakerEvent::ConsoleLine {
+                            kind: ConsoleKind::Info,
+                            text: format!("[Update] {msg}"),
+                        });
+                    }
+                    if payload.get("complete").and_then(|v| v.as_bool()) == Some(true) {
+                        let h = http.clone();
+                        let b = base_url.to_string();
+                        let k = api_key.to_string();
+                        let tx = evt_tx.clone();
+                        tokio::spawn(async move {
+                            fetch_updates(&h, &b, &k, false, &tx).await;
+                        });
+                    }
+                }
+            }
+            "notify_update_refreshed" => {
+                let h = http.clone();
+                let b = base_url.to_string();
+                let k = api_key.to_string();
+                let tx = evt_tx.clone();
+                tokio::spawn(async move {
+                    fetch_updates(&h, &b, &k, false, &tx).await;
+                });
+            }
+            "notify_webcams_changed" => {
+                let h = http.clone();
+                let b = base_url.to_string();
+                let k = api_key.to_string();
+                let cw = custom_webcam_url.to_string();
+                let tx = evt_tx.clone();
+                tokio::spawn(async move {
+                    fetch_webcams(&h, &b, &k, &cw, &tx).await;
+                });
+            }
+            _ => {}
+        }
+        return;
+    }
+
+    let Some(id) = val.get("id").and_then(|v| v.as_u64()) else {
+        return;
+    };
+    let method = pending.remove(&id).unwrap_or_default();
+
+    if let Some(err) = val.get("error") {
+        let msg = err
+            .get("message")
+            .and_then(|v| v.as_str())
+            .unwrap_or("RPC error");
+        let _ = evt_tx.send(MoonrakerEvent::ConsoleLine {
+            kind: ConsoleKind::Error,
+            text: format!("RPC {method}: {msg}"),
+        });
+        if method.starts_with("server.files.delete_file:")
+            || method.starts_with("machine.services.restart:")
+            || method == "machine.device_power.post_device"
+            || method.starts_with("machine.update.")
+        {
+            let _ = evt_tx.send(MoonrakerEvent::Toast(format!("Error: {msg}")));
+        }
+        return;
+    }
+
+    let Some(result) = val.get("result") else {
+        return;
+    };
+
+    if let Some(path) = method.strip_prefix("server.files.delete_file:") {
+        let _ = evt_tx.send(MoonrakerEvent::Toast(format!("Deleted {path}")));
+        let h = http.clone();
+        let b = base_url.to_string();
+        let k = api_key.to_string();
+        let tx = evt_tx.clone();
+        tokio::spawn(async move {
+            fetch_files(&h, &b, &k, &tx).await;
+        });
+        return;
+    }
+
+    match method.as_str() {
+        "server.info" => {
+            if let Some(arr) = result.get("warnings").and_then(|v| v.as_array()) {
+                let warnings: Vec<String> = arr
+                    .iter()
+                    .filter_map(|v| v.as_str().map(|s| s.to_string()))
+                    .collect();
+                let _ = evt_tx.send(MoonrakerEvent::ServerWarningsUpdated(warnings));
+            }
+            let connected = result
+                .get("klippy_connected")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false);
+            let kstate = result
+                .get("klippy_state")
+                .and_then(|v| v.as_str())
+                .unwrap_or("offline");
+            if !connected || kstate != "ready" {
+                *klippy_ready = false;
+            }
+        }
+        "printer.info" => {
+            let state = result
+                .get("state")
+                .and_then(|v| v.as_str())
+                .unwrap_or("offline")
+                .to_string();
+            let message = result
+                .get("state_message")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .to_string();
+            let became_ready = !*klippy_ready && state == "ready";
+            *klippy_ready = state == "ready";
+            let _ = evt_tx.send(MoonrakerEvent::KlippyInfo { state, message });
+            if became_ready {
+                let id = *rpc_id;
+                *rpc_id += 1;
+                pending.insert(id, "printer.objects.list".into());
+                let msg = json!({"jsonrpc": "2.0", "method": "printer.objects.list", "id": id});
+                let _ = ws_write.send(WsMessage::Text(msg.to_string())).await;
+            }
+        }
+        "printer.objects.list" => {
+            if let Some(objs) = result.get("objects").and_then(|v| v.as_array()) {
+                let mut sub = serde_json::Map::new();
+                let mut macros = Vec::new();
+                let core = [
+                    "print_stats",
+                    "virtual_sdcard",
+                    "display_status",
+                    "extruder",
+                    "heater_bed",
+                    "heaters",
+                    "fan",
+                    "toolhead",
+                    "motion_report",
+                    "gcode",
+                    "gcode_move",
+                    "idle_timeout",
+                    "webhooks",
+                    "configfile",
+                    "stepper_enable",
+                    "z_tilt",
+                    "z_tilt_ng",
+                    "quad_gantry_level",
+                    "screws_tilt_adjust",
+                    "bed_mesh",
+                    "exclude_object",
+                    "firmware_retraction",
+                    "mmu",
+                    "mmu_encoder",
+                    "mmu_machine",
+                ];
+                for o in objs.iter().filter_map(|v| v.as_str()) {
+                    if core.contains(&o)
+                        || o.starts_with("temperature_sensor ")
+                        || o.starts_with("temperature_probe ")
+                        || o.starts_with("temperature_host ")
+                        || o.starts_with("temperature_fan ")
+                        || o.starts_with("heater_generic ")
+                        || o.starts_with("output_pin ")
+                        || o.starts_with("fan_generic ")
+                        || o.starts_with("heater_fan ")
+                        || o.starts_with("controller_fan ")
+                        || o.starts_with("filament_switch_sensor ")
+                        || o.starts_with("filament_motion_sensor ")
+                        || o.starts_with("neopixel ")
+                        || o.starts_with("led ")
+                        || o.starts_with("dotstar ")
+                        || o.starts_with("mmu_unit ")
+                        || o.starts_with("mmu_gate ")
+                    {
+                        sub.insert(o.to_string(), Value::Null);
+                    } else if let Some(m) = o.strip_prefix("gcode_macro ") {
+                        if !m.starts_with('_') {
+                            macros.push(m.to_string());
+                        }
+                    }
+                }
+                macros.sort_by_key(|a| a.to_lowercase());
+                let _ = evt_tx.send(MoonrakerEvent::MacrosUpdated(macros));
+                let sid = *rpc_id;
+                *rpc_id += 1;
+                pending.insert(sid, "printer.objects.subscribe".into());
+                let msg = json!({
+                    "jsonrpc": "2.0",
+                    "method": "printer.objects.subscribe",
+                    "params": {"objects": Value::Object(sub)},
+                    "id": sid
+                });
+                let _ = ws_write.send(WsMessage::Text(msg.to_string())).await;
+            }
+        }
+        "printer.objects.subscribe" => {
+            if let Some(status) = result.get("status") {
+                maybe_fetch_metadata(status, last_filename, http, base_url, api_key, evt_tx);
+                let _ = evt_tx.send(MoonrakerEvent::StatusPatch(status.clone()));
+            }
+        }
+        _ => {}
+    }
+}
+
+fn maybe_fetch_metadata(
+    status: &Value,
+    last_filename: &mut String,
+    http: &reqwest::Client,
+    base_url: &str,
+    api_key: &str,
+    evt_tx: &mpsc::UnboundedSender<MoonrakerEvent>,
+) {
+    if let Some(fname) = status
+        .get("print_stats")
+        .and_then(|p| p.get("filename"))
+        .and_then(|v| v.as_str())
+    {
+        if fname.is_empty() {
+            // Clear cached filename so re-printing the same file re-fetches metadata & ETA
+            *last_filename = String::new();
+        } else if fname != last_filename {
+            *last_filename = fname.to_string();
+            let h = http.clone();
+            let b = base_url.to_string();
+            let k = api_key.to_string();
+            let f = fname.to_string();
+            let tx = evt_tx.clone();
+            tokio::spawn(async move {
+                fetch_file_metadata(&h, &b, &k, &f, &tx).await;
+            });
+        }
+    }
+}
+
+fn spawn_rest_initial(
+    http: reqwest::Client,
+    base_url: String,
+    api_key: String,
+    custom_webcam_url: String,
+    evt_tx: mpsc::UnboundedSender<MoonrakerEvent>,
+) {
+    tokio::spawn(async move {
+        fetch_server_warnings(&http, &base_url, &api_key, &evt_tx).await;
+        fetch_gcode_store(&http, &base_url, &api_key, &evt_tx).await;
+        fetch_temp_store(&http, &base_url, &api_key, &evt_tx).await;
+        fetch_files(&http, &base_url, &api_key, &evt_tx).await;
+        fetch_power_devices(&http, &base_url, &api_key, &evt_tx).await;
+        fetch_webcams(&http, &base_url, &api_key, &custom_webcam_url, &evt_tx).await;
+        fetch_history(&http, &base_url, &api_key, &evt_tx).await;
+        fetch_updates(&http, &base_url, &api_key, false, &evt_tx).await;
+        fetch_host_stats(&http, &base_url, &api_key, &evt_tx).await;
+        fetch_system_info(&http, &base_url, &api_key, &evt_tx).await;
+        fetch_job_queue(&http, &base_url, &api_key, &evt_tx).await;
+    });
+}
+
+async fn fetch_gcode_store(
+    http: &reqwest::Client,
+    base_url: &str,
+    api_key: &str,
+    evt_tx: &mpsc::UnboundedSender<MoonrakerEvent>,
+) {
+    let url = format!("{base_url}/server/gcode_store?count=200");
+    let Some(data) = http_get_json(http, &url, api_key).await else {
+        return;
+    };
+    let Some(arr) = data
+        .get("result")
+        .and_then(|r| r.get("gcode_store"))
+        .and_then(|v| v.as_array())
+    else {
+        return;
+    };
+    let mut entries = Vec::with_capacity(arr.len());
+    for item in arr {
+        let Some(msg) = item.get("message").and_then(|v| v.as_str()) else {
+            continue;
+        };
+        let ts = item.get("time").and_then(|v| v.as_f64()).unwrap_or(0.0);
+        let time_str = chrono::Local
+            .timestamp_opt(ts as i64, 0)
+            .single()
+            .map(|dt| dt.format("%H:%M:%S").to_string())
+            .unwrap_or_else(|| "00:00:00".into());
+        let ty = item.get("type").and_then(|v| v.as_str()).unwrap_or("response");
+        let kind = if ty == "command" {
+            ConsoleKind::Send
+        } else if msg.starts_with("!!") || msg.starts_with("Error") {
+            ConsoleKind::Error
+        } else {
+            ConsoleKind::Recv
+        };
+        entries.push((time_str, kind, msg.to_string()));
+    }
+    if !entries.is_empty() {
+        let _ = evt_tx.send(MoonrakerEvent::GcodeStoreLoaded(entries));
+    }
+}
+
+async fn fetch_system_info(
+    http: &reqwest::Client,
+    base_url: &str,
+    api_key: &str,
+    evt_tx: &mpsc::UnboundedSender<MoonrakerEvent>,
+) {
+    let Some(data) = http_get_json(http, &format!("{base_url}/machine/system_info"), api_key).await else {
+        return;
+    };
+    if let Some(arr) = data
+        .get("result")
+        .and_then(|r| r.get("system_info"))
+        .and_then(|s| s.get("available_services"))
+        .and_then(|v| v.as_array())
+    {
+        let mut svcs: Vec<String> = arr
+            .iter()
+            .filter_map(|v| v.as_str().map(|s| s.to_string()))
+            .collect();
+        if !svcs.is_empty() {
+            svcs.sort();
+            let _ = evt_tx.send(MoonrakerEvent::AvailableServicesUpdated(svcs));
+        }
+    }
+}
+
+fn parse_proc_stats_value(res: &Value) -> Option<HostStats> {
+    let mut stats = HostStats::default();
+    stats.host_temp = res
+        .get("cpu_temp")
+        .and_then(|v| v.as_f64())
+        .unwrap_or(0.0) as f32;
+    if let Some(cu) = res
+        .get("system_cpu_usage")
+        .and_then(|c| c.get("cpu"))
+        .and_then(|v| v.as_f64())
+    {
+        stats.cpu_usage = cu as f32;
+    }
+    if let Some(mem) = res.get("system_memory") {
+        let total_kb = mem.get("total").and_then(|v| v.as_u64()).unwrap_or(0);
+        let used_kb = mem.get("used").and_then(|v| v.as_u64()).unwrap_or(0);
+        stats.mem_total_mb = total_kb / 1024;
+        stats.mem_used_mb = used_kb / 1024;
+    }
+    Some(stats)
+}
+
+async fn http_get_json(http: &reqwest::Client, url: &str, api_key: &str) -> Option<Value> {
+    let mut req = http.get(url);
+    if !api_key.is_empty() {
+        req = req.header("X-Api-Key", api_key);
+    }
+    req.send().await.ok()?.json::<Value>().await.ok()
+}
+
+async fn fetch_temp_store(
+    http: &reqwest::Client,
+    base_url: &str,
+    api_key: &str,
+    evt_tx: &mpsc::UnboundedSender<MoonrakerEvent>,
+) {
+    let url = format!("{base_url}/server/temperature_store?include_monitors=false");
+    let Some(data) = http_get_json(http, &url, api_key).await else {
+        return;
+    };
+    let Some(res) = data.get("result") else {
+        return;
+    };
+    let extract = |obj: &str, field: &str| -> Vec<f32> {
+        res.get(obj)
+            .and_then(|o| o.get(field))
+            .and_then(|a| a.as_array())
+            .map(|arr| {
+                arr.iter()
+                    .rev()
+                    .take(120)
+                    .filter_map(|v| v.as_f64().map(|x| x as f32))
+                    .collect::<Vec<_>>()
+                    .into_iter()
+                    .rev()
+                    .collect()
+            })
+            .unwrap_or_default()
+    };
+    let ext = extract("extruder", "temperatures");
+    let ext_target = extract("extruder", "targets");
+    let bed = extract("heater_bed", "temperatures");
+    let bed_target = extract("heater_bed", "targets");
+    if !ext.is_empty() || !bed.is_empty() {
+        let _ = evt_tx.send(MoonrakerEvent::TempHistory {
+            ext,
+            ext_target,
+            bed,
+            bed_target,
+        });
+    }
+}
+
+async fn fetch_files(
+    http: &reqwest::Client,
+    base_url: &str,
+    api_key: &str,
+    evt_tx: &mpsc::UnboundedSender<MoonrakerEvent>,
+) {
+    let url = format!("{base_url}/server/files/list?root=gcodes");
+    let Some(data) = http_get_json(http, &url, api_key).await else {
+        return;
+    };
+    let Some(arr) = data.get("result").and_then(|v| v.as_array()) else {
+        return;
+    };
+    let mut files: Vec<GcodeFile> = arr
+        .iter()
+        .filter_map(|item| {
+            let path = item.get("path")?.as_str()?.to_string();
+            let name = path.rsplit('/').next().unwrap_or(&path).to_string();
+            let size = item.get("size").and_then(|v| v.as_u64()).unwrap_or(0);
+            let modified = item.get("modified").and_then(|v| v.as_f64()).unwrap_or(0.0);
+            Some(GcodeFile {
+                path,
+                name,
+                size,
+                modified,
+            })
+        })
+        .collect();
+    files.sort_by(|a, b| {
+        b.modified
+            .partial_cmp(&a.modified)
+            .unwrap_or(std::cmp::Ordering::Equal)
+    });
+    let _ = evt_tx.send(MoonrakerEvent::FilesUpdated(files));
+}
+
+async fn fetch_file_metadata(
+    http: &reqwest::Client,
+    base_url: &str,
+    api_key: &str,
+    filename: &str,
+    evt_tx: &mpsc::UnboundedSender<MoonrakerEvent>,
+) {
+    let url = format!(
+        "{base_url}/server/files/metadata?filename={}",
+        url::form_urlencoded::byte_serialize(filename.as_bytes()).collect::<String>()
+    );
+    let Some(data) = http_get_json(http, &url, api_key).await else {
+        return;
+    };
+    let Some(res) = data.get("result") else {
+        return;
+    };
+    let estimated_time = res.get("estimated_time").and_then(|v| v.as_f64());
+    let layer_count = res
+        .get("layer_count")
+        .and_then(|v| v.as_u64())
+        .map(|v| v as u32);
+    let gcode_start_byte = res.get("gcode_start_byte").and_then(|v| v.as_u64());
+    let gcode_end_byte = res.get("gcode_end_byte").and_then(|v| v.as_u64());
+    let filament_total = res.get("filament_total").and_then(|v| v.as_f64());
+    let object_height = res
+        .get("object_height")
+        .and_then(|v| v.as_f64())
+        .map(|v| v as f32);
+    let first_layer_height = res
+        .get("first_layer_height")
+        .and_then(|v| v.as_f64())
+        .map(|v| v as f32);
+    let layer_height = res
+        .get("layer_height")
+        .and_then(|v| v.as_f64())
+        .map(|v| v as f32);
+
+    let mut thumbnail = None;
+    if let Some(thumbs) = res.get("thumbnails").and_then(|v| v.as_array()) {
+        if let Some(best) = thumbs.iter().max_by_key(|t| {
+            let w = t.get("width").and_then(|v| v.as_u64()).unwrap_or(0);
+            let h = t.get("height").and_then(|v| v.as_u64()).unwrap_or(0);
+            w * h
+        }) {
+            if let Some(rel) = best.get("relative_path").and_then(|v| v.as_str()) {
+                let folder = filename
+                    .rsplit_once('/')
+                    .map(|(dir, _)| format!("{dir}/"))
+                    .unwrap_or_default();
+                let encoded_path: String = format!("{folder}{rel}")
+                    .split('/')
+                    .map(|seg| {
+                        url::form_urlencoded::byte_serialize(seg.as_bytes())
+                            .collect::<String>()
+                            .replace('+', "%20")
+                    })
+                    .collect::<Vec<_>>()
+                    .join("/");
+                let thumb_url = format!("{base_url}/server/files/gcodes/{encoded_path}");
+                let mut req = http.get(&thumb_url);
+                if !api_key.is_empty() {
+                    req = req.header("X-Api-Key", api_key);
+                }
+                if let Ok(resp) = req.send().await {
+                    if resp.status().is_success() {
+                        if let Ok(bytes) = resp.bytes().await {
+                            thumbnail = Some(bytes.to_vec());
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    let _ = evt_tx.send(MoonrakerEvent::FileMetadata {
+        estimated_time,
+        layer_count,
+        gcode_start_byte,
+        gcode_end_byte,
+        filament_total,
+        object_height,
+        first_layer_height,
+        layer_height,
+        thumbnail,
+    });
+}
+
+async fn fetch_power_devices(
+    http: &reqwest::Client,
+    base_url: &str,
+    api_key: &str,
+    evt_tx: &mpsc::UnboundedSender<MoonrakerEvent>,
+) {
+    let url = format!("{base_url}/machine/device_power/devices");
+    let Some(data) = http_get_json(http, &url, api_key).await else {
+        return;
+    };
+    let Some(arr) = data
+        .get("result")
+        .and_then(|r| r.get("devices"))
+        .and_then(|v| v.as_array())
+    else {
+        return;
+    };
+    let devices = arr
+        .iter()
+        .filter_map(|d| {
+            Some(PowerDevice {
+                device: d.get("device")?.as_str()?.to_string(),
+                status: d
+                    .get("status")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("off")
+                    .to_string(),
+                locked_while_printing: d
+                    .get("locked_while_printing")
+                    .and_then(|v| v.as_bool())
+                    .unwrap_or(false),
+            })
+        })
+        .collect();
+    let _ = evt_tx.send(MoonrakerEvent::PowerDevicesUpdated(devices));
+}
+
+async fn fetch_webcams(
+    http: &reqwest::Client,
+    base_url: &str,
+    api_key: &str,
+    custom_webcam_url: &str,
+    evt_tx: &mpsc::UnboundedSender<MoonrakerEvent>,
+) {
+    if !custom_webcam_url.is_empty() {
+        let snap = if custom_webcam_url.contains("action=stream") {
+            custom_webcam_url.replace("action=stream", "action=snapshot")
+        } else {
+            String::new()
+        };
+        let _ = evt_tx.send(MoonrakerEvent::WebcamDiscovered {
+            name: "Custom Camera".into(),
+            stream_url: custom_webcam_url.to_string(),
+            snapshot_url: snap,
+            flip_h: false,
+            flip_v: false,
+            rotation: 0,
+        });
+        return;
+    }
+
+    let url = format!("{base_url}/server/webcams/list");
+    if let Some(data) = http_get_json(http, &url, api_key).await {
+        if let Some(cams) = data
+            .get("result")
+            .and_then(|r| r.get("webcams"))
+            .and_then(|v| v.as_array())
+        {
+            if let Some(cam) = cams
+                .iter()
+                .find(|c| c.get("enabled").and_then(|v| v.as_bool()).unwrap_or(true))
+                .or_else(|| cams.first())
+            {
+                let name = cam
+                    .get("name")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("Printer Camera")
+                    .to_string();
+                let stream = resolve_cam_url(
+                    base_url,
+                    cam.get("stream_url").and_then(|v| v.as_str()).unwrap_or(""),
+                );
+                let snap = resolve_cam_url(
+                    base_url,
+                    cam.get("snapshot_url")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or(""),
+                );
+                let flip_h = cam
+                    .get("flip_horizontal")
+                    .and_then(|v| v.as_bool())
+                    .unwrap_or(false);
+                let flip_v = cam
+                    .get("flip_vertical")
+                    .and_then(|v| v.as_bool())
+                    .unwrap_or(false);
+                let rotation = cam
+                    .get("rotation")
+                    .and_then(|v| v.as_u64())
+                    .unwrap_or(0) as u16;
+                let _ = evt_tx.send(MoonrakerEvent::WebcamDiscovered {
+                    name,
+                    stream_url: stream,
+                    snapshot_url: snap,
+                    flip_h,
+                    flip_v,
+                    rotation,
+                });
+                return;
+            }
+        }
+    }
+
+    let _ = evt_tx.send(MoonrakerEvent::WebcamDiscovered {
+        name: "Printer Camera".into(),
+        stream_url: format!("{base_url}/webcam/?action=stream"),
+        snapshot_url: format!("{base_url}/webcam/?action=snapshot"),
+        flip_h: false,
+        flip_v: false,
+        rotation: 0,
+    });
+}
+
+async fn upload_gcode(
+    http: &reqwest::Client,
+    base_url: &str,
+    api_key: &str,
+    local_path: PathBuf,
+    start_print: bool,
+    evt_tx: &mpsc::UnboundedSender<MoonrakerEvent>,
+) {
+    let fname = local_path
+        .file_name()
+        .map(|s| s.to_string_lossy().to_string())
+        .unwrap_or_else(|| "upload.gcode".into());
+    let Ok(bytes) = tokio::fs::read(&local_path).await else {
+        let _ = evt_tx.send(MoonrakerEvent::Toast(format!("Could not read {fname}")));
+        return;
+    };
+    let part = reqwest::multipart::Part::bytes(bytes).file_name(fname.clone());
+    let mut form = reqwest::multipart::Form::new()
+        .part("file", part)
+        .text("root", "gcodes");
+    if start_print {
+        form = form.text("print", "true");
+    }
+    let mut req = http
+        .post(format!("{base_url}/server/files/upload"))
+        .multipart(form);
+    if !api_key.is_empty() {
+        req = req.header("X-Api-Key", api_key);
+    }
+    match req.send().await {
+        Ok(resp) if resp.status().is_success() => {
+            let _ = evt_tx.send(MoonrakerEvent::Toast(format!("Uploaded {fname}")));
+            fetch_files(http, base_url, api_key, evt_tx).await;
+        }
+        Ok(resp) => {
+            let _ = evt_tx.send(MoonrakerEvent::Toast(format!(
+                "Upload failed: HTTP {}",
+                resp.status()
+            )));
+        }
+        Err(e) => {
+            let _ = evt_tx.send(MoonrakerEvent::Toast(format!("Upload error: {e}")));
+        }
+    }
+}
+
+async fn fetch_history(
+    http: &reqwest::Client,
+    base_url: &str,
+    api_key: &str,
+    evt_tx: &mpsc::UnboundedSender<MoonrakerEvent>,
+) {
+    let mut jobs = Vec::new();
+    if let Some(data) = http_get_json(
+        http,
+        &format!("{base_url}/server/history/list?limit=40&order=desc"),
+        api_key,
+    )
+    .await
+    {
+        if let Some(arr) = data
+            .get("result")
+            .and_then(|r| r.get("jobs"))
+            .and_then(|v| v.as_array())
+        {
+            for item in arr {
+                jobs.push(HistoryJob {
+                    job_id: item
+                        .get("job_id")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("")
+                        .to_string(),
+                    filename: item
+                        .get("filename")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("Unknown")
+                        .to_string(),
+                    status: item
+                        .get("status")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("unknown")
+                        .to_string(),
+                    print_duration: item
+                        .get("print_duration")
+                        .and_then(|v| v.as_f64())
+                        .unwrap_or(0.0),
+                    filament_used_mm: item
+                        .get("filament_used")
+                        .and_then(|v| v.as_f64())
+                        .unwrap_or(0.0),
+                    start_time: item
+                        .get("start_time")
+                        .and_then(|v| v.as_f64())
+                        .unwrap_or(0.0),
+                });
+            }
+        }
+    }
+
+    let mut totals = HistoryTotals::default();
+    if let Some(data) = http_get_json(http, &format!("{base_url}/server/history/totals"), api_key).await {
+        if let Some(jt) = data.get("result").and_then(|r| r.get("job_totals")) {
+            totals.total_jobs = jt.get("total_jobs").and_then(|v| v.as_u64()).unwrap_or(0);
+            totals.total_print_time = jt
+                .get("total_print_time")
+                .and_then(|v| v.as_f64())
+                .unwrap_or(0.0);
+            totals.total_filament_mm = jt
+                .get("total_filament_used")
+                .and_then(|v| v.as_f64())
+                .unwrap_or(0.0);
+        }
+    }
+
+    let _ = evt_tx.send(MoonrakerEvent::HistoryUpdated { jobs, totals });
+}
+
+async fn fetch_updates(
+    http: &reqwest::Client,
+    base_url: &str,
+    api_key: &str,
+    refresh: bool,
+    evt_tx: &mpsc::UnboundedSender<MoonrakerEvent>,
+) {
+    let url = if refresh {
+        format!("{base_url}/machine/update/status?refresh=true")
+    } else {
+        format!("{base_url}/machine/update/status")
+    };
+    let Some(data) = http_get_json(http, &url, api_key).await else {
+        return;
+    };
+    let Some(vi) = data
+        .get("result")
+        .and_then(|r| r.get("version_info"))
+        .and_then(|v| v.as_object())
+    else {
+        return;
+    };
+    let mut updates = Vec::new();
+    for (name, val) in vi {
+        let ctype = val
+            .get("configured_type")
+            .and_then(|v| v.as_str())
+            .unwrap_or("");
+        // Skip undetected / non-updatable metadata entries like Mainsail
+        if name != "system"
+            && !matches!(
+                ctype,
+                "git_repo" | "web" | "zip" | "executable" | "python" | ""
+            )
+        {
+            continue;
+        }
+        let cur = val
+            .get("version")
+            .and_then(|v| v.as_str())
+            .unwrap_or("—")
+            .to_string();
+        let rem = val
+            .get("remote_version")
+            .and_then(|v| v.as_str())
+            .unwrap_or(&cur)
+            .to_string();
+        let pkg_count = val
+            .get("package_count")
+            .and_then(|v| v.as_u64())
+            .unwrap_or(0);
+        // For git repos, only flag update when commits_behind is non-empty (avoids dirty/ahead false positives)
+        let needs = if name == "system" {
+            pkg_count > 0
+        } else if ctype == "git_repo" || val.get("commits_behind").is_some() {
+            val.get("commits_behind")
+                .and_then(|v| v.as_array())
+                .map(|a| !a.is_empty())
+                .unwrap_or(false)
+        } else {
+            cur != rem && rem != "—" && cur != "—"
+        };
+        let rem_label = if pkg_count > 0 {
+            format!("{pkg_count} packages")
+        } else {
+            rem
+        };
+        updates.push(UpdateComponent {
+            name: name.clone(),
+            current_version: cur,
+            remote_version: rem_label,
+            needs_update: needs,
+        });
+    }
+    updates.sort_by(|a, b| a.name.cmp(&b.name));
+    let _ = evt_tx.send(MoonrakerEvent::UpdatesUpdated(updates));
+}
+
+async fn fetch_host_stats(
+    http: &reqwest::Client,
+    base_url: &str,
+    api_key: &str,
+    evt_tx: &mpsc::UnboundedSender<MoonrakerEvent>,
+) {
+    let Some(data) = http_get_json(http, &format!("{base_url}/machine/proc_stats"), api_key).await else {
+        return;
+    };
+    let Some(res) = data.get("result") else {
+        return;
+    };
+    let mut stats = HostStats::default();
+    stats.host_temp = res
+        .get("cpu_temp")
+        .and_then(|v| v.as_f64())
+        .unwrap_or(0.0) as f32;
+    if let Some(cu) = res
+        .get("system_cpu_usage")
+        .and_then(|c| c.get("cpu"))
+        .and_then(|v| v.as_f64())
+    {
+        stats.cpu_usage = cu as f32;
+    }
+    if let Some(mem) = res.get("system_memory") {
+        let total_kb = mem.get("total").and_then(|v| v.as_u64()).unwrap_or(0);
+        let used_kb = mem.get("used").and_then(|v| v.as_u64()).unwrap_or(0);
+        stats.mem_total_mb = total_kb / 1024;
+        stats.mem_used_mb = used_kb / 1024;
+    }
+    let _ = evt_tx.send(MoonrakerEvent::HostStatsUpdated(stats));
+}
+
+async fn fetch_server_warnings(
+    http: &reqwest::Client,
+    base_url: &str,
+    api_key: &str,
+    evt_tx: &mpsc::UnboundedSender<MoonrakerEvent>,
+) {
+    let Some(data) = http_get_json(http, &format!("{base_url}/server/info"), api_key).await else {
+        return;
+    };
+    if let Some(arr) = data
+        .get("result")
+        .and_then(|r| r.get("warnings"))
+        .and_then(|v| v.as_array())
+    {
+        let warnings: Vec<String> = arr
+            .iter()
+            .filter_map(|v| v.as_str().map(|s| s.to_string()))
+            .collect();
+        let _ = evt_tx.send(MoonrakerEvent::ServerWarningsUpdated(warnings));
+    }
+}
+
+async fn fetch_job_queue(
+    http: &reqwest::Client,
+    base_url: &str,
+    api_key: &str,
+    evt_tx: &mpsc::UnboundedSender<MoonrakerEvent>,
+) {
+    let Some(data) =
+        http_get_json(http, &format!("{base_url}/server/job_queue/status"), api_key).await
+    else {
+        return;
+    };
+    let Some(res) = data.get("result") else {
+        return;
+    };
+    let queue_state = res
+        .get("queue_state")
+        .and_then(|v| v.as_str())
+        .unwrap_or("ready")
+        .to_string();
+    let jobs = res
+        .get("queued_jobs")
+        .and_then(|v| v.as_array())
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|j| {
+                    Some(QueuedJob {
+                        job_id: j.get("job_id")?.as_str()?.to_string(),
+                        filename: j.get("filename")?.as_str()?.to_string(),
+                    })
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    let _ = evt_tx.send(MoonrakerEvent::JobQueueUpdated {
+        jobs: Some(jobs),
+        queue_state,
+    });
+}
+
+fn resolve_cam_url(base_url: &str, raw: &str) -> String {
+    if raw.is_empty() {
+        return String::new();
+    }
+    if raw.starts_with("http://") || raw.starts_with("https://") {
+        return raw.to_string();
+    }
+    format!(
+        "{}/{}",
+        base_url.trim_end_matches('/'),
+        raw.trim_start_matches('/')
+    )
+}
+

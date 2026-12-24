@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=LayerOne
+GenericName=3D Printer Cockpit
+Comment=Native KDE Plasma 6 cockpit for Klipper/Moonraker 3D printers & Happy Hare MMU
+Exec=layerone
+Icon=org.kde.layerone
+Terminal=false
+Categories=Utility;HardwareSettings;Qt;KDE;
+Keywords=3d;printer;klipper;moonraker;mainsail;fluidd;gcode;layerone;
+StartupWMClass=org.kde.layerone

@@ -1,0 +1,768 @@
+import { ScrollView } from "std-widgets.slint";
+import { Theme, ExcludeObjectItem, ScrewTiltItem } from "theme.slint";
+import { SurfaceCard, Well, ModernButton, ModernInput, StatusPill, SectionTitle } from "components.slint";
+
+component MeshDiagTile inherits Rectangle {
+    in property <string> label;
+    in property <string> value;
+    in property <string> sub: "";
+    in property <color> accent: Theme.text;
+
+    height: 54px;
+    border-radius: 10px;
+    background: Theme.card-elevated;
+    border-width: 1px;
+    border-color: Theme.border;
+    horizontal-stretch: 1;
+
+    VerticalLayout {
+        padding-left: 11px;
+        padding-right: 11px;
+        padding-top: 7px;
+        padding-bottom: 7px;
+        spacing: 2px;
+        alignment: center;
+
+        Text {
+            text: root.label;
+            font-size: 9.5px;
+            font-weight: 700;
+            letter-spacing: 0.7px;
+            color: Theme.text-muted;
+            overflow: elide;
+        }
+        HorizontalLayout {
+            spacing: 6px;
+            Text {
+                text: root.value;
+                font-size: 13px;
+                font-weight: 700;
+                color: root.accent;
+                overflow: elide;
+            }
+            if root.sub != "": Text {
+                text: root.sub;
+                font-size: 11px;
+                color: Theme.text-muted;
+                vertical-alignment: center;
+                overflow: elide;
+            }
+        }
+    }
+}
+
+export component CalibrationPageView inherits ScrollView {
+    // Bed Mesh
+    in property <string> mesh-profile: "None";
+    in property <bool> mesh-is-preview: false;
+    in property <string> mesh-min: "0.000";
+    in property <string> mesh-max: "0.000";
+    in property <string> mesh-variance: "0.000 mm";
+    in property <string> mesh-rating: "";
+    in property <int> mesh-rating-tier: 0; // 0=excellent, 1=good, 2=fair, 3=level
+    in property <string> mesh-grid-info: "";
+    in property <string> mesh-mean-str: "0.000 mm";
+    in property <string> mesh-stddev-str: "σ 0.000";
+    in property <string> mesh-tilt-x-str: "+0.000 mm";
+    in property <string> mesh-tilt-x-hint: "";
+    in property <bool> mesh-tilt-x-warn: false;
+    in property <string> mesh-tilt-y-str: "+0.000 mm";
+    in property <string> mesh-tilt-y-hint: "";
+    in property <bool> mesh-tilt-y-warn: false;
+    in property <string> mesh-peak-str: "";
+    in property <string> mesh-valley-str: "";
+    in property <string> mesh-scale-top: "+0.100";
+    in property <string> mesh-scale-bot: "-0.100";
+    in property <string> mesh-hover-str: "";
+    in property <bool> has-mesh: false;
+    in property <bool> mesh-has-interpolated: false;
+    in property <[string]> mesh-profiles: [];
+    in property <image> heightmap-image;
+    in property <image> heightmap-colorbar;
+
+    // Interactive Heightmap Controls
+    in property <bool> hm-is-3d: true;
+    in property <bool> hm-wireframe: true;
+    in property <bool> hm-zero-plane: true;
+    in property <bool> hm-contours: true;
+    in property <bool> hm-values: false;
+    in property <bool> hm-use-interpolated: false;
+    in property <string> hm-z-scale-str: "1.0×";
+    in-out property <string> mesh-name-input: "";
+
+    // Z-Tilt, QGL & Shake&Tune
+    in property <bool> has-z-tilt: false;
+    in property <bool> z-tilt-applied: false;
+    in property <bool> has-qgl: false;
+    in property <bool> qgl-applied: false;
+    in property <bool> has-shaketune: false;
+
+    // Visual Screws Tilt
+    in property <[ScrewTiltItem]> screws-tilt: [];
+
+    // Exclude Object
+    in property <[ExcludeObjectItem]> exclude-objects: [];
+    in property <image> exclude-map-image;
+
+    callback send-gcode(string);
+    callback run-screws-tilt();
+    callback request-exclude-object(string);
+    callback request-remove-mesh(string);
+    callback hm-set-mode(bool);           // true = 3D, false = 2D
+    callback hm-preset-camera(string);    // "iso" | "front" | "side"
+    callback hm-toggle-wireframe();
+    callback hm-toggle-zero-plane();
+    callback hm-toggle-contours();
+    callback hm-toggle-values();
+    callback hm-toggle-matrix-source();
+    callback hm-adjust-z-scale(float);
+    callback hm-orbit(float, float);      // delta_x, delta_y in px
+    callback hm-hover(float, float);      // normalized u, v (negative to clear)
+    callback hm-move-to(float, float);    // right-click move nozzle in 2D mode
+
+    VerticalLayout {
+        padding: 16px;
+        spacing: 14px;
+        alignment: start;
+
+        // 1. Interactive 3D/2D Bed Mesh Heightmap Viewer
+        SurfaceCard {
+            VerticalLayout {
+                padding: 16px;
+                spacing: 10px;
+
+                // Header Row
+                HorizontalLayout {
+                    spacing: 8px;
+                    SectionTitle { text: "BED MESH HEIGHTMAP"; vertical-alignment: center; }
+                    StatusPill {
+                        horizontal-stretch: 0;
+                        label: has-mesh
+                            ? (mesh-is-preview ? ("PREVIEW: " + mesh-profile) : ("ACTIVE: " + mesh-profile))
+                            : "NO MESH LOADED";
+                        tint: has-mesh ? (mesh-is-preview ? Theme.warning : Theme.accent) : Theme.text-muted;
+                    }
+                    if has-mesh && mesh-rating != "": StatusPill {
+                        horizontal-stretch: 0;
+                        label: mesh-rating;
+                        tint: mesh-rating-tier == 0 ? Theme.positive
+                            : (mesh-rating-tier == 1 ? Theme.accent
+                            : (mesh-rating-tier == 2 ? Theme.warning : Theme.danger));
+                    }
+                    Rectangle { horizontal-stretch: 1; }
+                    if has-mesh: HorizontalLayout {
+                        spacing: 6px;
+                        StatusPill { horizontal-stretch: 0; label: "MIN " + mesh-min; tint: Theme.bed; }
+                        StatusPill { horizontal-stretch: 0; label: "MAX " + mesh-max; tint: Theme.extruder; }
+                        StatusPill { horizontal-stretch: 0; label: "RANGE " + mesh-variance; tint: Theme.positive; }
+                    }
+                }
+
+                // Interactive Controls Toolbar
+                if has-mesh: HorizontalLayout {
+                    spacing: 6px;
+                    ModernButton {
+                        horizontal-stretch: 0;
+                        label: "3D Surface";
+                        variant: hm-is-3d ? "tinted" : "secondary";
+                        tint: Theme.accent;
+                        pad-x: 10px; pad-y: 4px; font-sz: 11px;
+                        clicked => { root.hm-set-mode(true); }
+                    }
+                    ModernButton {
+                        horizontal-stretch: 0;
+                        label: "2D Map";
+                        variant: !hm-is-3d ? "tinted" : "secondary";
+                        tint: Theme.accent;
+                        pad-x: 10px; pad-y: 4px; font-sz: 11px;
+                        clicked => { root.hm-set-mode(false); }
+                    }
+
+                    if hm-is-3d: HorizontalLayout {
+                        spacing: 4px;
+                        padding-left: 6px;
+                        ModernButton {
+                            horizontal-stretch: 0;
+                            label: "Iso";
+                            variant: "secondary";
+                            pad-x: 8px; pad-y: 4px; font-sz: 11px;
+                            clicked => { root.hm-preset-camera("iso"); }
+                        }
+                        ModernButton {
+                            horizontal-stretch: 0;
+                            label: "Front";
+                            variant: "secondary";
+                            pad-x: 8px; pad-y: 4px; font-sz: 11px;
+                            clicked => { root.hm-preset-camera("front"); }
+                        }
+                        ModernButton {
+                            horizontal-stretch: 0;
+                            label: "Side";
+                            variant: "secondary";
+                            pad-x: 8px; pad-y: 4px; font-sz: 11px;
+                            clicked => { root.hm-preset-camera("side"); }
+                        }
+                        ModernButton {
+                            horizontal-stretch: 0;
+                            label: "Z−";
+                            variant: "secondary";
+                            pad-x: 7px; pad-y: 4px; font-sz: 11px;
+                            clicked => { root.hm-adjust-z-scale(-0.25); }
+                        }
+                        Text {
+                            text: hm-z-scale-str;
+                            font-size: 11px;
+                            font-weight: 600;
+                            color: Theme.text-muted;
+                            vertical-alignment: center;
+                            width: 30px;
+                            horizontal-alignment: center;
+                        }
+                        ModernButton {
+                            horizontal-stretch: 0;
+                            label: "Z+";
+                            variant: "secondary";
+                            pad-x: 7px; pad-y: 4px; font-sz: 11px;
+                            clicked => { root.hm-adjust-z-scale(0.25); }
+                        }
+                    }
+
+                    Rectangle { horizontal-stretch: 1; }
+
+                    ModernButton {
+                        horizontal-stretch: 0;
+                        label: "Grid";
+                        variant: hm-wireframe ? "tinted" : "secondary";
+                        tint: Theme.accent;
+                        pad-x: 9px; pad-y: 4px; font-sz: 11px;
+                        clicked => { root.hm-toggle-wireframe(); }
+                    }
+                    ModernButton {
+                        horizontal-stretch: 0;
+                        label: "Z=0";
+                        variant: hm-zero-plane ? "tinted" : "secondary";
+                        tint: Theme.accent;
+                        pad-x: 9px; pad-y: 4px; font-sz: 11px;
+                        clicked => { root.hm-toggle-zero-plane(); }
+                    }
+                    ModernButton {
+                        horizontal-stretch: 0;
+                        label: "Contours";
+                        variant: hm-contours ? "tinted" : "secondary";
+                        tint: Theme.accent;
+                        pad-x: 9px; pad-y: 4px; font-sz: 11px;
+                        clicked => { root.hm-toggle-contours(); }
+                    }
+                    if !hm-is-3d: ModernButton {
+                        horizontal-stretch: 0;
+                        label: "Values";
+                        variant: hm-values ? "tinted" : "secondary";
+                        tint: Theme.accent;
+                        pad-x: 9px; pad-y: 4px; font-sz: 11px;
+                        clicked => { root.hm-toggle-values(); }
+                    }
+                    if mesh-has-interpolated: ModernButton {
+                        horizontal-stretch: 0;
+                        label: hm-use-interpolated ? "Mesh (Interp)" : "Probed";
+                        variant: "tinted";
+                        tint: Theme.positive;
+                        pad-x: 9px; pad-y: 4px; font-sz: 11px;
+                        clicked => { root.hm-toggle-matrix-source(); }
+                    }
+                }
+
+                // Main Viewport + Colorbar + Right Action Rail
+                HorizontalLayout {
+                    spacing: 12px;
+
+                    // Interactive 3D / 2D Canvas
+                    Well {
+                        horizontal-stretch: 1;
+                        height: 390px;
+                        clip: true;
+
+                        if has-mesh: Image {
+                            width: parent.width;
+                            height: parent.height;
+                            source: root.heightmap-image;
+                            image-fit: fill;
+                        }
+
+                        if has-mesh: hm-touch := TouchArea {
+                            property <bool> dragging: false;
+                            property <length> last-x: 0px;
+                            property <length> last-y: 0px;
+
+                            width: parent.width;
+                            height: parent.height;
+                            mouse-cursor: root.hm-is-3d ? (self.dragging ? grabbing : grab) : crosshair;
+
+                            pointer-event(ev) => {
+                                if ev.kind == PointerEventKind.down && ev.button == PointerEventButton.left {
+                                    self.dragging = true;
+                                    self.last-x = self.mouse-x;
+                                    self.last-y = self.mouse-y;
+                                } else if ev.kind == PointerEventKind.down && ev.button == PointerEventButton.right && !root.hm-is-3d {
+                                    if self.width > 1px && self.height > 1px {
+                                        root.hm-move-to(self.mouse-x / self.width, self.mouse-y / self.height);
+                                    }
+                                } else if ev.kind == PointerEventKind.up || ev.kind == PointerEventKind.cancel {
+                                    self.dragging = false;
+                                }
+                            }
+
+                            moved => {
+                                if self.dragging && root.hm-is-3d {
+                                    root.hm-orbit((self.mouse-x - self.last-x) / 1px, (self.mouse-y - self.last-y) / 1px);
+                                    self.last-x = self.mouse-x;
+                                    self.last-y = self.mouse-y;
+                                } else if self.width > 1px && self.height > 1px {
+                                    root.hm-hover(self.mouse-x / self.width, self.mouse-y / self.height);
+                                }
+                            }
+
+                            scroll-event(ev) => {
+                                if root.hm-is-3d {
+                                    if ev.delta-y > 0px {
+                                        root.hm-adjust-z-scale(0.15);
+                                    } else if ev.delta-y < 0px {
+                                        root.hm-adjust-z-scale(-0.15);
+                                    }
+                                    return accept;
+                                }
+                                return reject;
+                            }
+
+                            changed has-hover => {
+                                if !self.has-hover {
+                                    self.dragging = false;
+                                    root.hm-hover(-1.0, -1.0);
+                                }
+                            }
+                        }
+
+                        // Floating Top-Left Orientation & Grid Badge
+                        if has-mesh: Rectangle {
+                            x: 10px;
+                            y: 10px;
+                            width: badge-row.preferred-width + 18px;
+                            height: 24px;
+                            border-radius: 7px;
+                            background: Theme.dark-mode ? #0b0f16cc : #ffffffd8;
+                            border-width: 1px;
+                            border-color: Theme.border;
+                            badge-row := HorizontalLayout {
+                                padding-left: 9px;
+                                padding-right: 9px;
+                                spacing: 7px;
+                                Rectangle {
+                                    width: 12px;
+                                    height: 3px;
+                                    border-radius: 2px;
+                                    background: #38bdf8;
+                                    y: (parent.height - self.height) / 2;
+                                }
+                                Text {
+                                    text: "FRONT" + (mesh-grid-info != "" ? ("  ·  " + mesh-grid-info) : "");
+                                    font-size: 10.5px;
+                                    font-weight: 600;
+                                    color: Theme.text;
+                                    vertical-alignment: center;
+                                }
+                            }
+                        }
+
+                        // Floating Bottom-Left Live Probe Readout / Hint HUD
+                        if has-mesh: Rectangle {
+                            x: 10px;
+                            y: parent.height - 34px;
+                            width: hud-txt.preferred-width + 20px;
+                            height: 24px;
+                            border-radius: 7px;
+                            background: Theme.dark-mode ? #0b0f16d8 : #ffffffe0;
+                            border-width: 1px;
+                            border-color: mesh-hover-str != "" ? Theme.accent.with-alpha(0.6) : Theme.border;
+                            hud-txt := Text {
+                                x: 10px;
+                                height: parent.height;
+                                text: mesh-hover-str != ""
+                                    ? mesh-hover-str
+                                    : (hm-is-3d
+                                        ? "Drag to orbit  ·  Hover to inspect point  ·  Scroll for Z-scale"
+                                        : "Hover to inspect (X, Y, Z)  ·  Right-click to move nozzle  ·  Red = Peak · Blue = Valley");
+                                font-size: 11px;
+                                font-weight: mesh-hover-str != "" ? 700 : 500;
+                                color: mesh-hover-str != "" ? Theme.text : Theme.text-muted;
+                                vertical-alignment: center;
+                            }
+                        }
+
+                        if !has-mesh: VerticalLayout {
+                            alignment: center;
+                            Text {
+                                text: "No active bed mesh. Click Calibrate Mesh or load a saved profile.";
+                                font-size: 13px;
+                                color: Theme.text-muted;
+                                horizontal-alignment: center;
+                            }
+                        }
+                    }
+
+                    // Colorbar Legend Strip
+                    if has-mesh: VerticalLayout {
+                        width: 52px;
+                        height: 390px;
+                        spacing: 4px;
+                        alignment: space-between;
+                        Text {
+                            text: mesh-scale-top;
+                            font-size: 10px;
+                            font-weight: 700;
+                            color: Theme.extruder;
+                            horizontal-alignment: center;
+                        }
+                        Rectangle {
+                            vertical-stretch: 1;
+                            Image {
+                                x: (parent.width - self.width) / 2;
+                                y: 0px;
+                                width: 16px;
+                                height: parent.height;
+                                source: root.heightmap-colorbar;
+                                image-fit: fill;
+                            }
+                        }
+                        Text {
+                            text: "0.000";
+                            font-size: 9.5px;
+                            font-weight: 600;
+                            color: Theme.text-muted;
+                            horizontal-alignment: center;
+                        }
+                        Text {
+                            text: mesh-scale-bot;
+                            font-size: 10px;
+                            font-weight: 700;
+                            color: Theme.bed;
+                            horizontal-alignment: center;
+                        }
+                    }
+
+                    // Right Action Rail
+                    VerticalLayout {
+                        width: 192px;
+                        spacing: 7px;
+                        ModernInput {
+                            height: 28px;
+                            text <=> root.mesh-name-input;
+                            placeholder: "Profile name (optional)";
+                            font-sz: 11px;
+                        }
+                        ModernButton {
+                            label: mesh-name-input != "" ? ("Calibrate: " + mesh-name-input) : "Calibrate Mesh";
+                            variant: "primary";
+                            pad-y: 7px;
+                            clicked => {
+                                if root.mesh-name-input != "" {
+                                    root.send-gcode("BED_MESH_CALIBRATE PROFILE=\"" + root.mesh-name-input + "\"");
+                                } else {
+                                    root.send-gcode("BED_MESH_CALIBRATE");
+                                }
+                            }
+                        }
+                        HorizontalLayout {
+                            spacing: 6px;
+                            ModernButton {
+                                horizontal-stretch: 1;
+                                label: "Save Profile";
+                                variant: "tinted";
+                                tint: Theme.positive;
+                                pad-y: 6px; font-sz: 11px;
+                                clicked => {
+                                    root.send-gcode("BED_MESH_PROFILE SAVE=\"" + (root.mesh-name-input != "" ? root.mesh-name-input : "default") + "\"");
+                                }
+                            }
+                            ModernButton {
+                                horizontal-stretch: 1;
+                                label: "Clear";
+                                variant: "secondary";
+                                pad-y: 6px; font-sz: 11px;
+                                clicked => { root.send-gcode("BED_MESH_CLEAR"); }
+                            }
+                        }
+                        ModernButton {
+                            label: "Save Config";
+                            variant: "secondary";
+                            pad-y: 6px; font-sz: 11.5px;
+                            clicked => { root.send-gcode("SAVE_CONFIG"); }
+                        }
+                        if has-z-tilt: ModernButton {
+                            label: z-tilt-applied ? "Z-Tilt Adjust ✓" : "Z-Tilt Adjust";
+                            variant: "tinted";
+                            tint: z-tilt-applied ? Theme.positive : Theme.accent;
+                            pad-y: 7px;
+                            clicked => { root.send-gcode("Z_TILT_ADJUST"); }
+                        }
+                        if has-qgl: ModernButton {
+                            label: qgl-applied ? "QGL ✓" : "Quad Gantry Level";
+                            variant: "tinted";
+                            tint: qgl-applied ? Theme.positive : Theme.accent;
+                            pad-y: 7px;
+                            clicked => { root.send-gcode("QUAD_GANTRY_LEVEL"); }
+                        }
+
+                        if mesh-profiles.length > 0: VerticalLayout {
+                            padding-top: 6px;
+                            spacing: 6px;
+                            SectionTitle { text: "SAVED PROFILES"; }
+                            for prof in mesh-profiles: HorizontalLayout {
+                                spacing: 5px;
+                                ModernButton {
+                                    horizontal-stretch: 1;
+                                    label: prof;
+                                    variant: prof == mesh-profile ? "tinted" : "secondary";
+                                    pad-y: 5px;
+                                    font-sz: 11.5px;
+                                    clicked => { root.send-gcode("BED_MESH_PROFILE LOAD=\"" + prof + "\""); }
+                                }
+                                ModernButton {
+                                    label: "×";
+                                    variant: "danger";
+                                    pad-x: 8px;
+                                    pad-y: 5px;
+                                    font-sz: 11.5px;
+                                    clicked => { root.request-remove-mesh(prof); }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // Actionable Bed Diagnostics Row
+                if has-mesh: HorizontalLayout {
+                    spacing: 8px;
+                    MeshDiagTile {
+                        label: "MEAN · STD DEV";
+                        value: mesh-mean-str;
+                        sub: mesh-stddev-str;
+                        accent: Theme.text;
+                    }
+                    MeshDiagTile {
+                        label: "X-TILT (LEFT → RIGHT)";
+                        value: mesh-tilt-x-str;
+                        sub: mesh-tilt-x-hint;
+                        accent: mesh-tilt-x-warn ? Theme.warning : Theme.positive;
+                    }
+                    MeshDiagTile {
+                        label: "Y-TILT (FRONT → REAR)";
+                        value: mesh-tilt-y-str;
+                        sub: mesh-tilt-y-hint;
+                        accent: mesh-tilt-y-warn ? Theme.warning : Theme.positive;
+                    }
+                    MeshDiagTile {
+                        label: "PEAK ▲ / VALLEY ▼";
+                        value: mesh-peak-str;
+                        sub: mesh-valley-str;
+                        accent: Theme.extruder;
+                    }
+                }
+            }
+        }
+
+        // 2. Bottom Row: Visual Screws Tilt Helper + Exclude Object
+        HorizontalLayout {
+            spacing: 14px;
+
+            // Visual Screws Tilt Helper
+            SurfaceCard {
+                horizontal-stretch: 1;
+                VerticalLayout {
+                    padding: 16px;
+                    spacing: 10px;
+
+                    HorizontalLayout {
+                        alignment: space-between;
+                        SectionTitle { text: "SCREWS TILT CALCULATE"; vertical-alignment: center; }
+                        ModernButton {
+                            label: "Run Screws Tilt";
+                            variant: "tinted";
+                            tint: Theme.accent;
+                            pad-y: 5px;
+                            clicked => { root.run-screws-tilt(); }
+                        }
+                    }
+
+                    if screws-tilt.length == 0: Well {
+                        height: 140px;
+                        VerticalLayout {
+                            alignment: center;
+                            padding: 14px;
+                            Text {
+                                text: "Run SCREWS_TILT_CALCULATE to see visual clockwise / counter-clockwise knob turn adjustments for each bed screw.";
+                                font-size: 12px;
+                                color: Theme.text-muted;
+                                horizontal-alignment: center;
+                                wrap: word-wrap;
+                            }
+                        }
+                    }
+
+                    if screws-tilt.length > 0: Well {
+                        height: 82px;
+                        HorizontalLayout {
+                            padding: 10px;
+                            spacing: 8px;
+                            for sc in screws-tilt: Rectangle {
+                                horizontal-stretch: 1;
+                                border-radius: 9px;
+                                background: sc.is-base ? Theme.positive.with-alpha(0.14)
+                                    : (sc.direction == "CW" ? Theme.accent.with-alpha(0.14) : Theme.warning.with-alpha(0.14));
+                                border-width: 1px;
+                                border-color: sc.is-base ? Theme.positive.with-alpha(0.45)
+                                    : (sc.direction == "CW" ? Theme.accent.with-alpha(0.45) : Theme.warning.with-alpha(0.45));
+                                VerticalLayout {
+                                    padding: 6px;
+                                    alignment: center;
+                                    spacing: 2px;
+                                    Text {
+                                        text: sc.is-base ? "● BASE" : (sc.direction == "CW" ? "↻ CW" : "↺ CCW");
+                                        font-size: 13px;
+                                        font-weight: 800;
+                                        color: sc.is-base ? Theme.positive : (sc.direction == "CW" ? Theme.accent : Theme.warning);
+                                        horizontal-alignment: center;
+                                    }
+                                    Text {
+                                        text: sc.is-base ? sc.name : (sc.amount + " · " + sc.name);
+                                        font-size: 10px;
+                                        font-weight: 600;
+                                        color: Theme.text;
+                                        horizontal-alignment: center;
+                                        overflow: elide;
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    for sc in screws-tilt: Rectangle {
+                        height: 44px;
+                        border-radius: 10px;
+                        background: Theme.card-elevated;
+                        border-width: 1px;
+                        border-color: sc.is-base ? Theme.positive.with-alpha(0.35) : Theme.border;
+                        HorizontalLayout {
+                            padding-left: 12px;
+                            padding-right: 12px;
+                            alignment: space-between;
+                            Text {
+                                text: sc.name;
+                                font-size: 13px;
+                                font-weight: 600;
+                                color: Theme.text;
+                                vertical-alignment: center;
+                            }
+                            StatusPill {
+                                height: 22px;
+                                label: sc.is-base ? "BASE" : ((sc.direction == "CW" ? "↻ CW " : "↺ CCW ") + sc.amount);
+                                tint: sc.is-base ? Theme.positive : (sc.direction == "CW" ? Theme.accent : Theme.warning);
+                                y: (parent.height - self.height) / 2;
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Exclude Object (Mid-Print Fail Recovery)
+            SurfaceCard {
+                horizontal-stretch: 1;
+                VerticalLayout {
+                    padding: 16px;
+                    spacing: 10px;
+
+                    HorizontalLayout {
+                        alignment: space-between;
+                        SectionTitle { text: "EXCLUDE OBJECT"; vertical-alignment: center; }
+                        StatusPill {
+                            label: exclude-objects.length + " OBJECTS";
+                            tint: exclude-objects.length > 0 ? Theme.accent : Theme.text-muted;
+                        }
+                    }
+
+                    if exclude-objects.length == 0: Well {
+                        height: 140px;
+                        VerticalLayout {
+                            alignment: center;
+                            padding: 14px;
+                            Text {
+                                text: "No exclude_object metadata active. Start a multi-object print sliced with Label Objects enabled to cancel individual parts mid-print.";
+                                font-size: 12px;
+                                color: Theme.text-muted;
+                                horizontal-alignment: center;
+                                wrap: word-wrap;
+                            }
+                        }
+                    }
+
+                    if exclude-objects.length > 0: HorizontalLayout {
+                        spacing: 10px;
+                        Well {
+                            width: 210px;
+                            height: 160px;
+                            clip: true;
+                            Image {
+                                width: parent.width;
+                                height: parent.height;
+                                source: root.exclude-map-image;
+                                image-fit: fill;
+                            }
+                        }
+                        VerticalLayout {
+                            horizontal-stretch: 1;
+                            spacing: 6px;
+                            for obj in exclude-objects: Rectangle {
+                                height: 36px;
+                                border-radius: 9px;
+                                background: Theme.card-elevated;
+                                HorizontalLayout {
+                                    padding-left: 10px;
+                                    padding-right: 8px;
+                                    spacing: 8px;
+                                    Text {
+                                        text: obj.name;
+                                        font-size: 12px;
+                                        font-weight: obj.current ? 700 : 500;
+                                        color: obj.excluded ? Theme.text-dim : (obj.current ? Theme.accent : Theme.text);
+                                        vertical-alignment: center;
+                                        horizontal-stretch: 1;
+                                        overflow: elide;
+                                    }
+                                    if obj.excluded: StatusPill { height: 22px; label: "EXCLUDED"; tint: Theme.danger; y: (parent.height - self.height) / 2; }
+                                    if !obj.excluded: ModernButton {
+                                        height: 24px;
+                                        label: "Exclude";
+                                        variant: "danger";
+                                        pad-x: 9px; pad-y: 0px; font-sz: 11px;
+                                        y: (parent.height - self.height) / 2;
+                                        clicked => { root.request-exclude-object(obj.name); }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        // 3. Shake&Tune / Input Shaper (when installed)
+        if has-shaketune: SurfaceCard {
+            HorizontalLayout {
+                padding: 14px;
+                spacing: 8px;
+                SectionTitle { text: "SHAKE&TUNE · INPUT SHAPER"; vertical-alignment: center; }
+                Rectangle { horizontal-stretch: 1; }
+                ModernButton { label: "Axes Shaper"; variant: "tinted"; tint: Theme.accent; pad-y: 6px; clicked => { root.send-gcode("AXES_SHAPER_CALIBRATION"); } }
+                ModernButton { label: "Compare Belts"; variant: "secondary"; pad-y: 6px; clicked => { root.send-gcode("COMPARE_BELTS_RESPONSES"); } }
+                ModernButton { label: "Vibrations Profile"; variant: "secondary"; pad-y: 6px; clicked => { root.send-gcode("CREATE_VIBRATIONS_PROFILE"); } }
+            }
+        }
+    }
+}

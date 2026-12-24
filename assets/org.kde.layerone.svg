@@ -1,0 +1,135 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="256" height="256">
+  <defs>
+    <!-- Deep obsidian cockpit background -->
+    <linearGradient id="bgGrad" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#1b2434"/>
+      <stop offset="55%" stop-color="#101622"/>
+      <stop offset="100%" stop-color="#090d14"/>
+    </linearGradient>
+
+    <!-- Subtle top specular rim -->
+    <linearGradient id="rimGrad" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#ffffff" stop-opacity="0.22"/>
+      <stop offset="100%" stop-color="#ffffff" stop-opacity="0.03"/>
+    </linearGradient>
+
+    <!-- Isometric build plate -->
+    <linearGradient id="plateGrad" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#273449"/>
+      <stop offset="100%" stop-color="#172030"/>
+    </linearGradient>
+
+    <!-- Build plate front bevel -->
+    <linearGradient id="bevelLeft" x1="0%" y1="0%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#1e293b"/>
+      <stop offset="100%" stop-color="#334155"/>
+    </linearGradient>
+    <linearGradient id="bevelRight" x1="0%" y1="0%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#0f172a"/>
+      <stop offset="100%" stop-color="#1e293b"/>
+    </linearGradient>
+
+    <!-- Molten Layer One filament glow -->
+    <linearGradient id="layerOneGrad" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#38bdf8"/>
+      <stop offset="52%" stop-color="#34d399"/>
+      <stop offset="100%" stop-color="#ff6b4a"/>
+    </linearGradient>
+
+    <!-- CNC nozzle metallic gradient -->
+    <linearGradient id="nozzleBody" x1="0%" y1="0%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#64748b"/>
+      <stop offset="38%" stop-color="#e2e8f0"/>
+      <stop offset="70%" stop-color="#94a3b8"/>
+      <stop offset="100%" stop-color="#475569"/>
+    </linearGradient>
+
+    <!-- Brass nozzle tip gradient -->
+    <linearGradient id="brassTip" x1="0%" y1="0%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#b45309"/>
+      <stop offset="40%" stop-color="#fbbf24"/>
+      <stop offset="75%" stop-color="#f59e0b"/>
+      <stop offset="100%" stop-color="#92400e"/>
+    </linearGradient>
+
+    <!-- Radiant tip glow -->
+    <radialGradient id="tipGlow" cx="50%" cy="50%" r="50%">
+      <stop offset="0%" stop-color="#ff8a5b" stop-opacity="0.85"/>
+      <stop offset="45%" stop-color="#ff6b4a" stop-opacity="0.32"/>
+      <stop offset="100%" stop-color="#ff6b4a" stop-opacity="0"/>
+    </radialGradient>
+
+    <filter id="softGlow" x="-30%" y="-30%" width="160%" height="160%">
+      <feGaussianBlur stdDeviation="4" result="blur"/>
+      <feMerge>
+        <feMergeNode in="blur"/>
+        <feMergeNode in="SourceGraphic"/>
+      </feMerge>
+    </filter>
+  </defs>
+
+  <!-- App squircle base -->
+  <rect x="14" y="14" width="228" height="228" rx="52" fill="url(#bgGrad)"/>
+  <rect x="15.5" y="15.5" width="225" height="225" rx="50.5" fill="none" stroke="url(#rimGrad)" stroke-width="3"/>
+
+  <!-- Isometric Build Plate (Base) -->
+  <!-- Left & Right thickness bevels -->
+  <polygon points="44,166 128,210 128,221 44,177" fill="url(#bevelLeft)"/>
+  <polygon points="128,210 212,166 212,177 128,221" fill="url(#bevelRight)"/>
+  <!-- Top surface -->
+  <polygon points="128,122 212,166 128,210 44,166" fill="url(#plateGrad)" stroke="#475569" stroke-width="1.5" stroke-opacity="0.55"/>
+
+  <!-- Subtle build-plate calibration grid -->
+  <g stroke="#94a3b8" stroke-opacity="0.14" stroke-width="1.2">
+    <line x1="86" y1="144" x2="170" y2="188"/>
+    <line x1="65" y1="155" x2="149" y2="199"/>
+    <line x1="107" y1="133" x2="191" y2="177"/>
+    <line x1="170" y1="144" x2="86" y2="188"/>
+    <line x1="191" y1="155" x2="107" y2="199"/>
+    <line x1="149" y1="133" x2="65" y2="177"/>
+  </g>
+
+  <!-- Glowing "Layer One" first-layer bead path on the bed -->
+  <path d="M 74 166 L 128 138 L 178 164 L 128 190 L 96 173 L 128 156 L 148 166"
+        fill="none"
+        stroke="url(#layerOneGrad)"
+        stroke-width="9"
+        stroke-linecap="round"
+        stroke-linejoin="round"
+        filter="url(#softGlow)"/>
+  <!-- Crisp bright specular core along the extruded bead -->
+  <path d="M 74 166 L 128 138 L 178 164 L 128 190 L 96 173 L 128 156 L 148 166"
+        fill="none"
+        stroke="#ffffff"
+        stroke-opacity="0.45"
+        stroke-width="2.2"
+        stroke-linecap="round"
+        stroke-linejoin="round"/>
+
+  <!-- Hot extrusion point glow -->
+  <circle cx="148" cy="166" r="22" fill="url(#tipGlow)"/>
+
+  <!-- Precision Hotend / Printhead descending to active extrusion point (x=148) -->
+  <g transform="translate(148, 0)">
+    <!-- Vertical linear rail / heatsink fins -->
+    <rect x="-24" y="40" width="48" height="44" rx="8" fill="url(#nozzleBody)" stroke="#f8fafc" stroke-opacity="0.25" stroke-width="1.5"/>
+    <!-- Cooling fin grooves -->
+    <line x1="-22" y1="52" x2="22" y2="52" stroke="#0f172a" stroke-opacity="0.45" stroke-width="3"/>
+    <line x1="-22" y1="62" x2="22" y2="62" stroke="#0f172a" stroke-opacity="0.45" stroke-width="3"/>
+    <line x1="-22" y1="72" x2="22" y2="72" stroke="#0f172a" stroke-opacity="0.45" stroke-width="3"/>
+
+    <!-- Heater block -->
+    <rect x="-20" y="90" width="40" height="24" rx="5" fill="#1e293b" stroke="#38bdf8" stroke-opacity="0.7" stroke-width="2"/>
+    <!-- LED status strip on heater block -->
+    <rect x="-12" y="99" width="24" height="5" rx="2.5" fill="#38bdf8"/>
+
+    <!-- Heatbreak neck -->
+    <rect x="-7" y="84" width="14" height="7" fill="#94a3b8"/>
+
+    <!-- Brass Hex Nut & Tapered Nozzle Tip -->
+    <rect x="-12" y="114" width="24" height="12" rx="3" fill="url(#brassTip)"/>
+    <polygon points="-10,126 10,126 3.5,161 -3.5,161" fill="url(#brassTip)"/>
+    <!-- Glowing molten tip orifice -->
+    <circle cx="0" cy="163" r="4.5" fill="#fff7ed"/>
+  </g>
+</svg>

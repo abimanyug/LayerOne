@@ -1,0 +1,265 @@
+import { ScrollView } from "std-widgets.slint";
+import { Theme, HistoryJobItem, UpdateItem } from "theme.slint";
+import { SurfaceCard, Well, ModernButton, ModernProgress, StatusPill, SectionTitle } from "components.slint";
+
+export component MachinePageView inherits ScrollView {
+    // Host Telemetry
+    in property <float> cpu-pct: 0.0;
+    in property <string> cpu-str: "0%";
+    in property <float> mem-frac: 0.0;
+    in property <string> mem-str: "0 / 0 MB";
+    in property <string> host-temp-str: "0.0 °C";
+
+    // Update Manager, Server Warnings & Services
+    in property <[UpdateItem]> updates: [];
+    in property <[string]> server-warnings: [];
+    in property <[string]> available-services: ["klipper", "moonraker", "crowsnest"];
+
+    // Print History
+    in property <string> total-jobs-str: "0";
+    in property <string> total-hours-str: "0h";
+    in property <string> total-filament-str: "0 m";
+    in property <string> success-rate-str: "--";
+    in property <[HistoryJobItem]> history-jobs: [];
+
+    callback refresh-machine();
+    callback trigger-update(string);
+    callback restart-service(string);
+    callback request-reboot();
+    callback request-shutdown();
+    callback request-reprint(string);
+
+    VerticalLayout {
+        padding: 16px;
+        spacing: 14px;
+        alignment: start;
+
+        // 0. Moonraker Server Warnings (if any)
+        if server-warnings.length > 0: Rectangle {
+            border-radius: 12px;
+            background: Theme.warning.with-alpha(0.12);
+            border-width: 1px;
+            border-color: Theme.warning.with-alpha(0.35);
+            VerticalLayout {
+                padding: 12px;
+                spacing: 4px;
+                SectionTitle { text: "MOONRAKER WARNINGS (" + server-warnings.length + ")"; color: Theme.warning; }
+                for w in server-warnings: Text {
+                    text: "• " + w;
+                    font-size: 11.5px;
+                    color: Theme.text;
+                    wrap: word-wrap;
+                }
+            }
+        }
+
+        // 1. Host Health & Services + Update Manager
+        HorizontalLayout {
+            spacing: 14px;
+
+            // Host Telemetry & Services
+            SurfaceCard {
+                horizontal-stretch: 1;
+                VerticalLayout {
+                    padding: 16px;
+                    spacing: 10px;
+
+                    HorizontalLayout {
+                        alignment: space-between;
+                        SectionTitle { text: "HOST HEALTH & SERVICES"; vertical-alignment: center; }
+                        ModernButton { label: "Refresh"; variant: "secondary"; pad-y: 4px; font-sz: 11px; clicked => { root.refresh-machine(); } }
+                    }
+
+                    HorizontalLayout {
+                        spacing: 12px;
+                        Well {
+                            horizontal-stretch: 1;
+                            VerticalLayout {
+                                padding: 10px;
+                                spacing: 5px;
+                                HorizontalLayout {
+                                    alignment: space-between;
+                                    Text { text: "CPU"; font-size: 11px; color: Theme.text-muted; }
+                                    Text { text: cpu-str; font-size: 12px; font-weight: 700; color: Theme.accent; }
+                                }
+                                ModernProgress { value: root.cpu-pct / 100.0; fill-color: Theme.accent; }
+                            }
+                        }
+                        Well {
+                            horizontal-stretch: 1;
+                            VerticalLayout {
+                                padding: 10px;
+                                spacing: 5px;
+                                HorizontalLayout {
+                                    alignment: space-between;
+                                    Text { text: "Memory"; font-size: 11px; color: Theme.text-muted; }
+                                    Text { text: mem-str; font-size: 11.5px; font-weight: 700; color: Theme.positive; }
+                                }
+                                ModernProgress { value: root.mem-frac; fill-color: Theme.positive; }
+                            }
+                        }
+                        Well {
+                            width: 96px;
+                            VerticalLayout {
+                                padding: 10px;
+                                alignment: center;
+                                spacing: 2px;
+                                Text { text: "Host Temp"; font-size: 10.5px; color: Theme.text-muted; horizontal-alignment: center; }
+                                Text { text: host-temp-str; font-size: 14px; font-weight: 700; color: Theme.text; horizontal-alignment: center; }
+                            }
+                        }
+                    }
+
+                    SectionTitle { text: "SERVICES"; }
+                    HorizontalLayout {
+                        spacing: 7px;
+                        for svc in available-services: ModernButton {
+                            horizontal-stretch: 1;
+                            label: "↻ " + svc;
+                            variant: "secondary";
+                            pad-y: 6px;
+                            font-sz: 11.5px;
+                            clicked => { root.restart-service(svc); }
+                        }
+                    }
+
+                    HorizontalLayout {
+                        spacing: 7px;
+                        ModernButton { horizontal-stretch: 1; label: "Reboot Host"; variant: "danger"; pad-y: 6px; clicked => { root.request-reboot(); } }
+                        ModernButton { horizontal-stretch: 1; label: "Shutdown Host"; variant: "danger"; pad-y: 6px; clicked => { root.request-shutdown(); } }
+                    }
+                }
+            }
+
+            // Update Manager
+            SurfaceCard {
+                horizontal-stretch: 1;
+                VerticalLayout {
+                    padding: 16px;
+                    spacing: 10px;
+
+                    HorizontalLayout {
+                        alignment: space-between;
+                        SectionTitle { text: "UPDATE MANAGER"; vertical-alignment: center; }
+                        ModernButton {
+                            label: "Update All";
+                            variant: "primary";
+                            pad-y: 4px;
+                            font-sz: 11.5px;
+                            clicked => { root.trigger-update("all"); }
+                        }
+                    }
+
+                    if updates.length == 0: Well {
+                        height: 120px;
+                        VerticalLayout {
+                            alignment: center;
+                            Text { text: "No update manager data available."; font-size: 12px; color: Theme.text-muted; horizontal-alignment: center; }
+                        }
+                    }
+
+                    for u in updates: Rectangle {
+                        height: 38px;
+                        border-radius: 9px;
+                        background: Theme.card-elevated;
+                        HorizontalLayout {
+                            padding-left: 12px;
+                            padding-right: 10px;
+                            spacing: 10px;
+                            Text {
+                                text: u.name;
+                                font-size: 13px;
+                                font-weight: 600;
+                                color: Theme.text;
+                                vertical-alignment: center;
+                                horizontal-stretch: 1;
+                            }
+                            Text {
+                                text: u.current + (u.needs-update ? (" → " + u.remote) : "");
+                                font-size: 11.5px;
+                                font-family: "monospace";
+                                color: u.needs-update ? Theme.warning : Theme.text-muted;
+                                vertical-alignment: center;
+                            }
+                            if !u.needs-update: StatusPill { label: "UP TO DATE"; tint: Theme.positive; y: (parent.height - self.height) / 2; }
+                            if u.needs-update: ModernButton {
+                                height: 24px;
+                                label: "Update";
+                                variant: "tinted";
+                                tint: Theme.warning;
+                                pad-x: 10px; pad-y: 0px; font-sz: 11px;
+                                y: (parent.height - self.height) / 2;
+                                clicked => { root.trigger-update(u.name); }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // 2. Print History & Lifetime Stats
+        SurfaceCard {
+            VerticalLayout {
+                padding: 16px;
+                spacing: 12px;
+
+                HorizontalLayout {
+                    spacing: 10px;
+                    SectionTitle { text: "PRINT HISTORY"; vertical-alignment: center; }
+                    Rectangle { horizontal-stretch: 1; }
+                    StatusPill { horizontal-stretch: 0; label: total-jobs-str + " JOBS"; tint: Theme.accent; }
+                    StatusPill { horizontal-stretch: 0; label: success-rate-str + " SUCCESS"; tint: Theme.positive; }
+                    StatusPill { horizontal-stretch: 0; label: total-hours-str + " PRINTED"; tint: Theme.positive; }
+                    StatusPill { horizontal-stretch: 0; label: total-filament-str + " FILAMENT"; tint: Theme.bed; }
+                }
+
+                if history-jobs.length == 0: Well {
+                    height: 90px;
+                    VerticalLayout {
+                        alignment: center;
+                        Text { text: "No print history recorded yet."; font-size: 12.5px; color: Theme.text-muted; horizontal-alignment: center; }
+                    }
+                }
+
+                for job in history-jobs: Rectangle {
+                    height: 44px;
+                    border-radius: 10px;
+                    background: Theme.card-elevated;
+                    HorizontalLayout {
+                        padding-left: 12px;
+                        padding-right: 10px;
+                        spacing: 10px;
+                        VerticalLayout {
+                            horizontal-stretch: 1;
+                            alignment: center;
+                            spacing: 2px;
+                            Text { text: job.filename; font-size: 13px; font-weight: 600; color: Theme.text; overflow: elide; }
+                            Text {
+                                text: job.duration-str + "  ·  " + job.filament-str + "  ·  " + job.date-str;
+                                font-size: 11px;
+                                color: Theme.text-muted;
+                            }
+                        }
+                        StatusPill {
+                            horizontal-stretch: 0;
+                            height: 22px;
+                            label: job.status;
+                            tint: job.status == "COMPLETED" ? Theme.positive
+                                : job.status == "CANCELLED" ? Theme.warning
+                                : Theme.danger;
+                            y: (parent.height - self.height) / 2;
+                        }
+                        ModernButton {
+                            height: 26px;
+                            label: "Reprint";
+                            variant: "secondary";
+                            pad-x: 11px; pad-y: 0px; font-sz: 11.5px;
+                            y: (parent.height - self.height) / 2;
+                            clicked => { root.request-reprint(job.filename); }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

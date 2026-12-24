@@ -1,0 +1,965 @@
+import {
+    Theme, ExtraSensorItem, ConsoleLineItem, MmuGateItem, MmuSensorItem,
+    GcodeFileItem, PowerDeviceItem, ProfileItem, TtgMapItem, ExcludeObjectItem,
+    ScrewTiltItem, OutputPinItem, ExtraFanItem, HistoryJobItem, UpdateItem,
+    FilamentSensorItem, QueuedJobItem
+} from "theme.slint";
+import { SurfaceCard, SegmentedTrack, SegBtn, ModernButton, ModernInput } from "components.slint";
+import { SetupScreen } from "setup.slint";
+import { CockpitView } from "cockpit.slint";
+import { CalibrationPageView } from "calibration.slint";
+import { MachinePageView } from "machine.slint";
+import { MmuPageView, MacrosPageView, FilesPageView, SettingsPageView } from "views.slint";
+
+export {
+    Theme, ExtraSensorItem, ConsoleLineItem, MmuGateItem, MmuSensorItem,
+    GcodeFileItem, PowerDeviceItem, ProfileItem, TtgMapItem, ExcludeObjectItem,
+    ScrewTiltItem, OutputPinItem, ExtraFanItem, HistoryJobItem, UpdateItem,
+    FilamentSensorItem, QueuedJobItem
+}
+
+export component AppWindow inherits Window {
+    title: window-title;
+    icon: @image-url("../assets/org.kde.layerone.svg");
+    preferred-width: 1280px;
+    preferred-height: 820px;
+    min-width: 980px;
+    min-height: 640px;
+    background: Theme.bg-brush;
+
+    in property <string> window-title: "LayerOne";
+    in-out property <bool> show-setup: false;
+    // 0=Cockpit, 1=MMU, 2=Calibration, 3=Macros, 4=Files, 5=Machine, 6=Settings
+    in-out property <int> active-page: 0;
+
+    // Top bar
+    in property <color> status-dot-color: Theme.warning;
+    in property <string> active-profile-name: "My 3D Printer";
+
+    // First-boot setup bindings
+    in-out property <string> setup-name: "My 3D Printer";
+    in-out property <string> setup-url: "http://mainsailos.local";
+    in-out property <string> setup-api-key: "";
+    in-out property <string> setup-webcam: "";
+    in-out property <int> setup-bed-size: 300;
+    in property <string> config-path: "";
+    in property <int> setup-test-state: 0;
+    in property <string> setup-test-message: "";
+
+    // Cockpit bindings
+    in property <bool> connected: false;
+    in property <string> connection-banner: "";
+    in property <bool> show-connection-banner: false;
+    in property <string> job-title: "Idle — Ready to Print";
+    in property <string> display-message: "";
+    in property <bool> has-job-thumbnail: false;
+    in property <image> job-thumbnail;
+    in property <string> print-state: "STANDBY";
+    in property <color> state-color: Theme.text-muted;
+    in property <float> progress: 0.0;
+    in property <string> progress-pct: "0%";
+    in property <string> layer-str: "L --";
+    in property <string> remaining-str: "--:--";
+    in property <string> eta-str: "--:--";
+    in property <string> filament-str: "0.0m";
+    in-out property <float> step-size: 10.0;
+    in property <string> pos-x-str: "0.0";
+    in property <string> pos-y-str: "0.0";
+    in property <string> pos-z-str: "0.00";
+    in property <bool> homed-x: false;
+    in property <bool> homed-y: false;
+    in property <bool> homed-z: false;
+    in property <string> homed-str: "UNHOMED";
+    in property <bool> is-homed: false;
+    in property <bool> steppers-enabled: false;
+    in property <bool> can-extrude: false;
+    in property <bool> mmu-can-send: true;
+    in property <bool> save-config-pending: false;
+    in property <bool> has-z-tilt: false;
+    in property <bool> z-tilt-applied: false;
+    in property <bool> has-qgl: false;
+    in property <bool> qgl-applied: false;
+    in property <bool> has-shaketune: false;
+    in property <bool> has-sb-leds: false;
+    in property <[string]> available-services: ["klipper", "moonraker", "crowsnest"];
+    in property <string> z-offset-str: "+0.000 mm";
+    in-out property <float> fan-pct: 0.0;
+    in-out property <float> speed-pct: 100.0;
+    in-out property <float> flow-pct: 100.0;
+    in property <string> live-vel-str: "300 mm/s";
+    in property <string> live-accel-str: "3000 mm/s²";
+    in property <string> live-scv-str: "5.0 mm/s";
+    in property <string> live-pa-str: "0.040";
+    in property <string> live-flow-str: "0.0 mm³/s";
+    in property <[ConsoleLineItem]> console-lines: [];
+    in-out property <string> console-input: "";
+    in-out property <bool> hide-temp-spam: true;
+
+    // MMU bindings
+    in property <bool> mmu-present: false;
+    in property <bool> mmu-paused: false;
+    in property <string> mmu-pause-reason: "";
+    in property <string> mmu-unit-name: "Happy Hare v4 MMU";
+    in property <string> mmu-tool-badge: "NONE";
+    in property <color> mmu-active-color: Theme.accent;
+    in property <color> mmu-swatch-color: Theme.accent;
+    in property <string> mmu-status-sub: "Idle · Unloaded";
+    in property <string> mmu-encoder-str: "";
+    in property <bool> mmu-has-blobifier: false;
+    in property <bool> mmu-has-cutter: false;
+    in property <int> mmu-filament-pos: 0;
+    in property <int> mmu-bowden-progress: -1;
+    in-out property <bool> mmu-endless-spool: false;
+    in property <[MmuSensorItem]> mmu-sensors: [];
+    in property <[MmuGateItem]> mmu-gates: [];
+    in property <[TtgMapItem]> mmu-ttg-map: [];
+
+    // Gate Editor Modal
+    in-out property <bool> gate-editor-visible: false;
+    in-out property <int> gate-edit-index: 0;
+    in-out property <string> gate-edit-name: "";
+    in-out property <string> gate-edit-material: "PLA";
+    in-out property <string> gate-edit-temp: "210";
+    in-out property <string> gate-edit-color-hex: "38bdf8";
+    in-out property <int> gate-edit-status: 1; // 0=Empty, 1=Loaded, 2=Buffered
+    in-out property <int> gate-edit-endless-group: 0;
+
+    // Calibration / Bed Mesh / Screws Tilt / Exclude Object
+    in property <string> mesh-profile: "None";
+    in property <bool> mesh-is-preview: false;
+    in property <string> mesh-min: "0.000";
+    in property <string> mesh-max: "0.000";
+    in property <string> mesh-variance: "0.000 mm";
+    in property <string> mesh-rating: "";
+    in property <int> mesh-rating-tier: 0;
+    in property <string> mesh-grid-info: "";
+    in property <string> mesh-mean-str: "0.000 mm";
+    in property <string> mesh-stddev-str: "σ 0.000";
+    in property <string> mesh-tilt-x-str: "+0.000 mm";
+    in property <string> mesh-tilt-x-hint: "";
+    in property <bool> mesh-tilt-x-warn: false;
+    in property <string> mesh-tilt-y-str: "+0.000 mm";
+    in property <string> mesh-tilt-y-hint: "";
+    in property <bool> mesh-tilt-y-warn: false;
+    in property <string> mesh-peak-str: "";
+    in property <string> mesh-valley-str: "";
+    in property <string> mesh-scale-top: "+0.100";
+    in property <string> mesh-scale-bot: "-0.100";
+    in property <string> mesh-hover-str: "";
+    in property <bool> has-mesh: false;
+    in property <bool> mesh-has-interpolated: false;
+    in property <[string]> mesh-profiles: [];
+    in property <image> heightmap-image;
+    in property <image> heightmap-colorbar;
+    in property <bool> hm-is-3d: true;
+    in property <bool> hm-wireframe: true;
+    in property <bool> hm-zero-plane: true;
+    in property <bool> hm-contours: true;
+    in property <bool> hm-values: false;
+    in property <bool> hm-use-interpolated: false;
+    in property <string> hm-z-scale-str: "1.0×";
+    in-out property <bool> cam-fullscreen: false;
+    in-out property <string> macro-search: "";
+    in-out property <int> files-sort-mode: 0;
+    in property <string> success-rate-str: "--";
+    in property <[ScrewTiltItem]> screws-tilt-items: [];
+    in property <[ExcludeObjectItem]> exclude-objects: [];
+    in property <image> exclude-map-image;
+
+    // Camera / Gantry
+    in-out property <bool> show-gantry: false;
+    in property <string> webcam-name: "PRINTER CAMERA";
+    in property <bool> cam-live: false;
+    in property <string> cam-fps-str: "";
+    in property <string> cam-status: "Connecting…";
+    in property <image> cam-image;
+    in property <float> norm-x: 0.5;
+    in property <float> norm-y: 0.5;
+    in property <float> norm-z: 0.0;
+
+    // Temps
+    in property <float> ext-temp: 0.0;
+    in property <string> ext-temp-str: "0.0°";
+    in property <string> ext-target-str: "/ 0°C";
+    in property <float> ext-power: 0.0;
+    in property <string> ext-power-str: "0%";
+    in property <float> bed-temp: 0.0;
+    in property <string> bed-temp-str: "0.0°";
+    in property <string> bed-target-str: "/ 0°C";
+    in property <float> bed-power: 0.0;
+    in property <string> bed-power-str: "0%";
+    in property <[ExtraSensorItem]> extra-sensors: [];
+    in property <image> chart-image;
+    in property <string> chart-max-str: "150°";
+    in property <string> chart-mid-str: "75°";
+    in property <int> console-scroll-seq: 0;
+
+    // Macros, Pins, Fans, Limits
+    in property <[string]> macros: [];
+    in property <[PowerDeviceItem]> power-devices: [];
+    in property <[OutputPinItem]> output-pins: [];
+    in property <[ExtraFanItem]> extra-fans: [];
+    in property <[FilamentSensorItem]> filament-sensors: [];
+    in-out property <float> max-velocity: 300.0;
+    in-out property <float> max-accel: 3000.0;
+    in-out property <float> scv: 5.0;
+    in-out property <float> pressure-advance: 0.04;
+    in-out property <float> retract-length: 0.6;
+    in-out property <float> retract-speed: 40.0;
+
+    // Files & Job Queue
+    in property <[GcodeFileItem]> files: [];
+    in property <[QueuedJobItem]> job-queue: [];
+    in property <string> queue-state: "ready";
+    in-out property <string> files-search: "";
+
+    // Machine (Host, Updates, Warnings, History)
+    in property <float> cpu-pct: 0.0;
+    in property <string> cpu-str: "0%";
+    in property <float> mem-frac: 0.0;
+    in property <string> mem-str: "0 / 0 MB";
+    in property <string> host-temp-str: "0.0 °C";
+    in property <[UpdateItem]> updates: [];
+    in property <[string]> server-warnings: [];
+    in property <string> total-jobs-str: "0";
+    in property <string> total-hours-str: "0h";
+    in property <string> total-filament-str: "0 m";
+    in property <[HistoryJobItem]> history-jobs: [];
+
+    // Settings
+    in property <[ProfileItem]> profiles: [];
+    in-out property <string> editor-name: "";
+    in-out property <string> editor-url: "";
+    in-out property <string> editor-api-key: "";
+    in-out property <string> editor-webcam: "";
+    in property <bool> editor-is-edit: false;
+    in-out property <int> theme-mode: 0;
+    in-out property <bool> notify-complete: true;
+    in-out property <bool> notify-error: true;
+    in-out property <bool> notify-paused: true;
+
+    // Modal & Toast
+    in property <bool> modal-visible: false;
+    in property <string> modal-title: "";
+    in property <string> modal-body: "";
+    in property <string> modal-confirm-label: "Confirm";
+    in property <bool> modal-danger: true;
+    in property <string> toast-text: "";
+
+    // Callbacks
+    callback setup-test-connection();
+    callback setup-save-and-launch();
+    callback page-selected(int);
+    callback cycle-profile();
+    callback reconnect();
+    callback pause-print();
+    callback resume-print();
+    callback request-cancel-print();
+    callback request-start-print(string);
+    callback request-delete-file(string);
+    callback request-exclude-object(string);
+    callback request-estop();
+    callback request-save-config();
+    callback request-reboot();
+    callback request-shutdown();
+    callback modal-accept();
+    callback modal-dismiss();
+    callback cooldown();
+    callback firmware-restart();
+    callback home-axes(string);
+    callback jog-axis(string, float);
+    callback move-absolute(string, string);
+    callback center-bed();
+    callback disable-steppers();
+    callback screws-tilt();
+    callback hm-set-mode(bool);
+    callback hm-preset-camera(string);
+    callback hm-toggle-wireframe();
+    callback hm-toggle-zero-plane();
+    callback hm-toggle-contours();
+    callback hm-toggle-values();
+    callback hm-toggle-matrix-source();
+    callback hm-adjust-z-scale(float);
+    callback hm-orbit(float, float);
+    callback hm-hover(float, float);
+    callback hm-move-to(float, float);
+    callback adjust-z-offset(float);
+    callback save-z-offset();
+    callback request-remove-mesh(string);
+    callback set-fan(float);
+    callback set-speed(float);
+    callback set-flow(float);
+    callback extrude(float);
+    callback send-gcode(string);
+    callback console-history-prev();
+    callback console-history-next();
+    callback clear-console();
+    callback toggle-temp-filter(bool);
+    callback apply-ext-target(string);
+    callback apply-bed-target(string);
+    callback apply-preset(float, float);
+    callback retry-camera();
+    callback stage-changed(bool);
+    callback set-power(string, bool);
+    callback set-output-pin(string, float);
+    callback set-extra-fan(string, float);
+    callback set-limits(float, float, float);
+    callback set-pa(float);
+    callback set-retraction(float, float);
+    callback set-filament-sensor(string, bool);
+    callback macro-search-changed(string);
+    callback files-search-changed(string);
+    callback files-sort-changed(int);
+    callback refresh-files();
+    callback upload-file();
+    callback enqueue-file(string);
+    callback remove-queued-job(string);
+    callback start-queue();
+    callback pause-queue();
+    callback clear-queue();
+    callback edit-gate(int);
+    callback save-gate-edit();
+    callback cycle-ttg(int);
+    callback apply-ttg();
+    callback reset-ttg();
+    callback refresh-machine();
+    callback trigger-update(string);
+    callback restart-service(string);
+    callback select-profile(string);
+    callback edit-profile(string);
+    callback delete-profile(string);
+    callback save-profile();
+    callback reset-editor();
+    callback set-theme-mode(int);
+    callback toggle-notify-complete(bool);
+    callback toggle-notify-error(bool);
+    callback toggle-notify-paused(bool);
+    callback open-setup();
+
+    if show-setup: SetupScreen {
+        width: parent.width;
+        height: parent.height;
+        printer-name <=> root.setup-name;
+        moonraker-url <=> root.setup-url;
+        api-key <=> root.setup-api-key;
+        webcam-url <=> root.setup-webcam;
+        bed-size <=> root.setup-bed-size;
+        config-path: root.config-path;
+        test-state: root.setup-test-state;
+        test-message: root.setup-test-message;
+        test-connection => { root.setup-test-connection(); }
+        save-and-launch => { root.setup-save-and-launch(); }
+    }
+
+    if !show-setup: VerticalLayout {
+        width: parent.width;
+        height: parent.height;
+
+        // Slim 48px Modern Top Telemetry & Navigation Bar
+        Rectangle {
+            height: 48px;
+            background: Theme.topbar;
+            border-width: 1px;
+            border-color: Theme.border;
+
+            HorizontalLayout {
+                padding-left: 14px;
+                padding-right: 14px;
+                spacing: 10px;
+
+                HorizontalLayout {
+                    spacing: 9px;
+                    Image {
+                        width: 22px;
+                        height: 22px;
+                        source: @image-url("../assets/org.kde.layerone.svg");
+                        y: (parent.height - self.height) / 2;
+                    }
+                    Rectangle {
+                        width: 8px; height: 8px; border-radius: 4px;
+                        y: (parent.height - self.height) / 2;
+                        background: root.status-dot-color;
+                    }
+                    Text {
+                        text: "LayerOne";
+                        font-size: 14.5px;
+                        font-weight: 700;
+                        color: Theme.text;
+                        vertical-alignment: center;
+                    }
+                    ModernButton {
+                        horizontal-stretch: 0;
+                        height: 28px;
+                        label: active-profile-name + (profiles.length > 1 ? " ▾" : "");
+                        variant: "secondary";
+                        pad-x: 11px; pad-y: 0px; font-sz: 12px;
+                        y: (parent.height - self.height) / 2;
+                        clicked => { root.cycle-profile(); }
+                    }
+                }
+
+                Rectangle { horizontal-stretch: 1; }
+
+                SegmentedTrack {
+                    height: 32px;
+                    y: (parent.height - self.height) / 2;
+                    HorizontalLayout {
+                        padding: 3px;
+                        spacing: 2px;
+                        SegBtn { label: "Cockpit"; active: root.active-page == 0; pad-x: 10px; clicked => { root.active-page = 0; root.page-selected(0); } }
+                        if mmu-present: SegBtn { label: mmu-paused ? "MMU !" : "MMU"; active: root.active-page == 1; alert: root.mmu-paused; pad-x: 10px; clicked => { root.active-page = 1; root.page-selected(1); } }
+                        SegBtn { label: "Calibration"; active: root.active-page == 2; pad-x: 10px; clicked => { root.active-page = 2; root.page-selected(2); } }
+                        SegBtn { label: "Tuning"; active: root.active-page == 3; pad-x: 10px; clicked => { root.active-page = 3; root.page-selected(3); } }
+                        SegBtn { label: "Files"; active: root.active-page == 4; pad-x: 10px; clicked => { root.active-page = 4; root.page-selected(4); } }
+                        SegBtn { label: "Machine"; active: root.active-page == 5; pad-x: 10px; clicked => { root.active-page = 5; root.page-selected(5); } }
+                        SegBtn { label: "Settings"; active: root.active-page == 6; pad-x: 10px; clicked => { root.active-page = 6; root.page-selected(6); } }
+                    }
+                }
+
+                Rectangle { horizontal-stretch: 1; }
+
+                HorizontalLayout {
+                    spacing: 6px;
+                    if save-config-pending: ModernButton {
+                        height: 28px;
+                        label: "Save Config";
+                        variant: "tinted";
+                        tint: Theme.warning;
+                        pad-x: 11px; pad-y: 0px;
+                        y: (parent.height - self.height) / 2;
+                        clicked => { root.request-save-config(); }
+                    }
+                    ModernButton { height: 28px; label: "Cooldown"; variant: "secondary"; pad-y: 0px; y: (parent.height - self.height) / 2; clicked => { root.cooldown(); } }
+                    ModernButton { height: 28px; label: "Restart FW"; variant: "secondary"; pad-y: 0px; y: (parent.height - self.height) / 2; clicked => { root.firmware-restart(); } }
+                    ModernButton { height: 28px; label: "E-STOP"; variant: "danger-solid"; pad-x: 14px; pad-y: 0px; y: (parent.height - self.height) / 2; clicked => { root.request-estop(); } }
+                }
+            }
+        }
+
+        // Main Page Container
+        Rectangle {
+            vertical-stretch: 1;
+            background: transparent;
+
+            if active-page == 0: CockpitView {
+                width: parent.width;
+                height: parent.height;
+                connected: root.connected;
+                connection-banner: root.connection-banner;
+                show-connection-banner: root.show-connection-banner;
+                job-title: root.job-title;
+                display-message: root.display-message;
+                has-job-thumbnail: root.has-job-thumbnail;
+                job-thumbnail: root.job-thumbnail;
+                print-state: root.print-state;
+                state-color: root.state-color;
+                progress: root.progress;
+                progress-pct: root.progress-pct;
+                layer-str: root.layer-str;
+                remaining-str: root.remaining-str;
+                eta-str: root.eta-str;
+                filament-str: root.filament-str;
+                step-size <=> root.step-size;
+                pos-x-str: root.pos-x-str;
+                pos-y-str: root.pos-y-str;
+                pos-z-str: root.pos-z-str;
+                homed-x: root.homed-x;
+                homed-y: root.homed-y;
+                homed-z: root.homed-z;
+                homed-str: root.homed-str;
+                is-homed: root.is-homed;
+                steppers-enabled: root.steppers-enabled;
+                has-z-tilt: root.has-z-tilt;
+                z-tilt-applied: root.z-tilt-applied;
+                has-qgl: root.has-qgl;
+                qgl-applied: root.qgl-applied;
+                has-shaketune: root.has-shaketune;
+                mmu-can-send: root.mmu-can-send;
+                z-offset-str: root.z-offset-str;
+                fan-pct <=> root.fan-pct;
+                live-vel-str: root.live-vel-str;
+                live-accel-str: root.live-accel-str;
+                live-scv-str: root.live-scv-str;
+                live-pa-str: root.live-pa-str;
+                live-flow-str: root.live-flow-str;
+                console-lines: root.console-lines;
+                console-input <=> root.console-input;
+                hide-temp-spam <=> root.hide-temp-spam;
+                exclude-object-count: root.exclude-objects.length;
+                mmu-present: root.mmu-present;
+                mmu-paused: root.mmu-paused;
+                mmu-pause-reason: root.mmu-pause-reason;
+                mmu-tool-badge: root.mmu-tool-badge;
+                mmu-active-color: root.mmu-active-color;
+                mmu-swatch-color: root.mmu-swatch-color;
+                mmu-status-sub: root.mmu-status-sub;
+                mmu-filament-pos: root.mmu-filament-pos;
+                mmu-bowden-progress: root.mmu-bowden-progress;
+                mmu-gates: root.mmu-gates;
+                show-gantry <=> root.show-gantry;
+                webcam-name: root.webcam-name;
+                cam-live: root.cam-live;
+                cam-fps-str: root.cam-fps-str;
+                cam-status: root.cam-status;
+                cam-image: root.cam-image;
+                norm-x: root.norm-x;
+                norm-y: root.norm-y;
+                norm-z: root.norm-z;
+                ext-temp: root.ext-temp;
+                ext-temp-str: root.ext-temp-str;
+                ext-target-str: root.ext-target-str;
+                ext-power: root.ext-power;
+                ext-power-str: root.ext-power-str;
+                bed-temp: root.bed-temp;
+                bed-temp-str: root.bed-temp-str;
+                bed-target-str: root.bed-target-str;
+                bed-power: root.bed-power;
+                bed-power-str: root.bed-power-str;
+                extra-sensors: root.extra-sensors;
+                chart-image: root.chart-image;
+                chart-max-str: root.chart-max-str;
+                chart-mid-str: root.chart-mid-str;
+                console-scroll-seq: root.console-scroll-seq;
+
+                reconnect => { root.reconnect(); }
+                open-page(idx) => { root.active-page = idx; root.page-selected(idx); }
+                pause-print => { root.pause-print(); }
+                resume-print => { root.resume-print(); }
+                request-cancel-print => { root.request-cancel-print(); }
+                home-axes(a) => { root.home-axes(a); }
+                jog-axis(a, d) => { root.jog-axis(a, d); }
+                move-absolute(a, v) => { root.move-absolute(a, v); }
+                center-bed => { root.center-bed(); }
+                disable-steppers => { root.disable-steppers(); }
+                screws-tilt => { root.screws-tilt(); }
+                adjust-z-offset(d) => { root.adjust-z-offset(d); }
+                save-z-offset => { root.save-z-offset(); }
+                set-fan(v) => { root.set-fan(v); }
+                send-gcode(s) => { root.send-gcode(s); }
+                console-history-prev => { root.console-history-prev(); }
+                console-history-next => { root.console-history-next(); }
+                clear-console => { root.clear-console(); }
+                toggle-temp-filter(v) => { root.toggle-temp-filter(v); }
+                apply-ext-target(s) => { root.apply-ext-target(s); }
+                apply-bed-target(s) => { root.apply-bed-target(s); }
+                apply-preset(e, b) => { root.apply-preset(e, b); }
+                cooldown => { root.cooldown(); }
+                retry-camera => { root.retry-camera(); }
+                stage-changed(g) => { root.stage-changed(g); }
+                toggle-cam-fullscreen => { root.cam-fullscreen = !root.cam-fullscreen; }
+            }
+
+            if active-page == 1: MmuPageView {
+                width: parent.width;
+                height: parent.height;
+                present: root.mmu-present;
+                can-send: root.mmu-can-send;
+                unit-name: root.mmu-unit-name;
+                active-label: root.mmu-tool-badge;
+                active-color: root.mmu-active-color;
+                status-label: root.mmu-status-sub;
+                encoder-str: root.mmu-encoder-str;
+                has-blobifier: root.mmu-has-blobifier;
+                has-cutter: root.mmu-has-cutter;
+                filament-pos: root.mmu-filament-pos;
+                bowden-progress: root.mmu-bowden-progress;
+                paused: root.mmu-paused;
+                pause-reason: root.mmu-pause-reason;
+                endless-spool <=> root.mmu-endless-spool;
+                sensors: root.mmu-sensors;
+                gates: root.mmu-gates;
+                ttg-map: root.mmu-ttg-map;
+                send-gcode(s) => { root.send-gcode(s); }
+                toggle-endless-spool(on) => { root.send-gcode("MMU_ENDLESS_SPOOL ENABLE=" + (on ? "1" : "0")); }
+                edit-gate(idx) => { root.edit-gate(idx); }
+                cycle-ttg(t) => { root.cycle-ttg(t); }
+                apply-ttg => { root.apply-ttg(); }
+                reset-ttg => { root.reset-ttg(); }
+            }
+
+            if active-page == 2: CalibrationPageView {
+                width: parent.width;
+                height: parent.height;
+                mesh-profile: root.mesh-profile;
+                mesh-is-preview: root.mesh-is-preview;
+                mesh-min: root.mesh-min;
+                mesh-max: root.mesh-max;
+                mesh-variance: root.mesh-variance;
+                mesh-rating: root.mesh-rating;
+                mesh-rating-tier: root.mesh-rating-tier;
+                mesh-grid-info: root.mesh-grid-info;
+                mesh-mean-str: root.mesh-mean-str;
+                mesh-stddev-str: root.mesh-stddev-str;
+                mesh-tilt-x-str: root.mesh-tilt-x-str;
+                mesh-tilt-x-hint: root.mesh-tilt-x-hint;
+                mesh-tilt-x-warn: root.mesh-tilt-x-warn;
+                mesh-tilt-y-str: root.mesh-tilt-y-str;
+                mesh-tilt-y-hint: root.mesh-tilt-y-hint;
+                mesh-tilt-y-warn: root.mesh-tilt-y-warn;
+                mesh-peak-str: root.mesh-peak-str;
+                mesh-valley-str: root.mesh-valley-str;
+                mesh-scale-top: root.mesh-scale-top;
+                mesh-scale-bot: root.mesh-scale-bot;
+                mesh-hover-str: root.mesh-hover-str;
+                has-mesh: root.has-mesh;
+                mesh-has-interpolated: root.mesh-has-interpolated;
+                mesh-profiles: root.mesh-profiles;
+                heightmap-image: root.heightmap-image;
+                heightmap-colorbar: root.heightmap-colorbar;
+                hm-is-3d: root.hm-is-3d;
+                hm-wireframe: root.hm-wireframe;
+                hm-zero-plane: root.hm-zero-plane;
+                hm-contours: root.hm-contours;
+                hm-values: root.hm-values;
+                hm-use-interpolated: root.hm-use-interpolated;
+                hm-z-scale-str: root.hm-z-scale-str;
+                has-z-tilt: root.has-z-tilt;
+                z-tilt-applied: root.z-tilt-applied;
+                has-qgl: root.has-qgl;
+                qgl-applied: root.qgl-applied;
+                has-shaketune: root.has-shaketune;
+                screws-tilt: root.screws-tilt-items;
+                exclude-objects: root.exclude-objects;
+                exclude-map-image: root.exclude-map-image;
+                send-gcode(s) => { root.send-gcode(s); }
+                run-screws-tilt => { root.screws-tilt(); }
+                request-exclude-object(n) => { root.request-exclude-object(n); }
+                request-remove-mesh(p) => { root.request-remove-mesh(p); }
+                hm-set-mode(v) => { root.hm-set-mode(v); }
+                hm-preset-camera(p) => { root.hm-preset-camera(p); }
+                hm-toggle-wireframe => { root.hm-toggle-wireframe(); }
+                hm-toggle-zero-plane => { root.hm-toggle-zero-plane(); }
+                hm-toggle-contours => { root.hm-toggle-contours(); }
+                hm-toggle-values => { root.hm-toggle-values(); }
+                hm-toggle-matrix-source => { root.hm-toggle-matrix-source(); }
+                hm-adjust-z-scale(d) => { root.hm-adjust-z-scale(d); }
+                hm-orbit(dx, dy) => { root.hm-orbit(dx, dy); }
+                hm-hover(u, v) => { root.hm-hover(u, v); }
+                hm-move-to(u, v) => { root.hm-move-to(u, v); }
+            }
+
+            if active-page == 3: MacrosPageView {
+                width: parent.width;
+                height: parent.height;
+                nozzle-temp-str: root.ext-temp-str;
+                can-extrude: root.can-extrude;
+                speed-pct <=> root.speed-pct;
+                flow-pct <=> root.flow-pct;
+                macro-search <=> root.macro-search;
+                macros: root.macros;
+                power-devices: root.power-devices;
+                output-pins: root.output-pins;
+                extra-fans: root.extra-fans;
+                filament-sensors: root.filament-sensors;
+                has-sb-leds: root.has-sb-leds;
+                max-velocity <=> root.max-velocity;
+                max-accel <=> root.max-accel;
+                scv <=> root.scv;
+                pressure-advance <=> root.pressure-advance;
+                retract-length <=> root.retract-length;
+                retract-speed <=> root.retract-speed;
+                extrude(l) => { root.extrude(l); }
+                set-speed(v) => { root.set-speed(v); }
+                set-flow(v) => { root.set-flow(v); }
+                send-gcode(s) => { root.send-gcode(s); }
+                set-power(d, on) => { root.set-power(d, on); }
+                set-output-pin(k, v) => { root.set-output-pin(k, v); }
+                set-extra-fan(k, v) => { root.set-extra-fan(k, v); }
+                set-limits(v, a, s) => { root.set-limits(v, a, s); }
+                set-pa(pa) => { root.set-pa(pa); }
+                set-retraction(l, s) => { root.set-retraction(l, s); }
+                set-filament-sensor(n, on) => { root.set-filament-sensor(n, on); }
+                macro-search-changed(q) => { root.macro-search-changed(q); }
+            }
+
+            if active-page == 4: FilesPageView {
+                width: parent.width;
+                height: parent.height;
+                files: root.files;
+                job-queue: root.job-queue;
+                queue-state: root.queue-state;
+                search-query <=> root.files-search;
+                sort-mode <=> root.files-sort-mode;
+                can-print: root.connected && root.print-state != "PRINTING";
+                search-changed(q) => { root.files-search-changed(q); }
+                sort-changed(m) => { root.files-sort-changed(m); }
+                refresh-files => { root.refresh-files(); }
+                upload-file => { root.upload-file(); }
+                request-start-print(p) => { root.request-start-print(p); }
+                request-delete-file(p) => { root.request-delete-file(p); }
+                enqueue-file(p) => { root.enqueue-file(p); }
+                remove-queued-job(id) => { root.remove-queued-job(id); }
+                start-queue => { root.start-queue(); }
+                pause-queue => { root.pause-queue(); }
+                clear-queue => { root.clear-queue(); }
+            }
+
+            if active-page == 5: MachinePageView {
+                width: parent.width;
+                height: parent.height;
+                cpu-pct: root.cpu-pct;
+                cpu-str: root.cpu-str;
+                mem-frac: root.mem-frac;
+                mem-str: root.mem-str;
+                host-temp-str: root.host-temp-str;
+                updates: root.updates;
+                server-warnings: root.server-warnings;
+                available-services: root.available-services;
+                total-jobs-str: root.total-jobs-str;
+                total-hours-str: root.total-hours-str;
+                total-filament-str: root.total-filament-str;
+                success-rate-str: root.success-rate-str;
+                history-jobs: root.history-jobs;
+                refresh-machine => { root.refresh-machine(); }
+                trigger-update(n) => { root.trigger-update(n); }
+                restart-service(s) => { root.restart-service(s); }
+                request-reboot => { root.request-reboot(); }
+                request-shutdown => { root.request-shutdown(); }
+                request-reprint(f) => { root.request-start-print(f); }
+            }
+
+            if active-page == 6: SettingsPageView {
+                width: parent.width;
+                height: parent.height;
+                profiles: root.profiles;
+                editor-name <=> root.editor-name;
+                editor-url <=> root.editor-url;
+                editor-api-key <=> root.editor-api-key;
+                editor-webcam <=> root.editor-webcam;
+                editor-is-edit: root.editor-is-edit;
+                theme-mode <=> root.theme-mode;
+                notify-complete <=> root.notify-complete;
+                notify-error <=> root.notify-error;
+                notify-paused <=> root.notify-paused;
+                config-path: root.config-path;
+                select-profile(id) => { root.select-profile(id); }
+                edit-profile(id) => { root.edit-profile(id); }
+                delete-profile(id) => { root.delete-profile(id); }
+                save-profile => { root.save-profile(); }
+                reset-editor => { root.reset-editor(); }
+                set-theme-mode(m) => { root.set-theme-mode(m); }
+                toggle-notify-complete(v) => { root.toggle-notify-complete(v); }
+                toggle-notify-error(v) => { root.toggle-notify-error(v); }
+                toggle-notify-paused(v) => { root.toggle-notify-paused(v); }
+                open-setup => { root.open-setup(); }
+            }
+        }
+    }
+
+    // Toast notification overlay
+    if toast-text != "": SurfaceCard {
+        x: parent.width - self.width - 20px;
+        y: parent.height - self.height - 20px;
+        width: toast-lbl.preferred-width + 32px;
+        height: 38px;
+        border-color: Theme.accent.with-alpha(0.45);
+        toast-lbl := Text {
+            text: root.toast-text;
+            font-size: 12.5px;
+            font-weight: 500;
+            color: Theme.text;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+        }
+    }
+
+    // Happy Hare v4 Gate Map Editor Modal
+    if gate-editor-visible: Rectangle {
+        width: parent.width;
+        height: parent.height;
+        background: #0000008c;
+        TouchArea {}
+
+        SurfaceCard {
+            width: 480px;
+            height: gcol.preferred-height;
+            x: (parent.width - self.width) / 2;
+            y: (parent.height - self.height) / 2;
+
+            gcol := VerticalLayout {
+                padding: 22px;
+                spacing: 12px;
+
+                Text { text: "Edit Happy Hare Gate " + root.gate-edit-index; font-size: 17px; font-weight: 700; color: Theme.text; }
+
+                HorizontalLayout {
+                    spacing: 10px;
+                    VerticalLayout {
+                        horizontal-stretch: 2; spacing: 4px;
+                        Text { text: "Filament Name"; font-size: 11.5px; color: Theme.text-muted; }
+                        ModernInput { text <=> root.gate-edit-name; placeholder: "e.g. Voron Red"; }
+                    }
+                    VerticalLayout {
+                        horizontal-stretch: 1; spacing: 4px;
+                        Text { text: "Temp (°C)"; font-size: 11.5px; color: Theme.text-muted; }
+                        ModernInput { text <=> root.gate-edit-temp; placeholder: "210"; }
+                    }
+                }
+
+                // Material quick chips
+                HorizontalLayout {
+                    spacing: 6px;
+                    Text { text: "Material:"; font-size: 11.5px; color: Theme.text-muted; vertical-alignment: center; }
+                    for mat in ["PLA", "PETG", "ASA", "ABS", "TPU"]: ModernButton {
+                        label: mat;
+                        variant: root.gate-edit-material == mat ? "primary" : "secondary";
+                        pad-x: 9px; pad-y: 4px; font-sz: 11px;
+                        clicked => { root.gate-edit-material = mat; }
+                    }
+                }
+
+                // Status & Endless Spool Group
+                HorizontalLayout {
+                    spacing: 10px;
+                    SegmentedTrack {
+                        height: 30px;
+                        HorizontalLayout {
+                            padding: 3px; spacing: 2px;
+                            SegBtn { label: "Unknown"; active: root.gate-edit-status == -1; pad-x: 8px; clicked => { root.gate-edit-status = -1; } }
+                            SegBtn { label: "Empty"; active: root.gate-edit-status == 0; pad-x: 8px; clicked => { root.gate-edit-status = 0; } }
+                            SegBtn { label: "Available"; active: root.gate-edit-status == 1; pad-x: 8px; clicked => { root.gate-edit-status = 1; } }
+                            SegBtn { label: "Buffered"; active: root.gate-edit-status == 2; pad-x: 8px; clicked => { root.gate-edit-status = 2; } }
+                        }
+                    }
+                    Rectangle { horizontal-stretch: 1; }
+                    Text { text: "ES Group:"; font-size: 11.5px; color: Theme.text-muted; vertical-alignment: center; }
+                    ModernButton { label: "-"; variant: "secondary"; pad-x: 9px; pad-y: 4px; clicked => { root.gate-edit-endless-group = max(0, root.gate-edit-endless-group - 1); } }
+                    Text { text: root.gate-edit-endless-group; font-size: 13px; font-weight: 700; color: Theme.text; vertical-alignment: center; }
+                    ModernButton { label: "+"; variant: "secondary"; pad-x: 9px; pad-y: 4px; clicked => { root.gate-edit-endless-group = min(15, root.gate-edit-endless-group + 1); } }
+                }
+
+                // Color Swatch Picker + Hex Input
+                HorizontalLayout {
+                    spacing: 7px;
+                    for sw in [
+                        { hex: "1f242d", col: #1f242d },
+                        { hex: "f1f5f9", col: #f1f5f9 },
+                        { hex: "ef4444", col: #ef4444 },
+                        { hex: "f97316", col: #f97316 },
+                        { hex: "facc15", col: #facc15 },
+                        { hex: "22c55e", col: #22c55e },
+                        { hex: "38bdf8", col: #38bdf8 },
+                        { hex: "a855f7", col: #a855f7 },
+                    ]: Rectangle {
+                        width: 24px; height: 24px; border-radius: 12px;
+                        y: (parent.height - self.height) / 2;
+                        background: sw.col;
+                        border-width: root.gate-edit-color-hex == sw.hex ? 2.5px : 1px;
+                        border-color: root.gate-edit-color-hex == sw.hex ? Theme.accent : #ffffff44;
+                        TouchArea { mouse-cursor: pointer; clicked => { root.gate-edit-color-hex = sw.hex; } }
+                    }
+                    ModernInput { horizontal-stretch: 1; height: 28px; text <=> root.gate-edit-color-hex; placeholder: "RRGGBB"; monospace: true; font-sz: 11.5px; }
+                }
+
+                HorizontalLayout {
+                    spacing: 10px;
+                    alignment: end;
+                    ModernButton { label: "Cancel"; variant: "secondary"; pad-x: 16px; pad-y: 8px; clicked => { root.gate-editor-visible = false; } }
+                    ModernButton { label: "Apply MMU_GATE_MAP"; variant: "primary"; pad-x: 16px; pad-y: 8px; clicked => { root.save-gate-edit(); } }
+                }
+            }
+        }
+    }
+
+    // Fullscreen Camera Overlay (Esc or Close button to dismiss)
+    if cam-fullscreen: Rectangle {
+        width: parent.width;
+        height: parent.height;
+        background: #06090eee;
+        TouchArea {
+            clicked => { root.cam-fullscreen = false; }
+        }
+        FocusScope {
+            width: parent.width;
+            height: parent.height;
+            key-pressed(ev) => {
+                if ev.text == Key.Escape {
+                    root.cam-fullscreen = false;
+                    return accept;
+                }
+                return reject;
+            }
+            Image {
+                x: 24px;
+                y: 24px;
+                width: parent.width - 48px;
+                height: parent.height - 48px;
+                source: root.cam-image;
+                image-fit: contain;
+            }
+            HorizontalLayout {
+                x: 28px; y: 20px;
+                width: parent.width - 56px;
+                height: 30px;
+                spacing: 8px;
+                Rectangle {
+                    border-radius: 999px;
+                    background: #090c12dd;
+                    border-width: 1px;
+                    border-color: #ffffff28;
+                    HorizontalLayout {
+                        padding-left: 12px; padding-right: 12px;
+                        Text {
+                            text: root.cam-fps-str != "" ? (root.webcam-name + " · " + root.cam-fps-str) : root.webcam-name;
+                            font-size: 11.5px; font-weight: 700; color: #f1f5fb; vertical-alignment: center;
+                        }
+                    }
+                }
+                Rectangle { horizontal-stretch: 1; }
+                ModernButton {
+                    height: 30px;
+                    label: "✕ Close (Esc)";
+                    variant: "secondary";
+                    pad-x: 12px; pad-y: 0px; font-sz: 11.5px;
+                    clicked => { root.cam-fullscreen = false; }
+                }
+            }
+        }
+    }
+
+    // Confirmation Modal Overlay
+    if modal-visible: Rectangle {
+        width: parent.width;
+        height: parent.height;
+        background: #00000088;
+        TouchArea {
+            clicked => { root.modal-dismiss(); }
+        }
+        FocusScope {
+            width: parent.width;
+            height: parent.height;
+            key-pressed(ev) => {
+                if ev.text == Key.Escape {
+                    root.modal-dismiss();
+                    return accept;
+                }
+                return reject;
+            }
+        }
+
+        SurfaceCard {
+            width: 420px;
+            height: mcol.preferred-height;
+            x: (parent.width - self.width) / 2;
+            y: (parent.height - self.height) / 2;
+
+            mcol := VerticalLayout {
+                padding: 22px;
+                spacing: 14px;
+                Text { text: root.modal-title; font-size: 17px; font-weight: 700; color: Theme.text; }
+                Text { text: root.modal-body; font-size: 13px; color: Theme.text-muted; wrap: word-wrap; }
+                HorizontalLayout {
+                    spacing: 10px;
+                    alignment: end;
+                    ModernButton { label: "Cancel"; variant: "secondary"; pad-x: 16px; pad-y: 8px; clicked => { root.modal-dismiss(); } }
+                    ModernButton {
+                        label: root.modal-confirm-label;
+                        variant: root.modal-danger ? "danger-solid" : "primary";
+                        pad-x: 16px; pad-y: 8px;
+                        clicked => { root.modal-accept(); }
+                    }
+                }
+            }
+        }
+    }
+}

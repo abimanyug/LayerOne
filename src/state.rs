@@ -1,0 +1,980 @@
+use std::collections::VecDeque;
+
+pub const MAX_TEMP_HISTORY: usize = 120;
+pub const MAX_CONSOLE_LINES: usize = 400;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ConnectionState {
+    Disconnected,
+    Connecting,
+    Connected,
+    Error(String),
+}
+
+impl ConnectionState {
+    pub fn is_connected(&self) -> bool {
+        matches!(self, Self::Connected)
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct ExtraSensor {
+    pub key: String,
+    pub name: String,
+    pub temperature: f32,
+    pub target: f32,
+}
+
+#[derive(Debug, Clone)]
+pub struct GcodeFile {
+    pub path: String,
+    pub name: String,
+    pub size: u64,
+    pub modified: f64,
+}
+
+#[derive(Debug, Clone)]
+pub struct PowerDevice {
+    pub device: String,
+    pub status: String,
+    pub locked_while_printing: bool,
+}
+
+#[derive(Debug, Clone)]
+pub struct OutputPin {
+    pub key: String,
+    pub name: String,
+    pub value: f32, // 0.0..=1.0 normalized
+    pub is_pwm: bool,
+    pub scale: f32,
+}
+
+#[derive(Debug, Clone)]
+pub struct ExtraFan {
+    pub key: String,
+    pub name: String,
+    pub speed: f32, // 0.0..=1.0
+    pub controllable: bool,
+}
+
+#[derive(Debug, Clone)]
+pub struct ExcludeObjectEntry {
+    pub name: String,
+    pub min_x: f32,
+    pub min_y: f32,
+    pub max_x: f32,
+    pub max_y: f32,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct ExcludeObjectState {
+    pub objects: Vec<ExcludeObjectEntry>,
+    pub excluded_objects: Vec<String>,
+    pub current_object: Option<String>,
+}
+
+#[derive(Debug, Clone)]
+pub struct FilamentSensor {
+    pub name: String,
+    pub display_name: String,
+    pub detected: bool,
+    pub enabled: bool,
+}
+
+#[derive(Debug, Clone)]
+pub struct QueuedJob {
+    pub job_id: String,
+    pub filename: String,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct BedMeshState {
+    pub profile_name: String,
+    pub is_preview_only: bool,
+    pub profiles: Vec<String>,
+    pub profile_matrices: std::collections::HashMap<String, Vec<Vec<f32>>>,
+    pub profile_bounds: std::collections::HashMap<String, ([f32; 2], [f32; 2])>,
+    pub probed_matrix: Vec<Vec<f32>>,
+    pub mesh_matrix: Vec<Vec<f32>>,
+    pub matrix: Vec<Vec<f32>>,
+    pub mesh_min: [f32; 2],
+    pub mesh_max: [f32; 2],
+    pub has_bounds: bool,
+    pub min_z: f32,
+    pub max_z: f32,
+    pub variance: f32,
+    pub mean_z: f32,
+    pub std_dev: f32,
+    pub min_pos: [f32; 2],
+    pub max_pos: [f32; 2],
+    pub min_rc: (usize, usize),
+    pub max_rc: (usize, usize),
+    pub tilt_x: f32, // right edge avg - left edge avg (mm)
+    pub tilt_y: f32, // rear edge avg - front edge avg (mm)
+}
+
+impl BedMeshState {
+    /// Returns the effective (min_xy, max_xy) bounds, falling back to bed dimensions.
+    pub fn effective_bounds(&self, bed_x: f32, bed_y: f32) -> ([f32; 2], [f32; 2]) {
+        if self.has_bounds
+            && self.mesh_max[0] > self.mesh_min[0] + 1.0
+            && self.mesh_max[1] > self.mesh_min[1] + 1.0
+        {
+            (self.mesh_min, self.mesh_max)
+        } else {
+            ([0.0, 0.0], [bed_x.max(10.0), bed_y.max(10.0)])
+        }
+    }
+
+    /// Recomputes min/max/mean/std-dev/peak/valley/X-tilt/Y-tilt from a chosen matrix.
+    pub fn recompute_stats(&mut self, bed_x: f32, bed_y: f32) {
+        let mat = &self.matrix;
+        if mat.is_empty() || mat[0].is_empty() {
+            return;
+        }
+        let rows = mat.len();
+        let cols = mat[0].len();
+        let (bmin, bmax) = self.effective_bounds(bed_x, bed_y);
+
+        let mut min_z = f32::INFINITY;
+        let mut max_z = f32::NEG_INFINITY;
+        let mut min_rc = (0usize, 0usize);
+        let mut max_rc = (0usize, 0usize);
+        let mut sum = 0.0f64;
+        let mut count = 0usize;
+
+        for (r, row) in mat.iter().enumerate() {
+            for (c, &z) in row.iter().enumerate() {
+                if !z.is_finite() {
+                    continue;
+                }
+                if z < min_z {
+                    min_z = z;
+                    min_rc = (r, c);
+                }
+                if z > max_z {
+                    max_z = z;
+                    max_rc = (r, c);
+                }
+                sum += z as f64;
+                count += 1;
+            }
+        }
+        if count == 0 || !min_z.is_finite() || !max_z.is_finite() {
+            return;
+        }
+        let mean = (sum / count as f64) as f32;
+        let mut sq_sum = 0.0f64;
+        for row in mat {
+            for &z in row {
+                if z.is_finite() {
+                    let d = (z - mean) as f64;
+                    sq_sum += d * d;
+                }
+            }
+        }
+        let std_dev = ((sq_sum / count as f64).sqrt()) as f32;
+
+        let rc_to_xy = |r: usize, c: usize| -> [f32; 2] {
+            let fx = if cols > 1 {
+                c as f32 / (cols - 1) as f32
+            } else {
+                0.5
+            };
+            let fy = if rows > 1 {
+                r as f32 / (rows - 1) as f32
+            } else {
+                0.5
+            };
+            [
+                bmin[0] + fx * (bmax[0] - bmin[0]),
+                bmin[1] + fy * (bmax[1] - bmin[1]),
+            ]
+        };
+
+        // X tilt: average of rightmost column minus leftmost column
+        let mut left_sum = 0.0f32;
+        let mut right_sum = 0.0f32;
+        for row in mat {
+            left_sum += row[0];
+            right_sum += row[cols - 1];
+        }
+        let tilt_x = (right_sum - left_sum) / rows as f32;
+
+        // Y tilt: average of rear row (rows-1) minus front row (0)
+        let front_avg = mat[0].iter().sum::<f32>() / cols as f32;
+        let rear_avg = mat[rows - 1].iter().sum::<f32>() / cols as f32;
+        let tilt_y = rear_avg - front_avg;
+
+        self.min_z = min_z;
+        self.max_z = max_z;
+        self.variance = (max_z - min_z).max(0.0);
+        self.mean_z = mean;
+        self.std_dev = std_dev;
+        self.min_rc = min_rc;
+        self.max_rc = max_rc;
+        self.min_pos = rc_to_xy(min_rc.0, min_rc.1);
+        self.max_pos = rc_to_xy(max_rc.0, max_rc.1);
+        self.tilt_x = tilt_x;
+        self.tilt_y = tilt_y;
+    }
+
+    /// Flatness rating label based on total mesh range (variance).
+    pub fn flatness_rating(&self) -> (&'static str, u8) {
+        // tier: 0 = excellent, 1 = good, 2 = fair, 3 = needs leveling
+        if self.variance <= 0.08 {
+            ("EXCELLENT", 0)
+        } else if self.variance <= 0.18 {
+            ("GOOD", 1)
+        } else if self.variance <= 0.35 {
+            ("FAIR", 2)
+        } else {
+            ("LEVEL BED", 3)
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct ScrewTiltEntry {
+    pub name: String,
+    pub is_base: bool,
+    pub direction: String, // "CW" | "CCW" | "BASE"
+    pub amount: String,    // e.g. "00:15"
+}
+
+#[derive(Debug, Clone)]
+pub struct HistoryJob {
+    #[allow(dead_code)]
+    pub job_id: String,
+    pub filename: String,
+    pub status: String,
+    pub print_duration: f64,
+    pub filament_used_mm: f64,
+    pub start_time: f64,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct HistoryTotals {
+    pub total_jobs: u64,
+    pub total_print_time: f64,
+    pub total_filament_mm: f64,
+}
+
+#[derive(Debug, Clone)]
+pub struct UpdateComponent {
+    pub name: String,
+    pub current_version: String,
+    pub remote_version: String,
+    pub needs_update: bool,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct HostStats {
+    pub cpu_usage: f32,
+    pub mem_used_mb: u64,
+    pub mem_total_mb: u64,
+    pub host_temp: f32,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ConsoleKind {
+    Send,
+    Recv,
+    Info,
+    Error,
+    Warning,
+    Accent,
+}
+
+#[derive(Debug, Clone)]
+pub struct ConsoleLine {
+    pub time: String,
+    pub kind: ConsoleKind,
+    pub text: String,
+    pub bold: bool,
+    pub custom_rgb: Option<[u8; 3]>,
+}
+
+/// Happy Hare v3/v4 single gate metadata.
+#[derive(Debug, Clone)]
+pub struct MmuGate {
+    pub index: usize,
+    pub status: i32, // -1 unknown, 0 empty, 1 available, 2 buffered
+    pub color_rgb: [f32; 3],
+    pub material: String,
+    pub name: String,
+    pub spool_id: i32,
+    pub temperature: i32,
+    pub endless_spool_group: i32,
+}
+
+impl MmuGate {
+    pub fn status_label(&self) -> &'static str {
+        match self.status {
+            0 => "Empty",
+            1 => "Available",
+            2 => "Buffered",
+            _ => "Unknown",
+        }
+    }
+}
+
+/// Happy Hare v3/v4 Multi-Material Unit runtime state (`printer.mmu`).
+#[derive(Debug, Clone)]
+pub struct MmuState {
+    pub present: bool,
+    pub enabled: bool,
+    pub num_gates: usize,
+    pub active_gate: i32, // -1 none, -2 bypass
+    pub active_tool: i32, // -1 none, -2 bypass
+    pub filament: String, // "Loaded" | "Unloaded" | "Unknown"
+    pub filament_pos: i32, // Happy Hare state machine 0..=10
+    pub filament_position_mm: f32,
+    pub bowden_progress: i32, // -1 idle, 0..=100
+    pub action: String,       // "Idle" | "Loading" | "Unloading" | "Forming Tip" | "Heating" | ...
+    pub is_homed: bool,
+    pub is_paused: bool,
+    pub is_locked: bool,
+    pub reason_for_pause: String,
+    pub endless_spool_enabled: bool,
+    pub num_toolchanges: u32,
+    pub active_unit: i32,
+    pub current_unit: String,
+    pub happy_hare_version: String,
+    pub selector_grip: String,
+    pub last_toolchange: String,
+    pub extruder_filament_remaining: f32,
+    pub has_blobifier: bool,
+    pub has_cutter: bool,
+    pub gates: Vec<MmuGate>,
+    pub ttg_map: Vec<i32>,
+    pub sensors: Vec<(String, bool)>,
+}
+
+impl Default for MmuState {
+    fn default() -> Self {
+        Self {
+            present: false,
+            enabled: false,
+            num_gates: 0,
+            active_gate: -1,
+            active_tool: -1,
+            filament: "Unknown".into(),
+            filament_pos: 0,
+            filament_position_mm: 0.0,
+            bowden_progress: -1,
+            action: "Idle".into(),
+            is_homed: false,
+            is_paused: false,
+            is_locked: false,
+            reason_for_pause: String::new(),
+            endless_spool_enabled: false,
+            num_toolchanges: 0,
+            active_unit: 0,
+            current_unit: String::new(),
+            happy_hare_version: String::new(),
+            selector_grip: String::new(),
+            last_toolchange: String::new(),
+            extruder_filament_remaining: 0.0,
+            has_blobifier: false,
+            has_cutter: false,
+            gates: Vec::new(),
+            ttg_map: Vec::new(),
+            sensors: Vec::new(),
+        }
+    }
+}
+
+impl MmuState {
+    pub fn filament_pos_label(&self) -> &'static str {
+        match self.filament_pos {
+            -1 => "Unknown",
+            0 => "Unloaded",
+            1 => "Homed Gate",
+            2 => "Start Bowden",
+            3 => "In Bowden",
+            4 => "End Bowden",
+            5 => "Homed Entry",
+            6 => "Homed Extruder",
+            7 => "Extruder Entry",
+            8 => "Homed Toolhead",
+            9 => "In Extruder",
+            10.. => "Loaded (Nozzle)",
+            _ => "Unknown",
+        }
+    }
+
+    pub fn active_gate_color(&self) -> [f32; 3] {
+        if self.active_gate >= 0 {
+            if let Some(g) = self.gates.get(self.active_gate as usize) {
+                return g.color_rgb;
+            }
+        }
+        [0.24, 0.68, 0.91]
+    }
+
+    /// Returns tools (e.g. [0, 2]) mapped to a given physical gate index.
+    pub fn tools_for_gate(&self, gate_idx: usize) -> Vec<usize> {
+        self.ttg_map
+            .iter()
+            .enumerate()
+            .filter_map(|(t, &g)| if g == gate_idx as i32 { Some(t) } else { None })
+            .collect()
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct PrinterState {
+    pub connection: ConnectionState,
+    pub klippy_state: String,
+    pub klippy_message: String,
+    pub print_state: String,
+    pub filename: String,
+    pub display_message: String,
+    pub progress: f32,
+    pub display_progress: f32,
+    pub file_position: u64,
+    pub gcode_start_byte: u64,
+    pub gcode_end_byte: u64,
+    pub filament_total_mm: f64,
+    pub object_height: f32,
+    pub first_layer_height: f32,
+    pub layer_height: f32,
+    pub print_duration: f64,
+    pub total_duration: f64,
+    pub estimated_time: f64,
+    pub filament_used_mm: f64,
+    pub current_layer: u32,
+    pub total_layers: u32,
+    pub thumbnail_bytes: Option<Vec<u8>>,
+
+    // Temperatures & Extruder Safety
+    pub extruder_temp: f32,
+    pub extruder_target: f32,
+    pub extruder_power: f32,
+    pub can_extrude: bool,
+    pub max_extrude_only_distance: f32,
+    pub extruder_min_temp: f32,
+    pub extruder_max_temp: f32,
+    pub bed_temp: f32,
+    pub bed_target: f32,
+    pub bed_power: f32,
+    pub bed_min_temp: f32,
+    pub bed_max_temp: f32,
+    pub extra_sensors: Vec<ExtraSensor>,
+
+    // Temperature History
+    pub extruder_history: VecDeque<f32>,
+    pub extruder_target_history: VecDeque<f32>,
+    pub bed_history: VecDeque<f32>,
+    pub bed_target_history: VecDeque<f32>,
+
+    // Motion & Tuning
+    pub pos_x: f32,
+    pub pos_y: f32,
+    pub pos_z: f32,
+    pub gcode_pos: [f32; 3],
+    pub axis_min: [f32; 3],
+    pub axis_max: [f32; 3],
+    pub has_axis_bounds: bool,
+    pub homed_axes: String,
+    pub idle_timeout_state: String,
+    pub steppers_enabled: bool,
+    pub save_config_pending: bool,
+    pub z_offset_uses_probe: bool,
+    pub has_z_offset_apply_probe: bool,
+    pub has_z_tilt: bool,
+    pub z_tilt_applied: bool,
+    pub has_qgl: bool,
+    pub qgl_applied: bool,
+    pub has_sb_leds: bool,
+    pub has_shaketune: bool,
+    pub pin_configs: std::collections::HashMap<String, (bool, f32)>, // lower name -> (is_pwm, scale)
+    pub screw_names: std::collections::HashMap<String, String>,      // screw1 -> friendly name
+    pub rename_existing_macros: std::collections::HashSet<String>,   // lowercase macro names
+    pub fan_speed: f32,
+    pub speed_factor: f32,
+    pub extrude_factor: f32,
+    pub z_offset: f32,
+    pub max_velocity: f32,
+    pub max_accel: f32,
+    pub square_corner_velocity: f32,
+    pub live_velocity: f32,
+    pub live_extruder_velocity: f32,
+    pub pressure_advance: f32,
+    pub retract_length: f32,
+    pub retract_speed: f32,
+
+    // Calibration & Active Print Tools
+    pub bed_mesh: BedMeshState,
+    pub exclude_object: ExcludeObjectState,
+    pub screws_tilt: Vec<ScrewTiltEntry>,
+    pub screws_tilt_error: bool,
+
+    // Happy Hare v4 MMU
+    pub mmu: MmuState,
+
+    // Collections
+    pub console: VecDeque<ConsoleLine>,
+    pub files: Vec<GcodeFile>,
+    pub macros: Vec<String>,
+    pub power_devices: Vec<PowerDevice>,
+    pub output_pins: Vec<OutputPin>,
+    pub extra_fans: Vec<ExtraFan>,
+    pub filament_sensors: Vec<FilamentSensor>,
+    pub job_queue: Vec<QueuedJob>,
+    pub job_queue_state: String,
+    pub server_warnings: Vec<String>,
+    pub available_services: Vec<String>,
+    pub history_jobs: Vec<HistoryJob>,
+    pub history_totals: HistoryTotals,
+    pub updates: Vec<UpdateComponent>,
+    pub host_stats: HostStats,
+
+    // Webcam
+    pub webcam_name: String,
+    pub webcam_stream_url: String,
+    pub webcam_snapshot_url: String,
+    pub webcam_flip_h: bool,
+    pub webcam_flip_v: bool,
+    pub webcam_rotation: u16,
+}
+
+impl Default for PrinterState {
+    fn default() -> Self {
+        Self {
+            connection: ConnectionState::Disconnected,
+            klippy_state: "offline".to_string(),
+            klippy_message: String::new(),
+            print_state: "standby".to_string(),
+            filename: String::new(),
+            display_message: String::new(),
+            progress: 0.0,
+            display_progress: 0.0,
+            file_position: 0,
+            gcode_start_byte: 0,
+            gcode_end_byte: 0,
+            filament_total_mm: 0.0,
+            object_height: 0.0,
+            first_layer_height: 0.0,
+            layer_height: 0.0,
+            print_duration: 0.0,
+            total_duration: 0.0,
+            estimated_time: 0.0,
+            filament_used_mm: 0.0,
+            current_layer: 0,
+            total_layers: 0,
+            thumbnail_bytes: None,
+            extruder_temp: 0.0,
+            extruder_target: 0.0,
+            extruder_power: 0.0,
+            can_extrude: false,
+            max_extrude_only_distance: 50.0,
+            extruder_min_temp: 0.0,
+            extruder_max_temp: 300.0,
+            bed_temp: 0.0,
+            bed_target: 0.0,
+            bed_power: 0.0,
+            bed_min_temp: 0.0,
+            bed_max_temp: 120.0,
+            extra_sensors: Vec::new(),
+            extruder_history: VecDeque::from(vec![0.0; 60]),
+            extruder_target_history: VecDeque::from(vec![0.0; 60]),
+            bed_history: VecDeque::from(vec![0.0; 60]),
+            bed_target_history: VecDeque::from(vec![0.0; 60]),
+            pos_x: 0.0,
+            pos_y: 0.0,
+            pos_z: 0.0,
+            gcode_pos: [0.0; 3],
+            axis_min: [0.0; 3],
+            axis_max: [235.0, 235.0, 250.0],
+            has_axis_bounds: false,
+            homed_axes: String::new(),
+            idle_timeout_state: "Idle".to_string(),
+            steppers_enabled: false,
+            save_config_pending: false,
+            z_offset_uses_probe: false,
+            has_z_offset_apply_probe: false,
+            has_z_tilt: false,
+            z_tilt_applied: false,
+            has_qgl: false,
+            qgl_applied: false,
+            has_sb_leds: false,
+            has_shaketune: false,
+            pin_configs: std::collections::HashMap::new(),
+            screw_names: std::collections::HashMap::new(),
+            rename_existing_macros: std::collections::HashSet::new(),
+            fan_speed: 0.0,
+            speed_factor: 1.0,
+            extrude_factor: 1.0,
+            z_offset: 0.0,
+            max_velocity: 300.0,
+            max_accel: 3000.0,
+            square_corner_velocity: 5.0,
+            live_velocity: 0.0,
+            live_extruder_velocity: 0.0,
+            pressure_advance: 0.04,
+            retract_length: 0.6,
+            retract_speed: 40.0,
+            bed_mesh: BedMeshState::default(),
+            exclude_object: ExcludeObjectState::default(),
+            screws_tilt: Vec::new(),
+            screws_tilt_error: false,
+            mmu: MmuState::default(),
+            console: VecDeque::new(),
+            files: Vec::new(),
+            macros: Vec::new(),
+            power_devices: Vec::new(),
+            output_pins: Vec::new(),
+            extra_fans: Vec::new(),
+            filament_sensors: Vec::new(),
+            job_queue: Vec::new(),
+            job_queue_state: "ready".into(),
+            server_warnings: Vec::new(),
+            available_services: vec!["klipper".into(), "moonraker".into(), "crowsnest".into()],
+            history_jobs: Vec::new(),
+            history_totals: HistoryTotals::default(),
+            updates: Vec::new(),
+            host_stats: HostStats::default(),
+            webcam_name: "Printer Camera".to_string(),
+            webcam_stream_url: String::new(),
+            webcam_snapshot_url: String::new(),
+            webcam_flip_h: false,
+            webcam_flip_v: false,
+            webcam_rotation: 0,
+        }
+    }
+}
+
+impl PrinterState {
+    /// Resets per-Klippy-session objects across firmware restarts or reconnects.
+    pub fn reset_klippy_session(&mut self) {
+        self.extra_sensors.clear();
+        self.output_pins.clear();
+        self.extra_fans.clear();
+        self.filament_sensors.clear();
+        self.screws_tilt.clear();
+        self.screws_tilt_error = false;
+        self.bed_mesh = BedMeshState::default();
+        self.exclude_object = ExcludeObjectState::default();
+        self.mmu = MmuState::default();
+        self.pin_configs.clear();
+        self.screw_names.clear();
+        self.rename_existing_macros.clear();
+        self.has_z_tilt = false;
+        self.z_tilt_applied = false;
+        self.has_qgl = false;
+        self.qgl_applied = false;
+        self.has_sb_leds = false;
+        self.has_shaketune = false;
+        self.can_extrude = false;
+        self.homed_axes.clear();
+        self.steppers_enabled = false;
+    }
+
+    /// Computes file-relative progress (excluding G-code header/thumbnail bytes) like Mainsail,
+    /// falling back to `display_status.progress` or raw `virtual_sdcard.progress`.
+    pub fn effective_progress(&self) -> f32 {
+        if self.gcode_end_byte > self.gcode_start_byte && self.file_position >= self.gcode_start_byte
+        {
+            let span = (self.gcode_end_byte - self.gcode_start_byte) as f64;
+            let pos = (self.file_position - self.gcode_start_byte) as f64;
+            return (pos / span).clamp(0.0, 1.0) as f32;
+        }
+        if self.display_progress > 0.0 && self.progress == 0.0 {
+            return self.display_progress.clamp(0.0, 1.0);
+        }
+        self.progress.clamp(0.0, 1.0)
+    }
+
+    /// Returns `(current_layer, total_layers)` using Klipper's `print_stats.info` when available,
+    /// with Mainsail's Z-height / object-height fallback for slicers that don't emit `SET_PRINT_STATS_INFO`.
+    pub fn effective_layers(&self) -> (u32, u32) {
+        let total = if self.total_layers > 0 {
+            self.total_layers
+        } else if self.object_height > 0.0 && self.layer_height > 0.0 {
+            let first = if self.first_layer_height > 0.0 {
+                self.first_layer_height
+            } else {
+                self.layer_height
+            };
+            (((self.object_height - first).max(0.0) / self.layer_height).ceil() as u32) + 1
+        } else {
+            0
+        };
+        let current = if self.current_layer > 0 {
+            self.current_layer
+        } else if (self.print_state == "printing" || self.print_state == "paused")
+            && self.layer_height > 0.0
+            && self.gcode_pos[2] > 0.0
+        {
+            let first = if self.first_layer_height > 0.0 {
+                self.first_layer_height
+            } else {
+                self.layer_height
+            };
+            let calc = (((self.gcode_pos[2] - first).max(0.0) / self.layer_height).floor() as u32) + 1;
+            if total > 0 { calc.min(total) } else { calc }
+        } else {
+            0
+        };
+        (current, total)
+    }
+
+    /// Mainsail-style blended remaining-time estimator (file-relative, filament, and slicer ETA).
+    pub fn remaining_seconds(&self) -> f64 {
+        if self.print_state != "printing" && self.print_state != "paused" {
+            return 0.0;
+        }
+        let mut estimates = Vec::new();
+        let prog = self.effective_progress() as f64;
+        if prog > 0.02 && self.print_duration > 10.0 {
+            estimates.push(((self.print_duration / prog) - self.print_duration).max(0.0));
+        }
+        if self.filament_total_mm > 1.0 && self.filament_used_mm > 1.0 && self.print_duration > 10.0
+        {
+            let fprog = (self.filament_used_mm / self.filament_total_mm).clamp(0.01, 1.0);
+            if fprog > 0.02 {
+                estimates.push(((self.print_duration / fprog) - self.print_duration).max(0.0));
+            }
+        }
+        if self.estimated_time > 0.0 && self.print_duration < self.estimated_time {
+            estimates.push((self.estimated_time - self.print_duration).max(0.0));
+        }
+        if estimates.is_empty() {
+            return 0.0;
+        }
+        estimates.iter().sum::<f64>() / estimates.len() as f64
+    }
+
+    pub fn push_temp_sample(&mut self) {
+        if self.extruder_history.len() >= MAX_TEMP_HISTORY {
+            self.extruder_history.pop_front();
+        }
+        self.extruder_history.push_back(self.extruder_temp);
+
+        if self.extruder_target_history.len() >= MAX_TEMP_HISTORY {
+            self.extruder_target_history.pop_front();
+        }
+        self.extruder_target_history.push_back(self.extruder_target);
+
+        if self.bed_history.len() >= MAX_TEMP_HISTORY {
+            self.bed_history.pop_front();
+        }
+        self.bed_history.push_back(self.bed_temp);
+
+        if self.bed_target_history.len() >= MAX_TEMP_HISTORY {
+            self.bed_target_history.pop_front();
+        }
+        self.bed_target_history.push_back(self.bed_target);
+    }
+
+    pub fn push_console(&mut self, kind: ConsoleKind, text: impl Into<String>) {
+        let now = chrono::Local::now().format("%H:%M:%S").to_string();
+        self.push_console_at(now, kind, text);
+    }
+
+    pub fn push_console_at(
+        &mut self,
+        time: String,
+        kind: ConsoleKind,
+        text: impl Into<String>,
+    ) {
+        let raw = text.into();
+        let parsed_lines = parse_console_html(&raw, kind);
+        for (line_kind, clean_text, bold, custom_rgb) in parsed_lines {
+            if self.console.len() >= MAX_CONSOLE_LINES {
+                self.console.pop_front();
+            }
+            self.console.push_back(ConsoleLine {
+                time: time.clone(),
+                kind: line_kind,
+                text: clean_text,
+                bold,
+                custom_rgb,
+            });
+        }
+    }
+}
+
+/// Matches Klipper temperature status responses (`B:...`, `C:...`, `T:...`, `T0:...`, with optional `ok ` prefix)
+/// without hiding normal standalone `ok` command acknowledgements (mirrors Mainsail's `^(?:ok\s+)?(B|C|T\d*):`).
+pub fn is_temp_spam_line(text: &str) -> bool {
+    let t = text.trim();
+    let rest = if let Some(after) = t.strip_prefix("ok") {
+        let trimmed = after.trim_start();
+        if trimmed.len() == after.len() {
+            return false; // "ok" alone or "okay" -> not temp spam
+        }
+        trimmed
+    } else {
+        t
+    };
+    if rest.starts_with("B:") || rest.starts_with("C:") {
+        return true;
+    }
+    if let Some(after_t) = rest.strip_prefix('T') {
+        let digits = after_t.bytes().take_while(|b| b.is_ascii_digit()).count();
+        return after_t.as_bytes().get(digits) == Some(&b':');
+    }
+    false
+}
+
+/// Parses basic HTML tags emitted by Happy Hare / Klipper RESPOND into clean, styled console lines.
+/// Handles `<br>`, `<span class=...>`, `<span style="color:#...">`, `<font color=...>`, `<b>`,
+/// strips unknown tags, and decodes standard HTML entities.
+pub fn parse_console_html(
+    raw: &str,
+    default_kind: ConsoleKind,
+) -> Vec<(ConsoleKind, String, bool, Option<[u8; 3]>)> {
+    // Normalize <br>, <br/>, <br /> and </p><p> into newlines first
+    let normalized = raw
+        .replace("<br/>", "\n")
+        .replace("<br />", "\n")
+        .replace("<br>", "\n")
+        .replace("<BR/>", "\n")
+        .replace("<BR />", "\n")
+        .replace("<BR>", "\n")
+        .replace("</p><p>", "\n")
+        .replace("</div><div>", "\n");
+
+    let mut out = Vec::new();
+    let mut inherit_kind = default_kind;
+    let mut inherit_bold = false;
+    let mut inherit_rgb: Option<[u8; 3]> = None;
+
+    for segment in normalized.split('\n') {
+        let mut kind = inherit_kind;
+        let mut bold = inherit_bold;
+        let mut custom_rgb = inherit_rgb;
+
+        let mut clean = String::with_capacity(segment.len());
+        let mut chars = segment.chars().peekable();
+
+        while let Some(ch) = chars.next() {
+            if ch == '<' {
+                let mut tag = String::new();
+                let mut closed = false;
+                for tc in chars.by_ref() {
+                    if tc == '>' {
+                        closed = true;
+                        break;
+                    }
+                    tag.push(tc);
+                }
+                if !closed {
+                    clean.push('<');
+                    clean.push_str(&tag);
+                    break;
+                }
+                let lower = tag.trim().to_lowercase();
+                if lower == "b" || lower == "strong" {
+                    bold = true;
+                    inherit_bold = true;
+                } else if lower == "/b" || lower == "/strong" {
+                    inherit_bold = false;
+                } else if lower.starts_with("/span") || lower.starts_with("/font") {
+                    inherit_kind = default_kind;
+                    inherit_rgb = None;
+                } else {
+                    if lower.contains("error--text") || lower.contains("danger") {
+                        kind = ConsoleKind::Error;
+                        inherit_kind = ConsoleKind::Error;
+                    } else if lower.contains("warning--text") || lower.contains("amber") {
+                        kind = ConsoleKind::Warning;
+                        inherit_kind = ConsoleKind::Warning;
+                    } else if lower.contains("success--text") {
+                        kind = ConsoleKind::Info;
+                        inherit_kind = ConsoleKind::Info;
+                    } else if lower.contains("info--text") || lower.contains("primary--text") {
+                        kind = ConsoleKind::Accent;
+                        inherit_kind = ConsoleKind::Accent;
+                    }
+                    if let Some(rgb) = extract_hex_color(&lower) {
+                        custom_rgb = Some(rgb);
+                        inherit_rgb = Some(rgb);
+                    }
+                }
+            } else {
+                clean.push(ch);
+            }
+        }
+
+        let decoded = decode_html_entities(&clean);
+        if !decoded.trim().is_empty() || out.is_empty() {
+            out.push((kind, decoded, bold, custom_rgb));
+        }
+    }
+
+    if out.is_empty() {
+        out.push((default_kind, String::new(), false, None));
+    }
+    out
+}
+
+fn extract_hex_color(tag_lower: &str) -> Option<[u8; 3]> {
+    let idx = tag_lower.find('#')?;
+    let rest = &tag_lower[idx + 1..];
+    let hex: String = rest.chars().take_while(|c| c.is_ascii_hexdigit()).collect();
+    if hex.len() == 6 {
+        let r = u8::from_str_radix(&hex[0..2], 16).ok()?;
+        let g = u8::from_str_radix(&hex[2..4], 16).ok()?;
+        let b = u8::from_str_radix(&hex[4..6], 16).ok()?;
+        Some([r, g, b])
+    } else if hex.len() == 3 {
+        let r = u8::from_str_radix(&hex[0..1], 16).ok()? * 17;
+        let g = u8::from_str_radix(&hex[1..2], 16).ok()? * 17;
+        let b = u8::from_str_radix(&hex[2..3], 16).ok()? * 17;
+        Some([r, g, b])
+    } else {
+        None
+    }
+}
+
+fn decode_html_entities(s: &str) -> String {
+    s.replace("&nbsp;", " ")
+        .replace("&lt;", "<")
+        .replace("&gt;", ">")
+        .replace("&amp;", "&")
+        .replace("&quot;", "\"")
+        .replace("&#39;", "'")
+        .replace("&apos;", "'")
+}
+
+pub fn format_duration(seconds: f64) -> String {
+    if seconds <= 0.0 {
+        return "--:--".to_string();
+    }
+    let total = seconds as u64;
+    let h = total / 3600;
+    let m = (total % 3600) / 60;
+    let s = total % 60;
+    if h > 0 {
+        format!("{h}h {m:02}m")
+    } else {
+        format!("{m}m {s:02}s")
+    }
+}
+
+pub fn format_eta(remaining_secs: f64) -> String {
+    if remaining_secs <= 0.0 {
+        return "--:--".to_string();
+    }
+    let eta = chrono::Local::now() + chrono::Duration::seconds(remaining_secs as i64);
+    eta.format("%H:%M").to_string()
+}
+
+pub fn format_bytes(bytes: u64) -> String {
+    const UNITS: [&str; 4] = ["B", "KB", "MB", "GB"];
+    let mut val = bytes as f64;
+    let mut idx = 0;
+    while val >= 1024.0 && idx < UNITS.len() - 1 {
+        val /= 1024.0;
+        idx += 1;
+    }
+    if idx == 0 {
+        format!("{bytes} B")
+    } else {
+        format!("{val:.1} {}", UNITS[idx])
+    }
+}

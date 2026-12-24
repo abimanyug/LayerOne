@@ -1,0 +1,39 @@
+[package]
+name = "layerone"
+version = "1.0.0"
+edition = "2021"
+description = "Native KDE Plasma 6 desktop cockpit for Klipper/Moonraker 3D printers"
+license = "GPL-3.0-only"
+repository = "https://github.com/abimanyug/LayerOne"
+
+[dependencies]
+slint = "1.9"
+tokio = { version = "1", features = ["full"] }
+tokio-tungstenite = { version = "0.24", features = ["native-tls"] }
+futures-util = "0.3"
+reqwest = { version = "0.12", default-features = false, features = ["json", "native-tls", "stream", "multipart"] }
+rfd = "0.15"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+chrono = "0.4"
+dirs = "5"
+image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp"] }
+notify-rust = "4"
+ksni = "0.2"
+url = "2"
+clap = { version = "4", features = ["derive"] }
+
+[build-dependencies]
+slint-build = "1.9"
+
+[profile.dev.package.image]
+opt-level = 3
+
+[profile.dev.package.zune-jpeg]
+opt-level = 3
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
+strip = true

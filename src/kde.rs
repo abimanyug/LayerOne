@@ -1,0 +1,209 @@
+//! KDE Plasma 6 desktop integration:
+//! - Reads Breeze Dark/Light and Plasma accent color from ~/.config/kdeglobals
+//! - Sends native D-Bus desktop notifications via notify-rust
+//! - Exposes a native KDE StatusNotifierItem tray icon via ksni
+
+use ksni::TrayService;
+use std::fs;
+use std::sync::{Arc, Mutex};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct KdeThemeInfo {
+    pub is_dark: bool,
+    pub accent_rgb: [u8; 3],
+}
+
+impl Default for KdeThemeInfo {
+    fn default() -> Self {
+        Self {
+            is_dark: true,
+            // Default KDE Breeze Plasma Blue (#3daee9)
+            accent_rgb: [61, 174, 233],
+        }
+    }
+}
+
+/// Inspects `~/.config/kdeglobals` to detect the active KDE Plasma color scheme & accent color.
+pub fn detect_kde_theme() -> KdeThemeInfo {
+    let mut info = KdeThemeInfo::default();
+    let Some(config_dir) = dirs::config_dir() else {
+        return info;
+    };
+    let path = config_dir.join("kdeglobals");
+    let Ok(content) = fs::read_to_string(path) else {
+        return info;
+    };
+
+    let mut section = String::new();
+    for raw_line in content.lines() {
+        let line = raw_line.trim();
+        if line.starts_with('[') && line.ends_with(']') {
+            section = line[1..line.len() - 1].to_string();
+            continue;
+        }
+        let Some((key, val)) = line.split_once('=') else {
+            continue;
+        };
+        let key = key.trim();
+        let val = val.trim();
+
+        if section == "General" && key == "AccentColor" {
+            if let Some(c) = parse_rgb_triplet(val) {
+                info.accent_rgb = c;
+            }
+        } else if section == "Colors:Selection" && key == "BackgroundNormal" {
+            if info.accent_rgb == KdeThemeInfo::default().accent_rgb {
+                if let Some(c) = parse_rgb_triplet(val) {
+                    info.accent_rgb = c;
+                }
+            }
+        } else if section == "Colors:Window" && key == "BackgroundNormal" {
+            if let Some([r, g, b]) = parse_rgb_triplet(val) {
+                let lum = 0.2126 * (r as f32 / 255.0)
+                    + 0.7152 * (g as f32 / 255.0)
+                    + 0.0722 * (b as f32 / 255.0);
+                info.is_dark = lum < 0.5;
+            }
+        }
+    }
+
+    info
+}
+
+fn parse_rgb_triplet(s: &str) -> Option<[u8; 3]> {
+    let parts: Vec<&str> = s.split(',').collect();
+    if parts.len() < 3 {
+        return None;
+    }
+    let r: u8 = parts[0].trim().parse().ok()?;
+    let g: u8 = parts[1].trim().parse().ok()?;
+    let b: u8 = parts[2].trim().parse().ok()?;
+    Some([r, g, b])
+}
+
+/// Sends a native KDE Plasma notification over org.freedesktop.Notifications.
+pub fn send_notification(title: &str, body: &str, icon: &str, critical: bool) {
+    let title = title.to_string();
+    let body = body.to_string();
+    let icon = icon.to_string();
+    std::thread::spawn(move || {
+        let mut n = notify_rust::Notification::new();
+        n.appname("LayerOne")
+            .summary(&title)
+            .body(&body)
+            .icon(&icon)
+            .hint(notify_rust::Hint::DesktopEntry("org.kde.layerone".into()));
+        if critical {
+            n.urgency(notify_rust::Urgency::Critical);
+        }
+        let _ = n.show();
+    });
+}
+
+#[derive(Debug, Clone)]
+pub struct TrayStatus {
+    pub title: String,
+    pub subtitle: String,
+}
+
+impl Default for TrayStatus {
+    fn default() -> Self {
+        Self {
+            title: "LayerOne".to_string(),
+            subtitle: "Connecting…".to_string(),
+        }
+    }
+}
+
+struct KlipperTray {
+    status: Arc<Mutex<TrayStatus>>,
+}
+
+impl ksni::Tray for KlipperTray {
+    fn id(&self) -> String {
+        "org.kde.layerone".into()
+    }
+
+    fn icon_name(&self) -> String {
+        "org.kde.layerone".into()
+    }
+
+    fn title(&self) -> String {
+        self.status
+            .lock()
+            .map(|s| s.title.clone())
+            .unwrap_or_else(|_| "LayerOne".into())
+    }
+
+    fn tool_tip(&self) -> ksni::ToolTip {
+        let (title, description) = self
+            .status
+            .lock()
+            .map(|s| (s.title.clone(), s.subtitle.clone()))
+            .unwrap_or_else(|_| ("LayerOne".into(), String::new()));
+        ksni::ToolTip {
+            icon_name: "org.kde.layerone".into(),
+            icon_pixmap: Vec::new(),
+            title,
+            description,
+        }
+    }
+
+    fn menu(&self) -> Vec<ksni::MenuItem<Self>> {
+        use ksni::menu::*;
+        let subtitle = self
+            .status
+            .lock()
+            .map(|s| s.subtitle.clone())
+            .unwrap_or_default();
+        vec![
+            StandardItem {
+                label: subtitle,
+                enabled: false,
+                ..Default::default()
+            }
+            .into(),
+            MenuItem::Separator,
+            StandardItem {
+                label: "Quit LayerOne".into(),
+                icon_name: "application-exit".into(),
+                activate: Box::new(|_| std::process::exit(0)),
+                ..Default::default()
+            }
+            .into(),
+        ]
+    }
+}
+
+pub struct TrayHandle {
+    status: Arc<Mutex<TrayStatus>>,
+    handle: Option<ksni::Handle<KlipperTray>>,
+}
+
+impl TrayHandle {
+    pub fn spawn() -> Self {
+        let status = Arc::new(Mutex::new(TrayStatus::default()));
+        let service = TrayService::new(KlipperTray {
+            status: Arc::clone(&status),
+        });
+        let handle = service.handle();
+        service.spawn();
+        Self {
+            status,
+            handle: Some(handle),
+        }
+    }
+
+    pub fn update(&self, title: String, subtitle: String) {
+        if let Ok(mut guard) = self.status.lock() {
+            if guard.title == title && guard.subtitle == subtitle {
+                return;
+            }
+            guard.title = title;
+            guard.subtitle = subtitle;
+        }
+        if let Some(h) = &self.handle {
+            h.update(|_| {});
+        }
+    }
+}

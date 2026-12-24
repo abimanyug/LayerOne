@@ -1,0 +1,189 @@
+import { Theme } from "theme.slint";
+import { SurfaceCard, Well, SegmentedTrack, SegBtn, ModernButton, ModernInput, StatusPill } from "components.slint";
+
+export component SetupScreen inherits Rectangle {
+    in-out property <string> printer-name: "My 3D Printer";
+    in-out property <string> moonraker-url: "http://mainsailos.local";
+    in-out property <string> api-key: "";
+    in-out property <string> webcam-url: "";
+    in-out property <int> bed-size: 300;
+    in property <string> config-path: "~/.config/layerone/config.json";
+    in property <int> test-state: 0; // 0=idle, 1=testing, 2=ok, 3=err
+    in property <string> test-message: "";
+
+    callback test-connection();
+    callback save-and-launch();
+
+    background: Theme.bg;
+
+    SurfaceCard {
+        width: min(620px, parent.width - 48px);
+        height: content.preferred-height;
+        x: (parent.width - self.width) / 2;
+        y: (parent.height - self.height) / 2;
+
+        content := VerticalLayout {
+            padding: 28px;
+            spacing: 14px;
+
+            // Header
+            HorizontalLayout {
+                alignment: space-between;
+                Text {
+                    text: "Welcome to LayerOne";
+                    font-size: 22px;
+                    font-weight: 700;
+                    color: Theme.text;
+                    vertical-alignment: center;
+                }
+                StatusPill {
+                    label: "FIRST-TIME SETUP";
+                    tint: Theme.accent;
+                }
+            }
+
+            Text {
+                text: "Connect your Klipper / Moonraker printer to get started. Settings are saved automatically to your .config folder.";
+                font-size: 12.5px;
+                color: Theme.text-muted;
+                wrap: word-wrap;
+            }
+
+            // Printer Name
+            VerticalLayout {
+                spacing: 5px;
+                Text { text: "Printer Name"; font-size: 12px; font-weight: 600; color: Theme.text-muted; }
+                ModernInput {
+                    text <=> root.printer-name;
+                    placeholder: "e.g. Voron 2.4, Trident, Ender 3";
+                }
+            }
+
+            // Moonraker URL + Test Button
+            VerticalLayout {
+                spacing: 5px;
+                Text { text: "Moonraker URL or IP Address"; font-size: 12px; font-weight: 600; color: Theme.text-muted; }
+                HorizontalLayout {
+                    spacing: 10px;
+                    ModernInput {
+                        horizontal-stretch: 1;
+                        text <=> root.moonraker-url;
+                        placeholder: "http://192.168.1.50 or mainsailos.local";
+                        accepted => { root.test-connection(); }
+                    }
+                    ModernButton {
+                        label: test-state == 1 ? "Testing…" : "Test Connection";
+                        variant: "secondary";
+                        pad-x: 16px;
+                        enabled: test-state != 1;
+                        clicked => { root.test-connection(); }
+                    }
+                }
+            }
+
+            // Test Result Banner
+            if test-state != 0: Rectangle {
+                height: 36px;
+                border-radius: 9px;
+                background: test-state == 2 ? Theme.positive.with-alpha(0.14)
+                    : test-state == 3 ? Theme.danger.with-alpha(0.14)
+                    : Theme.accent.with-alpha(0.14);
+                border-width: 1px;
+                border-color: test-state == 2 ? Theme.positive.with-alpha(0.35)
+                    : test-state == 3 ? Theme.danger.with-alpha(0.35)
+                    : Theme.accent.with-alpha(0.35);
+
+                HorizontalLayout {
+                    padding-left: 12px;
+                    padding-right: 12px;
+                    Text {
+                        text: test-message;
+                        font-size: 12px;
+                        font-weight: 500;
+                        color: test-state == 2 ? Theme.positive
+                            : test-state == 3 ? Theme.danger
+                            : Theme.accent;
+                        vertical-alignment: center;
+                        overflow: elide;
+                    }
+                }
+            }
+
+            // Optional API Key + Webcam URL
+            HorizontalLayout {
+                spacing: 12px;
+                VerticalLayout {
+                    horizontal-stretch: 1;
+                    spacing: 5px;
+                    Text { text: "API Key (optional)"; font-size: 12px; font-weight: 600; color: Theme.text-muted; }
+                    ModernInput {
+                        text <=> root.api-key;
+                        placeholder: "Leave blank if trusted";
+                    }
+                }
+                VerticalLayout {
+                    horizontal-stretch: 1;
+                    spacing: 5px;
+                    Text { text: "Webcam URL (optional)"; font-size: 12px; font-weight: 600; color: Theme.text-muted; }
+                    ModernInput {
+                        text <=> root.webcam-url;
+                        placeholder: "Auto-discovered if blank";
+                    }
+                }
+            }
+
+            // Bed Size Selector
+            Well {
+                height: 44px;
+                HorizontalLayout {
+                    padding-left: 12px;
+                    padding-right: 8px;
+                    alignment: space-between;
+                    Text {
+                        text: "Print Bed Size (mm)";
+                        font-size: 12px;
+                        font-weight: 500;
+                        color: Theme.text-muted;
+                        vertical-alignment: center;
+                    }
+                    SegmentedTrack {
+                        height: 30px;
+                        HorizontalLayout {
+                            padding: 3px;
+                            spacing: 2px;
+                            for sz in [180, 235, 250, 300, 350]: SegBtn {
+                                label: sz + "×" + sz;
+                                active: root.bed-size == sz;
+                                pad-x: 9px;
+                                pad-y: 3px;
+                                font-sz: 11px;
+                                clicked => { root.bed-size = sz; }
+                            }
+                        }
+                    }
+                }
+            }
+
+            Text {
+                text: "Config: " + config-path;
+                font-size: 11px;
+                font-family: "monospace";
+                color: Theme.text-dim;
+            }
+
+            // Footer Actions
+            HorizontalLayout {
+                padding-top: 4px;
+                alignment: end;
+                ModernButton {
+                    label: "Save & Launch Cockpit";
+                    variant: "primary";
+                    pad-x: 22px;
+                    pad-y: 9px;
+                    font-sz: 13px;
+                    clicked => { root.save-and-launch(); }
+                }
+            }
+        }
+    }
+}

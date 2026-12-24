@@ -1,0 +1,159 @@
+// Slint-native 2026 Industrial Hardware Cockpit Design System.
+// Designed for Slint's GPU gradients, vector Paths, smooth animations, and KDE Plasma accent sync.
+
+export global Theme {
+    in-out property <bool> dark-mode: true;
+    in-out property <color> accent: #38b6f5;
+
+    // Atmospheric layered surfaces
+    out property <brush> bg-brush: dark-mode
+        ? @radial-gradient(circle, #131a26 0%, #0a0d13 70%, #07090d 100%)
+        : @radial-gradient(circle, #f6f8fc 0%, #e9eef6 100%);
+    out property <color> bg: dark-mode ? #090c12 : #eef2f8;
+    out property <color> topbar: dark-mode ? #10151ee6 : #ffffffeb;
+    out property <brush> card-brush: dark-mode
+        ? @linear-gradient(180deg, #1b2230 0%, #141923 100%)
+        : @linear-gradient(180deg, #ffffff 0%, #f8fafd 100%);
+    out property <color> card: dark-mode ? #171d28 : #ffffff;
+    out property <color> card-elevated: dark-mode ? #212a3a : #eef2f8;
+    out property <color> well: dark-mode ? #0c1017 : #e2e8f2;
+    out property <color> hover: dark-mode ? #2b364a : #dfe6f2;
+    out property <color> pressed: dark-mode ? #344158 : #d1dceb;
+
+    // Specular rim & subtle borders
+    out property <brush> rim-border: dark-mode
+        ? @linear-gradient(180deg, #ffffff22 0%, #ffffff08 100%)
+        : @linear-gradient(180deg, #0f172a18 0%, #0f172a0a 100%);
+    out property <color> border: dark-mode ? #ffffff14 : #0f172a14;
+    out property <color> border-strong: dark-mode ? #ffffff28 : #0f172a28;
+
+    out property <color> text: dark-mode ? #f1f5fb : #141922;
+    out property <color> text-muted: dark-mode ? #8e9cb2 : #5a6a7e;
+    out property <color> text-dim: dark-mode ? #59667b : #8896aa;
+
+    // Instrument semantic colors
+    out property <color> extruder: #ff6b4a;
+    out property <color> extruder-hi: #ff9a62;
+    out property <color> bed: #38bdf8;
+    out property <color> bed-hi: #7dd3fc;
+    out property <color> positive: #34d399;
+    out property <color> warning: #fbbf24;
+    out property <color> danger: #f43f5e;
+}
+
+export struct ExtraSensorItem {
+    name: string,
+    temp: string,
+    temp-val: float,
+}
+
+export struct ConsoleLineItem {
+    time: string,
+    text: string,
+    kind: int, // 0=recv, 1=send/info-accent, 2=success/info, 3=error, 4=warning
+    bold: bool,
+    has-custom-color: bool,
+    custom-color: color,
+}
+
+export struct MmuGateItem {
+    index: int,
+    label: string,
+    material: string,
+    name: string,
+    status-label: string,
+    status: int,
+    color: color,
+    legible-color: color,
+    active: bool,
+    tool-label: string,
+    spool-label: string,
+    temp: int,
+    endless-group: int,
+    first-tool: int,
+}
+
+export struct MmuSensorItem {
+    name: string,
+    triggered: bool,
+}
+
+export struct GcodeFileItem {
+    path: string,
+    name: string,
+    size-str: string,
+    date-str: string,
+}
+
+export struct PowerDeviceItem {
+    name: string,
+    on: bool,
+    locked: bool,
+}
+
+export struct ProfileItem {
+    id: string,
+    name: string,
+    url: string,
+    active: bool,
+}
+
+export struct TtgMapItem {
+    tool: int,
+    gate: int,
+    color: color,
+}
+
+export struct ExcludeObjectItem {
+    name: string,
+    current: bool,
+    excluded: bool,
+}
+
+export struct ScrewTiltItem {
+    name: string,
+    is-base: bool,
+    direction: string,
+    amount: string,
+}
+
+export struct OutputPinItem {
+    key: string,
+    name: string,
+    value: float, // 0..100
+    is-pwm: bool,
+}
+
+export struct ExtraFanItem {
+    key: string,
+    name: string,
+    speed: float, // 0..100
+    controllable: bool,
+}
+
+export struct HistoryJobItem {
+    filename: string,
+    status: string,
+    duration-str: string,
+    filament-str: string,
+    date-str: string,
+}
+
+export struct UpdateItem {
+    name: string,
+    current: string,
+    remote: string,
+    needs-update: bool,
+}
+
+export struct FilamentSensorItem {
+    name: string,
+    display-name: string,
+    detected: bool,
+    enabled: bool,
+}
+
+export struct QueuedJobItem {
+    job-id: string,
+    filename: string,
+}

@@ -1,0 +1,925 @@
+import { ScrollView } from "std-widgets.slint";
+import {
+    Theme, MmuGateItem, MmuSensorItem, GcodeFileItem, PowerDeviceItem, ProfileItem,
+    TtgMapItem, OutputPinItem, ExtraFanItem, FilamentSensorItem, QueuedJobItem
+} from "theme.slint";
+import {
+    SurfaceCard, Well, SegmentedTrack, SegBtn, ModernButton, ModernInput,
+    StatusPill, SectionTitle, ToggleSwitch, ModernSlider
+} from "components.slint";
+import { MmuFilamentPathView } from "mmu_path.slint";
+
+// =========================================================================
+// 1. HAPPY HARE v4 MMU VIEW
+// =========================================================================
+export component MmuPageView inherits ScrollView {
+    in property <bool> present: false;
+    in property <bool> can-send: true;
+    in property <string> unit-name: "Happy Hare v4 MMU";
+    in property <string> active-label: "No Active Gate";
+    in property <color> active-color: Theme.accent;
+    in property <string> status-label: "Idle · Unloaded";
+    in property <string> encoder-str: "Encoder: 0.0 mm  ·  Swaps: 0";
+    in property <bool> has-blobifier: false;
+    in property <bool> has-cutter: false;
+    in property <int> filament-pos: 0;
+    in property <int> bowden-progress: -1;
+    in property <bool> paused: false;
+    in property <string> pause-reason: "";
+    in-out property <bool> endless-spool: false;
+    in property <[MmuSensorItem]> sensors: [];
+    in property <[MmuGateItem]> gates: [];
+    in property <[TtgMapItem]> ttg-map: [];
+
+    callback send-gcode(string);
+    callback toggle-endless-spool(bool);
+    callback edit-gate(int);
+    callback cycle-ttg(int);
+    callback apply-ttg();
+    callback reset-ttg();
+
+    VerticalLayout {
+        padding: 16px;
+        spacing: 12px;
+        alignment: start;
+
+        if !present: SurfaceCard {
+            VerticalLayout {
+                padding: 28px;
+                spacing: 8px;
+                Text { text: "Happy Hare MMU Not Detected"; font-size: 18px; font-weight: 700; color: Theme.text; }
+                Text {
+                    text: "No `printer.mmu` object was reported by Moonraker. Make sure Happy Hare v3/v4 is enabled in your Klipper config.";
+                    font-size: 13px; color: Theme.text-muted; wrap: word-wrap;
+                }
+            }
+        }
+
+        if present && paused: Rectangle {
+            border-radius: 12px;
+            background: Theme.danger.with-alpha(0.14);
+            border-width: 1px;
+            border-color: Theme.danger.with-alpha(0.4);
+            HorizontalLayout {
+                padding: 14px;
+                spacing: 12px;
+                VerticalLayout {
+                    horizontal-stretch: 1;
+                    spacing: 3px;
+                    Text { text: "MMU PAUSED / INTERVENTION REQUIRED"; font-size: 13px; font-weight: 700; color: Theme.danger; }
+                    Text { text: pause-reason == "" ? "Check filament path and run MMU_RECOVER." : pause-reason; font-size: 12px; color: Theme.text; }
+                }
+                ModernButton { label: "MMU_RECOVER"; variant: "danger"; clicked => { root.send-gcode("MMU_RECOVER"); } }
+                ModernButton { label: "MMU_UNLOCK"; variant: "secondary"; clicked => { root.send-gcode("MMU_UNLOCK"); } }
+            }
+        }
+
+        if present: SurfaceCard {
+            VerticalLayout {
+                padding: 16px;
+                spacing: 10px;
+
+                HorizontalLayout {
+                    spacing: 10px;
+                    Text { text: unit-name; font-size: 17px; font-weight: 700; color: Theme.text; vertical-alignment: center; }
+                    StatusPill { label: active-label; tint: active-color; y: (parent.height - self.height) / 2; }
+                    StatusPill { label: status-label; tint: Theme.accent; y: (parent.height - self.height) / 2; }
+                    Rectangle { horizontal-stretch: 1; }
+                    Text { text: encoder-str; font-size: 12px; font-family: "monospace"; color: Theme.text-muted; vertical-alignment: center; }
+                }
+
+                MmuFilamentPathView {
+                    height: 54px;
+                    filament-pos: root.filament-pos;
+                    bowden-progress: root.bowden-progress;
+                    active-color: root.active-color;
+                    paused: root.paused;
+                }
+
+                HorizontalLayout {
+                    spacing: 10px;
+                    // Hardware LED Sensor Board
+                    if sensors.length > 0: Well {
+                        horizontal-stretch: 1;
+                        height: 36px;
+                        HorizontalLayout {
+                            padding-left: 10px; padding-right: 10px;
+                            spacing: 12px;
+                            alignment: start;
+                            Text { text: "SENSORS"; font-size: 9.5px; font-weight: 700; letter-spacing: 0.7px; color: Theme.text-dim; vertical-alignment: center; }
+                            for s in sensors: HorizontalLayout {
+                                spacing: 5px;
+                                Rectangle {
+                                    width: 8px; height: 8px; border-radius: 4px;
+                                    y: (parent.height - self.height) / 2;
+                                    background: s.triggered ? Theme.positive : Theme.text-dim.with-alpha(0.35);
+                                    drop-shadow-blur: s.triggered ? 6px : 0px;
+                                    drop-shadow-color: Theme.positive.with-alpha(0.75);
+                                }
+                                Text {
+                                    text: s.name;
+                                    font-size: 11px;
+                                    font-weight: s.triggered ? 700 : 500;
+                                    color: s.triggered ? Theme.text : Theme.text-muted;
+                                    vertical-alignment: center;
+                                }
+                            }
+                        }
+                    }
+                    if sensors.length == 0: Rectangle { horizontal-stretch: 1; }
+                    HorizontalLayout {
+                        spacing: 8px;
+                        Text { text: "Endless Spool"; font-size: 12px; color: Theme.text-muted; vertical-alignment: center; }
+                        ToggleSwitch {
+                            checked <=> root.endless-spool;
+                            toggled(on) => { root.toggle-endless-spool(on); }
+                        }
+                    }
+                }
+            }
+        }
+
+        if present: SurfaceCard {
+            HorizontalLayout {
+                padding: 12px;
+                spacing: 8px;
+                ModernButton { label: "Load"; variant: "primary"; enabled: root.can-send; clicked => { root.send-gcode("MMU_LOAD"); } }
+                ModernButton { label: "Unload"; variant: "secondary"; enabled: root.can-send; clicked => { root.send-gcode("MMU_UNLOAD"); } }
+                ModernButton { label: "Eject"; variant: "secondary"; enabled: root.can-send; clicked => { root.send-gcode("MMU_EJECT"); } }
+                ModernButton { label: "Home MMU"; variant: "secondary"; enabled: root.can-send; clicked => { root.send-gcode("MMU_HOME"); } }
+                ModernButton { label: "Check Gates"; variant: "secondary"; enabled: root.can-send; clicked => { root.send-gcode("MMU_CHECK_GATES"); } }
+                ModernButton { label: "Recover"; variant: "secondary"; enabled: root.can-send; clicked => { root.send-gcode("MMU_RECOVER"); } }
+                ModernButton { label: "Bypass"; variant: "tinted"; tint: Theme.warning; enabled: root.can-send; clicked => { root.send-gcode("MMU_SELECT_BYPASS"); } }
+                Rectangle { horizontal-stretch: 1; }
+                ModernButton { label: "Status Dump"; variant: "secondary"; clicked => { root.send-gcode("MMU_STATUS"); } }
+            }
+        }
+
+        // Interactive TTG Map + Maintenance Bar
+        if present: SurfaceCard {
+            VerticalLayout {
+                padding: 14px;
+                spacing: 10px;
+                HorizontalLayout {
+                    spacing: 8px;
+                    SectionTitle { text: "TOOL-TO-GATE (TTG) MAP  ·  CLICK TO REMAP"; vertical-alignment: center; }
+                    Rectangle { horizontal-stretch: 1; }
+                    ModernButton { label: "Reset 1:1"; variant: "secondary"; pad-y: 4px; font-sz: 11px; clicked => { root.reset-ttg(); } }
+                    ModernButton { label: "Apply TTG Map"; variant: "tinted"; tint: Theme.positive; pad-y: 4px; font-sz: 11px; clicked => { root.apply-ttg(); } }
+                }
+                HorizontalLayout {
+                    spacing: 6px;
+                    for item in ttg-map: ModernButton {
+                        horizontal-stretch: 1;
+                        label: "T" + item.tool + " → G" + item.gate;
+                        variant: "tinted";
+                        tint: item.color;
+                        pad-y: 6px;
+                        font-sz: 11.5px;
+                        clicked => { root.cycle-ttg(item.tool); }
+                    }
+                }
+                HorizontalLayout {
+                    spacing: 6px;
+                    SectionTitle { text: "MAINTENANCE"; vertical-alignment: center; }
+                    ModernButton { label: "Servo Up"; variant: "secondary"; pad-x: 9px; pad-y: 4px; font-sz: 11px; clicked => { root.send-gcode("MMU_SERVO POS=up"); } }
+                    ModernButton { label: "Servo Down"; variant: "secondary"; pad-x: 9px; pad-y: 4px; font-sz: 11px; clicked => { root.send-gcode("MMU_SERVO POS=down"); } }
+                    ModernButton { label: "Test Grip"; variant: "secondary"; pad-x: 9px; pad-y: 4px; font-sz: 11px; clicked => { root.send-gcode("MMU_TEST_GRIP"); } }
+                    ModernButton { label: "Test Load"; variant: "secondary"; pad-x: 9px; pad-y: 4px; font-sz: 11px; clicked => { root.send-gcode("MMU_TEST_LOAD"); } }
+                    ModernButton { label: "Calibrate Bowden"; variant: "secondary"; pad-x: 9px; pad-y: 4px; font-sz: 11px; clicked => { root.send-gcode("MMU_CALIBRATE_BOWDEN"); } }
+                    ModernButton { label: "Cold Pull"; variant: "secondary"; pad-x: 9px; pad-y: 4px; font-sz: 11px; clicked => { root.send-gcode("MMU_COLD_PULL"); } }
+                    ModernButton { label: "MMU Stats"; variant: "secondary"; pad-x: 9px; pad-y: 4px; font-sz: 11px; clicked => { root.send-gcode("MMU_STATS"); } }
+                }
+                if has-blobifier || has-cutter: HorizontalLayout {
+                    spacing: 6px;
+                    SectionTitle { text: "BLOBIFIER & CUTTER"; vertical-alignment: center; }
+                    if has-blobifier: ModernButton { label: "Blobifier Clean"; variant: "tinted"; tint: Theme.accent; pad-x: 9px; pad-y: 4px; font-sz: 11px; clicked => { root.send-gcode("BLOBIFIER_CLEAN"); } }
+                    if has-blobifier: ModernButton { label: "Blobifier Park"; variant: "secondary"; pad-x: 9px; pad-y: 4px; font-sz: 11px; clicked => { root.send-gcode("BLOBIFIER_PARK"); } }
+                    if has-blobifier: ModernButton { label: "Shake Bucket"; variant: "secondary"; pad-x: 9px; pad-y: 4px; font-sz: 11px; clicked => { root.send-gcode("BLOBIFIER_SHAKE_BUCKET"); } }
+                    if has-cutter: ModernButton { label: "Servo Cutter"; variant: "tinted"; tint: Theme.warning; pad-x: 9px; pad-y: 4px; font-sz: 11px; clicked => { root.send-gcode("SERVO_CUTTER_ACTION"); } }
+                }
+            }
+        }
+
+        if present: VerticalLayout {
+            spacing: 10px;
+            SectionTitle { text: "GATE RACK"; }
+
+            for g in gates: SurfaceCard {
+                border-color: g.active ? g.legible-color : Theme.border;
+                border-width: g.active ? 1.5px : 1px;
+
+                HorizontalLayout {
+                    padding: 12px;
+                    spacing: 12px;
+
+                    // Vertical filament color accent pill
+                    Rectangle {
+                        width: 6px;
+                        border-radius: 3px;
+                        background: g.status == 0 ? Theme.text-dim.with-alpha(0.35) : g.color;
+                    }
+
+                    VerticalLayout {
+                        horizontal-stretch: 1;
+                        spacing: 4px;
+                        HorizontalLayout {
+                            spacing: 8px;
+                            Text { text: "Gate " + g.index; font-size: 14px; font-weight: 700; color: Theme.text; vertical-alignment: center; }
+                            StatusPill { label: g.tool-label; tint: Theme.accent; }
+                            StatusPill {
+                                label: g.status-label;
+                                tint: g.status == 1 ? Theme.positive : g.status == 2 ? Theme.accent : Theme.text-muted;
+                            }
+                            Text { text: g.name; font-size: 13px; color: Theme.text; vertical-alignment: center; }
+                        }
+                        Text {
+                            text: (g.material == "" ? "--" : g.material) + "  ·  " + g.temp + "°C  ·  " + g.spool-label + "  ·  ES Group " + g.endless-group;
+                            font-size: 11.5px;
+                            color: Theme.text-muted;
+                        }
+                    }
+
+                    HorizontalLayout {
+                        spacing: 6px;
+                        alignment: center;
+                        ModernButton { label: "Edit"; variant: "secondary"; pad-y: 6px; clicked => { root.edit-gate(g.index); } }
+                        ModernButton { label: "Select"; variant: "secondary"; enabled: root.can-send; pad-y: 6px; clicked => { root.send-gcode("MMU_SELECT GATE=" + g.index); } }
+                        ModernButton { label: "Load"; variant: "primary"; enabled: root.can-send; pad-y: 6px; clicked => { root.send-gcode("MMU_CHANGE_TOOL GATE=" + g.index); } }
+                        if g.first-tool >= 0: ModernButton {
+                            label: "T" + g.first-tool + " Swap";
+                            variant: "tinted";
+                            tint: g.legible-color;
+                            enabled: root.can-send;
+                            pad-y: 6px;
+                            clicked => { root.send-gcode("MMU_CHANGE_TOOL TOOL=" + g.first-tool); }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+// =========================================================================
+// 2. MACROS, FILAMENT & POWER DEVICES VIEW
+// =========================================================================
+export component MacrosPageView inherits ScrollView {
+    in property <string> nozzle-temp-str: "0.0 °C";
+    in-out property <float> extrude-len: 10.0;
+    in-out property <string> macro-search: "";
+    in property <[string]> macros: [];
+    in property <[PowerDeviceItem]> power-devices: [];
+    in property <[OutputPinItem]> output-pins: [];
+    in property <[ExtraFanItem]> extra-fans: [];
+    in property <[FilamentSensorItem]> filament-sensors: [];
+    in property <bool> has-sb-leds: false;
+
+    // Live Machine Limits & Extrusion Tuning
+    in property <bool> can-extrude: false;
+    in-out property <float> speed-pct: 100.0;
+    in-out property <float> flow-pct: 100.0;
+    in-out property <float> max-velocity: 300.0;
+    in-out property <float> max-accel: 3000.0;
+    in-out property <float> scv: 5.0;
+    in-out property <float> pressure-advance: 0.04;
+    in-out property <float> retract-length: 0.6;
+    in-out property <float> retract-speed: 40.0;
+
+    callback extrude(float);
+    callback set-speed(float);
+    callback set-flow(float);
+    callback send-gcode(string);
+    callback set-power(string, bool);
+    callback set-output-pin(string, float);
+    callback set-extra-fan(string, float);
+    callback set-limits(float, float, float);
+    callback set-pa(float);
+    callback set-retraction(float, float);
+    callback set-filament-sensor(string, bool);
+    callback macro-search-changed(string);
+
+    VerticalLayout {
+        padding: 16px;
+        spacing: 14px;
+        alignment: start;
+
+        // 2-Column Balanced Tuning Workspace
+        HorizontalLayout {
+            spacing: 14px;
+
+            // Left Column: Extruder + Motion/Extrusion Tuning Limits
+            VerticalLayout {
+                horizontal-stretch: 1;
+                spacing: 14px;
+                alignment: start;
+
+                // Filament Extrude / Retract
+                SurfaceCard {
+                    VerticalLayout {
+                        padding: 14px;
+                        spacing: 10px;
+                        HorizontalLayout {
+                            alignment: space-between;
+                            VerticalLayout {
+                                spacing: 2px;
+                                Text { text: "Filament Control"; font-size: 14.5px; font-weight: 700; color: Theme.text; }
+                                Text { text: "Nozzle: " + nozzle-temp-str + (can-extrude ? " · Ready" : " · Cold"); font-size: 11.5px; color: can-extrude ? Theme.positive : Theme.text-muted; }
+                            }
+                            SegmentedTrack {
+                                height: 28px;
+                                HorizontalLayout {
+                                    padding: 2px; spacing: 2px;
+                                    for len in [5.0, 10.0, 25.0, 50.0]: SegBtn {
+                                        label: Math.round(len) + " mm";
+                                        active: Math.abs(root.extrude-len - len) < 0.5;
+                                        pad-x: 8px; pad-y: 2px; font-sz: 10.5px;
+                                        clicked => { root.extrude-len = len; }
+                                    }
+                                }
+                            }
+                        }
+                        HorizontalLayout {
+                            spacing: 8px;
+                            ModernButton { horizontal-stretch: 1; label: "Retract"; variant: "secondary"; enabled: root.can-extrude; clicked => { root.extrude(-root.extrude-len); } }
+                            ModernButton { horizontal-stretch: 1; label: "Extrude"; variant: "primary"; enabled: root.can-extrude; clicked => { root.extrude(root.extrude-len); } }
+                        }
+                    }
+                }
+
+                // Live Machine Limits, Speed/Flow, Pressure Advance & Firmware Retraction
+                SurfaceCard {
+                    VerticalLayout {
+                        padding: 14px;
+                        spacing: 11px;
+                        SectionTitle { text: "SPEED / FLOW, LIMITS, PA & RETRACTION"; }
+
+                        HorizontalLayout {
+                            spacing: 14px;
+                            VerticalLayout {
+                                horizontal-stretch: 1; spacing: 3px;
+                                HorizontalLayout {
+                                    alignment: space-between;
+                                    Text { text: "Speed (M220)"; font-size: 11px; color: Theme.text-muted; }
+                                    Text { text: Math.round(speed-pct) + "%"; font-size: 11.5px; font-weight: 700; color: Theme.accent; }
+                                }
+                                ModernSlider {
+                                    value <=> root.speed-pct;
+                                    minimum: 20; maximum: 200; step: 5;
+                                    tint: Theme.accent;
+                                    released(v) => { root.set-speed(v); }
+                                }
+                            }
+                            VerticalLayout {
+                                horizontal-stretch: 1; spacing: 3px;
+                                HorizontalLayout {
+                                    alignment: space-between;
+                                    Text { text: "Flow (M221)"; font-size: 11px; color: Theme.text-muted; }
+                                    Text { text: Math.round(flow-pct) + "%"; font-size: 11.5px; font-weight: 700; color: Theme.positive; }
+                                }
+                                ModernSlider {
+                                    value <=> root.flow-pct;
+                                    minimum: 75; maximum: 125; step: 1;
+                                    tint: Theme.positive;
+                                    released(v) => { root.set-flow(v); }
+                                }
+                            }
+                        }
+
+                        HorizontalLayout {
+                            spacing: 12px;
+                            VerticalLayout {
+                                horizontal-stretch: 1; spacing: 3px;
+                                HorizontalLayout {
+                                    alignment: space-between;
+                                    Text { text: "Max Velocity"; font-size: 11px; color: Theme.text-muted; }
+                                    Text { text: Math.round(max-velocity) + " mm/s"; font-size: 11.5px; font-weight: 700; color: Theme.accent; }
+                                }
+                                ModernSlider {
+                                    value <=> root.max-velocity;
+                                    minimum: 50; maximum: 800; step: 10;
+                                    tint: Theme.accent;
+                                    released(v) => { root.set-limits(v, root.max-accel, root.scv); }
+                                }
+                            }
+                            VerticalLayout {
+                                horizontal-stretch: 1; spacing: 3px;
+                                HorizontalLayout {
+                                    alignment: space-between;
+                                    Text { text: "Max Accel"; font-size: 11px; color: Theme.text-muted; }
+                                    Text { text: Math.round(max-accel) + " mm/s²"; font-size: 11.5px; font-weight: 700; color: Theme.accent; }
+                                }
+                                ModernSlider {
+                                    value <=> root.max-accel;
+                                    minimum: 500; maximum: 15000; step: 250;
+                                    tint: Theme.accent;
+                                    released(v) => { root.set-limits(root.max-velocity, v, root.scv); }
+                                }
+                            }
+                            VerticalLayout {
+                                horizontal-stretch: 1; spacing: 3px;
+                                HorizontalLayout {
+                                    alignment: space-between;
+                                    Text { text: "SCV"; font-size: 11px; color: Theme.text-muted; }
+                                    Text { text: Math.round(scv) + " mm/s"; font-size: 11.5px; font-weight: 700; color: Theme.accent; }
+                                }
+                                ModernSlider {
+                                    value <=> root.scv;
+                                    minimum: 1; maximum: 20; step: 1;
+                                    tint: Theme.accent;
+                                    released(v) => { root.set-limits(root.max-velocity, root.max-accel, v); }
+                                }
+                            }
+                        }
+
+                        HorizontalLayout {
+                            spacing: 12px;
+                            VerticalLayout {
+                                horizontal-stretch: 1; spacing: 3px;
+                                HorizontalLayout {
+                                    alignment: space-between;
+                                    Text { text: "Pressure Adv"; font-size: 11px; color: Theme.text-muted; }
+                                    Text { text: Math.round(pressure-advance * 1000) / 1000.0; font-size: 11.5px; font-weight: 700; color: Theme.extruder; }
+                                }
+                                ModernSlider {
+                                    value <=> root.pressure-advance;
+                                    minimum: 0.0; maximum: 0.20; step: 0.005;
+                                    tint: Theme.extruder;
+                                    released(v) => { root.set-pa(v); }
+                                }
+                            }
+                            VerticalLayout {
+                                horizontal-stretch: 1; spacing: 3px;
+                                HorizontalLayout {
+                                    alignment: space-between;
+                                    Text { text: "Retract Len"; font-size: 11px; color: Theme.text-muted; }
+                                    Text { text: (Math.round(retract-length * 10) / 10.0) + " mm"; font-size: 11.5px; font-weight: 700; color: Theme.positive; }
+                                }
+                                ModernSlider {
+                                    value <=> root.retract-length;
+                                    minimum: 0.0; maximum: 4.0; step: 0.1;
+                                    tint: Theme.positive;
+                                    released(v) => { root.set-retraction(v, root.retract-speed); }
+                                }
+                            }
+                            VerticalLayout {
+                                horizontal-stretch: 1; spacing: 3px;
+                                HorizontalLayout {
+                                    alignment: space-between;
+                                    Text { text: "Retract Spd"; font-size: 11px; color: Theme.text-muted; }
+                                    Text { text: Math.round(retract-speed) + " mm/s"; font-size: 11.5px; font-weight: 700; color: Theme.positive; }
+                                }
+                                ModernSlider {
+                                    value <=> root.retract-speed;
+                                    minimum: 10; maximum: 100; step: 5;
+                                    tint: Theme.positive;
+                                    released(v) => { root.set-retraction(root.retract-length, v); }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Right Column: Hardware Accessories (LEDs, Filament Sensors, Power, Pins & Extra Fans)
+            VerticalLayout {
+                horizontal-stretch: 1;
+                spacing: 14px;
+                alignment: start;
+
+                // Stealthburner NeoPixel LEDs (when configured)
+                if has-sb-leds: SurfaceCard {
+                    VerticalLayout {
+                        padding: 14px;
+                        spacing: 9px;
+                        SectionTitle { text: "STEALTHBURNER LEDS"; }
+                        HorizontalLayout {
+                            spacing: 6px;
+                            ModernButton { horizontal-stretch: 1; label: "Nozzle On"; variant: "tinted"; tint: Theme.warning; pad-y: 5px; font-sz: 11px; clicked => { root.send-gcode("SET_NOZZLE_LEDS_ON"); } }
+                            ModernButton { horizontal-stretch: 1; label: "Nozzle Off"; variant: "secondary"; pad-y: 5px; font-sz: 11px; clicked => { root.send-gcode("SET_NOZZLE_LEDS_OFF"); } }
+                            ModernButton { horizontal-stretch: 1; label: "Logo On"; variant: "tinted"; tint: Theme.accent; pad-y: 5px; font-sz: 11px; clicked => { root.send-gcode("SET_LOGO_LEDS_ON"); } }
+                            ModernButton { horizontal-stretch: 1; label: "Logo Off"; variant: "secondary"; pad-y: 5px; font-sz: 11px; clicked => { root.send-gcode("SET_LOGO_LEDS_OFF"); } }
+                        }
+                        HorizontalLayout {
+                            spacing: 6px;
+                            ModernButton { horizontal-stretch: 1; label: "Status Ready"; variant: "secondary"; pad-y: 5px; font-sz: 11px; clicked => { root.send-gcode("STATUS_READY"); } }
+                            ModernButton { horizontal-stretch: 1; label: "All LEDs Off"; variant: "secondary"; pad-y: 5px; font-sz: 11px; clicked => { root.send-gcode("STATUS_OFF"); } }
+                        }
+                    }
+                }
+
+                // Filament Switch / Motion Sensors
+                if filament-sensors.length > 0: SurfaceCard {
+                    VerticalLayout {
+                        padding: 14px;
+                        spacing: 9px;
+                        SectionTitle { text: "FILAMENT SENSORS"; }
+                        for fs in filament-sensors: HorizontalLayout {
+                            spacing: 10px;
+                            Text { text: fs.display-name; font-size: 12.5px; font-weight: 600; color: Theme.text; vertical-alignment: center; horizontal-stretch: 1; }
+                            StatusPill {
+                                label: fs.detected ? "DETECTED" : "EMPTY";
+                                tint: fs.detected ? Theme.positive : Theme.text-muted;
+                                show-dot: true;
+                            }
+                            ToggleSwitch {
+                                checked: fs.enabled;
+                                toggled(on) => { root.set-filament-sensor(fs.name, on); }
+                            }
+                        }
+                    }
+                }
+
+                // Power Devices
+                if power-devices.length > 0: SurfaceCard {
+                    VerticalLayout {
+                        padding: 14px;
+                        spacing: 9px;
+                        SectionTitle { text: "POWER DEVICES"; }
+                        for dev in power-devices: HorizontalLayout {
+                            spacing: 10px;
+                            Text {
+                                text: dev.locked ? (dev.name + " (Locked)") : dev.name;
+                                font-size: 12.5px;
+                                color: dev.locked ? Theme.text-dim : Theme.text;
+                                vertical-alignment: center;
+                                horizontal-stretch: 1;
+                            }
+                            ToggleSwitch {
+                                checked: dev.on;
+                                toggled(on) => {
+                                    if !dev.locked {
+                                        root.set-power(dev.name, on);
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // Output Pins / LEDs & Extra Fans
+                if output-pins.length > 0 || extra-fans.length > 0: SurfaceCard {
+                    VerticalLayout {
+                        padding: 14px;
+                        spacing: 9px;
+                        SectionTitle { text: "OUTPUT PINS & EXTRA FANS"; }
+                        for pin in output-pins: HorizontalLayout {
+                            spacing: 10px;
+                            Text { text: pin.name; width: 130px; font-size: 12px; color: Theme.text; vertical-alignment: center; overflow: elide; }
+                            if pin.is-pwm: ModernSlider {
+                                horizontal-stretch: 1;
+                                value: pin.value;
+                                minimum: 0; maximum: 100; step: 5;
+                                tint: Theme.warning;
+                                released(v) => { root.set-output-pin(pin.key, v); }
+                            }
+                            if !pin.is-pwm: Rectangle { horizontal-stretch: 1; }
+                            if !pin.is-pwm: ToggleSwitch {
+                                checked: pin.value >= 50;
+                                toggled(on) => { root.set-output-pin(pin.key, on ? 100 : 0); }
+                            }
+                            Text { text: pin.is-pwm ? (Math.round(pin.value) + "%") : (pin.value >= 50 ? "ON" : "OFF"); width: 38px; font-size: 11.5px; font-weight: 600; color: Theme.text-muted; vertical-alignment: center; horizontal-alignment: right; }
+                        }
+                        for fan in extra-fans: HorizontalLayout {
+                            spacing: 10px;
+                            Text { text: fan.name; width: 130px; font-size: 12px; color: Theme.text; vertical-alignment: center; overflow: elide; }
+                            ModernSlider {
+                                horizontal-stretch: 1;
+                                value: fan.speed;
+                                minimum: 0; maximum: 100; step: 5;
+                                tint: Theme.bed;
+                                released(v) => {
+                                    if (fan.controllable) { root.set-extra-fan(fan.key, v); }
+                                }
+                            }
+                            Text { text: Math.round(fan.speed) + "%"; width: 38px; font-size: 11.5px; font-weight: 600; color: Theme.text-muted; vertical-alignment: center; horizontal-alignment: right; }
+                        }
+                    }
+                }
+            }
+        }
+
+        // Searchable Klipper Macros
+        SurfaceCard {
+            VerticalLayout {
+                padding: 16px;
+                spacing: 10px;
+                HorizontalLayout {
+                    spacing: 10px;
+                    SectionTitle { text: "KLIPPER MACROS (" + macros.length + ")"; vertical-alignment: center; }
+                    Rectangle { horizontal-stretch: 1; }
+                    ModernInput {
+                        width: 240px;
+                        height: 28px;
+                        text <=> root.macro-search;
+                        placeholder: "Filter macros…";
+                        font-sz: 11.5px;
+                        edited(q) => { root.macro-search-changed(q); }
+                    }
+                }
+                if macros.length == 0: Text {
+                    text: "No matching Klipper macros.";
+                    font-size: 13px; color: Theme.text-muted;
+                }
+                for m in macros: Rectangle {
+                    height: 36px;
+                    border-radius: 9px;
+                    background: mta.has-hover ? Theme.hover : Theme.card-elevated;
+                    animate background { duration: 110ms; }
+                    HorizontalLayout {
+                        padding-left: 14px;
+                        padding-right: 14px;
+                        alignment: space-between;
+                        Text { text: m; font-size: 12.5px; font-family: "monospace"; font-weight: 500; color: Theme.text; vertical-alignment: center; }
+                        Text { text: "Run ›"; font-size: 12px; font-weight: 600; color: Theme.accent; vertical-alignment: center; }
+                    }
+                    mta := TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => { root.send-gcode(m); }
+                    }
+                }
+            }
+        }
+    }
+}
+
+// =========================================================================
+// 3. G-CODE FILES VIEW
+// =========================================================================
+export component FilesPageView inherits Rectangle {
+    in property <[GcodeFileItem]> files: [];
+    in property <[QueuedJobItem]> job-queue: [];
+    in property <string> queue-state: "ready";
+    in-out property <string> search-query: "";
+    in-out property <int> sort-mode: 0; // 0=Newest, 1=Name, 2=Size
+    in property <bool> can-print: true;
+
+    callback search-changed(string);
+    callback sort-changed(int);
+    callback refresh-files();
+    callback upload-file();
+    callback request-start-print(string);
+    callback request-delete-file(string);
+    callback enqueue-file(string);
+    callback remove-queued-job(string);
+    callback start-queue();
+    callback pause-queue();
+    callback clear-queue();
+
+    background: transparent;
+
+    VerticalLayout {
+        padding: 16px;
+        spacing: 12px;
+
+        HorizontalLayout {
+            spacing: 10px;
+            Text { text: "G-Code Files"; font-size: 18px; font-weight: 700; color: Theme.text; vertical-alignment: center; }
+            StatusPill {
+                horizontal-stretch: 0;
+                height: 22px;
+                label: files.length + " files";
+                tint: Theme.accent;
+                y: (parent.height - self.height) / 2;
+            }
+            Rectangle { horizontal-stretch: 1; }
+            SegmentedTrack {
+                height: 30px;
+                HorizontalLayout {
+                    padding: 3px; spacing: 2px;
+                    SegBtn { label: "Newest"; active: root.sort-mode == 0; pad-x: 9px; font-sz: 11px; clicked => { root.sort-mode = 0; root.sort-changed(0); } }
+                    SegBtn { label: "Name"; active: root.sort-mode == 1; pad-x: 9px; font-sz: 11px; clicked => { root.sort-mode = 1; root.sort-changed(1); } }
+                    SegBtn { label: "Size"; active: root.sort-mode == 2; pad-x: 9px; font-sz: 11px; clicked => { root.sort-mode = 2; root.sort-changed(2); } }
+                }
+            }
+            ModernInput {
+                width: 220px;
+                height: 30px;
+                text <=> root.search-query;
+                placeholder: "Filter G-code files…";
+                edited(q) => { root.search-changed(q); }
+            }
+            ModernButton { label: "Upload .gcode"; variant: "primary"; clicked => { root.upload-file(); } }
+            ModernButton { label: "Refresh"; variant: "secondary"; clicked => { root.refresh-files(); } }
+        }
+
+        ScrollView {
+            vertical-stretch: 1;
+            VerticalLayout {
+                spacing: 8px;
+                alignment: start;
+
+                if files.length == 0: SurfaceCard {
+                    HorizontalLayout {
+                        padding: 28px;
+                        alignment: center;
+                        Text { text: "No G-code files found."; font-size: 13px; color: Theme.text-muted; }
+                    }
+                }
+
+                for f in files: SurfaceCard {
+                    HorizontalLayout {
+                        padding: 12px;
+                        spacing: 12px;
+                        VerticalLayout {
+                            horizontal-stretch: 1;
+                            spacing: 2px;
+                            Text { text: f.name; font-size: 13.5px; font-weight: 600; color: Theme.text; overflow: elide; }
+                            Text { text: f.size-str + "   ·   " + f.date-str; font-size: 11.5px; color: Theme.text-muted; }
+                        }
+                        ModernButton {
+                            label: "+ Queue";
+                            variant: "secondary";
+                            clicked => { root.enqueue-file(f.path); }
+                        }
+                        ModernButton {
+                            label: "Print";
+                            variant: "primary";
+                            enabled: root.can-print;
+                            clicked => { root.request-start-print(f.path); }
+                        }
+                        ModernButton {
+                            label: "Delete";
+                            variant: "danger";
+                            clicked => { root.request-delete-file(f.path); }
+                        }
+                    }
+                }
+            }
+        }
+
+        // Moonraker Job Queue Bar
+        if job-queue.length > 0: SurfaceCard {
+            VerticalLayout {
+                padding: 12px;
+                spacing: 8px;
+                HorizontalLayout {
+                    spacing: 8px;
+                    SectionTitle { text: "PRINT QUEUE (" + job-queue.length + ")"; vertical-alignment: center; }
+                    StatusPill { label: queue-state; tint: Theme.accent; }
+                    Rectangle { horizontal-stretch: 1; }
+                    ModernButton { label: "Start Queue"; variant: "primary"; pad-y: 4px; font-sz: 11px; clicked => { root.start-queue(); } }
+                    ModernButton { label: "Pause"; variant: "secondary"; pad-y: 4px; font-sz: 11px; clicked => { root.pause-queue(); } }
+                    ModernButton { label: "Clear"; variant: "danger"; pad-y: 4px; font-sz: 11px; clicked => { root.clear-queue(); } }
+                }
+                for q in job-queue: HorizontalLayout {
+                    spacing: 8px;
+                    Text { text: "• " + q.filename; font-size: 12px; color: Theme.text; vertical-alignment: center; horizontal-stretch: 1; overflow: elide; }
+                    ModernButton { label: "Remove"; variant: "secondary"; pad-x: 8px; pad-y: 3px; font-sz: 10.5px; clicked => { root.remove-queued-job(q.job-id); } }
+                }
+            }
+        }
+    }
+}
+
+// =========================================================================
+// 4. SETTINGS VIEW
+// =========================================================================
+export component SettingsPageView inherits ScrollView {
+    in property <[ProfileItem]> profiles: [];
+    in-out property <string> editor-name: "";
+    in-out property <string> editor-url: "";
+    in-out property <string> editor-api-key: "";
+    in-out property <string> editor-webcam: "";
+    in property <bool> editor-is-edit: false;
+    in-out property <int> theme-mode: 0; // 0=FollowKDE, 1=Dark, 2=Light
+    in-out property <bool> notify-complete: true;
+    in-out property <bool> notify-error: true;
+    in-out property <bool> notify-paused: true;
+    in property <string> config-path: "";
+
+    callback select-profile(string);
+    callback edit-profile(string);
+    callback delete-profile(string);
+    callback save-profile();
+    callback reset-editor();
+    callback set-theme-mode(int);
+    callback toggle-notify-complete(bool);
+    callback toggle-notify-error(bool);
+    callback toggle-notify-paused(bool);
+    callback open-setup();
+
+    VerticalLayout {
+        padding: 16px;
+        spacing: 14px;
+        alignment: start;
+
+        HorizontalLayout {
+            alignment: space-between;
+            Text { text: "Settings"; font-size: 20px; font-weight: 700; color: Theme.text; vertical-alignment: center; }
+            ModernButton { label: "Re-run Setup Wizard"; variant: "secondary"; clicked => { root.open-setup(); } }
+        }
+
+        // Printer Profiles
+        SurfaceCard {
+            VerticalLayout {
+                padding: 16px;
+                spacing: 10px;
+                SectionTitle { text: "PRINTER PROFILES"; }
+
+                for pr in profiles: Rectangle {
+                    border-radius: 10px;
+                    background: Theme.card-elevated;
+                    HorizontalLayout {
+                        padding: 10px;
+                        spacing: 10px;
+                        ModernButton {
+                            label: pr.active ? "Active" : "Select";
+                            variant: pr.active ? "tinted" : "secondary";
+                            pad-x: 12px; pad-y: 5px; font-sz: 11.5px;
+                            clicked => { root.select-profile(pr.id); }
+                        }
+                        VerticalLayout {
+                            horizontal-stretch: 1;
+                            spacing: 2px;
+                            Text { text: pr.name; font-size: 13.5px; font-weight: 600; color: Theme.text; }
+                            Text { text: pr.url; font-size: 11.5px; color: Theme.text-muted; }
+                        }
+                        ModernButton { label: "Edit"; variant: "secondary"; pad-y: 5px; font-sz: 11.5px; clicked => { root.edit-profile(pr.id); } }
+                        ModernButton { label: "Delete"; variant: "danger"; pad-y: 5px; font-sz: 11.5px; enabled: profiles.length > 1; clicked => { root.delete-profile(pr.id); } }
+                    }
+                }
+
+                Well {
+                    VerticalLayout {
+                        padding: 12px;
+                        spacing: 10px;
+                        Text {
+                            text: editor-is-edit ? "Edit Printer Profile" : "Add New Printer Profile";
+                            font-size: 13px; font-weight: 600; color: Theme.text;
+                        }
+                        HorizontalLayout {
+                            spacing: 10px;
+                            ModernInput { horizontal-stretch: 2; text <=> root.editor-name; placeholder: "Printer Name (e.g. Voron 2.4)"; }
+                            ModernInput { horizontal-stretch: 3; text <=> root.editor-url; placeholder: "Moonraker URL (e.g. http://192.168.1.50)"; }
+                        }
+                        HorizontalLayout {
+                            spacing: 10px;
+                            ModernInput { horizontal-stretch: 2; text <=> root.editor-api-key; placeholder: "API Key (optional)"; }
+                            ModernInput { horizontal-stretch: 3; text <=> root.editor-webcam; placeholder: "Custom Webcam URL (optional)"; }
+                        }
+                        HorizontalLayout {
+                            spacing: 8px;
+                            ModernButton {
+                                label: editor-is-edit ? "Save Changes" : "Add Printer";
+                                variant: "primary";
+                                clicked => { root.save-profile(); }
+                            }
+                            ModernButton { label: "Reset"; variant: "secondary"; clicked => { root.reset-editor(); } }
+                        }
+                    }
+                }
+
+                Text { text: "Stored in: " + config-path; font-size: 11px; font-family: "monospace"; color: Theme.text-dim; }
+            }
+        }
+
+        // Appearance
+        SurfaceCard {
+            VerticalLayout {
+                padding: 16px;
+                spacing: 12px;
+                SectionTitle { text: "APPEARANCE"; }
+
+                HorizontalLayout {
+                    alignment: space-between;
+                    Text { text: "Theme"; font-size: 13px; color: Theme.text; vertical-alignment: center; }
+                    SegmentedTrack {
+                        height: 30px;
+                        HorizontalLayout {
+                            padding: 3px; spacing: 2px;
+                            SegBtn { label: "Follow KDE"; active: root.theme-mode == 0; clicked => { root.theme-mode = 0; root.set-theme-mode(0); } }
+                            SegBtn { label: "Dark"; active: root.theme-mode == 1; clicked => { root.theme-mode = 1; root.set-theme-mode(1); } }
+                            SegBtn { label: "Light"; active: root.theme-mode == 2; clicked => { root.theme-mode = 2; root.set-theme-mode(2); } }
+                        }
+                    }
+                }
+            }
+        }
+
+        // KDE Notifications
+        SurfaceCard {
+            VerticalLayout {
+                padding: 16px;
+                spacing: 12px;
+                SectionTitle { text: "KDE PLASMA NOTIFICATIONS"; }
+
+                HorizontalLayout {
+                    alignment: space-between;
+                    Text { text: "Notify when print completes"; font-size: 13px; color: Theme.text; vertical-alignment: center; }
+                    ToggleSwitch { checked <=> root.notify-complete; toggled(v) => { root.toggle-notify-complete(v); } }
+                }
+                HorizontalLayout {
+                    alignment: space-between;
+                    Text { text: "Notify on print error / Klipper shutdown"; font-size: 13px; color: Theme.text; vertical-alignment: center; }
+                    ToggleSwitch { checked <=> root.notify-error; toggled(v) => { root.toggle-notify-error(v); } }
+                }
+                HorizontalLayout {
+                    alignment: space-between;
+                    Text { text: "Notify on print pause or Happy Hare MMU jam"; font-size: 13px; color: Theme.text; vertical-alignment: center; }
+                    ToggleSwitch { checked <=> root.notify-paused; toggled(v) => { root.toggle-notify-paused(v); } }
+                }
+            }
+        }
+    }
+}

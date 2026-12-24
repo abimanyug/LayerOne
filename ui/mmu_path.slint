@@ -1,0 +1,119 @@
+import { Theme } from "theme.slint";
+
+// Animated Happy Hare v4 filament path schematic:
+// Gate -> Bowden -> End -> Entry -> Extruder -> Nozzle
+export component MmuFilamentPathView inherits Rectangle {
+    in property <int> filament-pos: 0;
+    in property <int> bowden-progress: -1;
+    in property <color> active-color: Theme.accent;
+    in property <bool> paused: false;
+
+    height: 46px;
+    background: transparent;
+
+    property <color> fill-col: paused ? Theme.danger : active-color;
+    property <float> tip-frac: filament-pos <= 0 ? 0.0
+        : filament-pos == 1 ? 0.04
+        : filament-pos == 2 ? 0.22
+        : filament-pos == 3 ? (0.22 + max(0.0, min(1.0, (bowden-progress < 0 ? 50 : bowden-progress) / 100.0)) * 0.34)
+        : filament-pos == 4 ? 0.56
+        : filament-pos == 5 ? 0.70
+        : filament-pos == 6 ? 0.75
+        : filament-pos == 7 ? 0.80
+        : filament-pos == 8 ? 0.86
+        : filament-pos == 9 ? 0.93
+        : 1.0;
+
+    property <length> pad-x: 24px;
+    property <length> track-w: max(20px, root.width - pad-x * 2);
+    property <length> track-y: 16px;
+
+    // Tube background
+    Rectangle {
+        x: pad-x;
+        y: track-y - 3.5px;
+        width: track-w;
+        height: 7px;
+        border-radius: 3.5px;
+        background: Theme.text.with-alpha(0.09);
+
+        // Active filament fill
+        Rectangle {
+            x: 0;
+            y: 0;
+            height: parent.height;
+            width: parent.width * root.tip-frac;
+            border-radius: 3.5px;
+            background: root.fill-col;
+            animate width { duration: 260ms; easing: ease-out; }
+        }
+    }
+
+    // Glowing tip indicator
+    if tip-frac > 0.01: Rectangle {
+        x: pad-x + track-w * root.tip-frac - 7px;
+        y: track-y - 7px;
+        width: 14px;
+        height: 14px;
+        border-radius: 7px;
+        background: root.fill-col.with-alpha(0.28);
+        animate x { duration: 260ms; easing: ease-out; }
+
+        Rectangle {
+            x: 3.5px;
+            y: 3.5px;
+            width: 7px;
+            height: 7px;
+            border-radius: 3.5px;
+            background: root.fill-col;
+        }
+    }
+
+    // Stage nodes & labels
+    for stage in [
+        { label: "Gate", frac: 0.0, min-pos: 1 },
+        { label: "Bowden", frac: 0.22, min-pos: 2 },
+        { label: "End", frac: 0.56, min-pos: 4 },
+        { label: "Entry", frac: 0.72, min-pos: 5 },
+        { label: "Extruder", frac: 0.86, min-pos: 8 },
+        { label: "Nozzle", frac: 1.0, min-pos: 10 },
+    ]: Rectangle {
+        x: pad-x + track-w * stage.frac - 24px;
+        y: track-y - 5px;
+        width: 48px;
+        height: 32px;
+        background: transparent;
+
+        // Node dot
+        Rectangle {
+            x: 19px;
+            y: 0px;
+            width: 10px;
+            height: 10px;
+            border-radius: 5px;
+            background: Theme.card;
+            border-width: 2px;
+            border-color: root.filament-pos >= stage.min-pos ? root.fill-col : Theme.text.with-alpha(0.22);
+
+            if root.filament-pos >= stage.min-pos: Rectangle {
+                x: 2.5px;
+                y: 2.5px;
+                width: 5px;
+                height: 5px;
+                border-radius: 2.5px;
+                background: root.fill-col;
+            }
+        }
+
+        Text {
+            x: 0;
+            y: 14px;
+            width: parent.width;
+            text: stage.label;
+            font-size: 10px;
+            font-weight: root.filament-pos >= stage.min-pos ? 600 : 400;
+            color: root.filament-pos >= stage.min-pos ? Theme.text : Theme.text-muted;
+            horizontal-alignment: center;
+        }
+    }
+}
