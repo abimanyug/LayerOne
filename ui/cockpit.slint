@@ -822,8 +822,11 @@ export component CockpitView inherits Rectangle {
                             for g in mmu-gates: SpoolCartridge {
                                 horizontal-stretch: 1;
                                 label: g.label;
+                                tool-label: g.tool-label;
+                                material: g.material;
                                 badge: g.temp > 0 ? (g.temp + "° · ES" + g.endless-group) : ("ES" + g.endless-group);
-                                sub-label: g.material != "" ? g.material : g.status-label;
+                                sub-label: g.name != "" ? g.name : g.status-label;
+                                has-color: g.has-color;
                                 spool-color: g.color;
                                 legible-color: g.legible-color;
                                 active: g.active;

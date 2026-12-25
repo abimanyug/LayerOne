@@ -122,6 +122,7 @@ export component AppWindow inherits Window {
     in-out property <string> gate-edit-material: "PLA";
     in-out property <string> gate-edit-temp: "210";
     in-out property <string> gate-edit-color-hex: "38bdf8";
+    in-out property <color> gate-edit-preview-color: #38bdf8;
     in-out property <int> gate-edit-status: 1; // 0=Empty, 1=Loaded, 2=Buffered
     in-out property <int> gate-edit-endless-group: 0;
 
@@ -781,7 +782,7 @@ export component AppWindow inherits Window {
         TouchArea {}
 
         SurfaceCard {
-            width: 480px;
+            width: 520px;
             height: gcol.preferred-height;
             x: (parent.width - self.width) / 2;
             y: (parent.height - self.height) / 2;
@@ -790,7 +791,37 @@ export component AppWindow inherits Window {
                 padding: 22px;
                 spacing: 12px;
 
-                Text { text: "Edit Happy Hare Gate " + root.gate-edit-index; font-size: 17px; font-weight: 700; color: Theme.text; }
+                // Header with Live Spool Preview
+                HorizontalLayout {
+                    spacing: 12px;
+                    Rectangle {
+                        width: 44px; height: 44px; border-radius: 22px;
+                        y: (parent.height - self.height) / 2;
+                        background: root.gate-edit-color-hex != "" ? root.gate-edit-preview-color : Theme.card-elevated;
+                        border-width: 2px;
+                        border-color: Theme.text.with-alpha(0.35);
+                        Rectangle {
+                            x: 13px; y: 13px; width: 18px; height: 18px; border-radius: 9px;
+                            background: Theme.well;
+                            border-width: 1px;
+                            border-color: Theme.border-strong;
+                        }
+                    }
+                    VerticalLayout {
+                        horizontal-stretch: 1;
+                        alignment: center;
+                        spacing: 2px;
+                        Text { text: "Edit Happy Hare Gate " + root.gate-edit-index; font-size: 16.5px; font-weight: 700; color: Theme.text; }
+                        Text {
+                            text: (root.gate-edit-material != "" ? root.gate-edit-material : "No Material")
+                                + "  ·  " + (root.gate-edit-temp != "" ? (root.gate-edit-temp + "°C") : "--°C")
+                                + (root.gate-edit-color-hex != "" ? ("  ·  #" + root.gate-edit-color-hex) : "  ·  No Color");
+                            font-size: 11.5px;
+                            font-family: "monospace";
+                            color: Theme.text-muted;
+                        }
+                    }
+                }
 
                 HorizontalLayout {
                     spacing: 10px;
@@ -801,20 +832,37 @@ export component AppWindow inherits Window {
                     }
                     VerticalLayout {
                         horizontal-stretch: 1; spacing: 4px;
+                        Text { text: "Material"; font-size: 11.5px; color: Theme.text-muted; }
+                        ModernInput { text <=> root.gate-edit-material; placeholder: "PLA, PETG…"; }
+                    }
+                    VerticalLayout {
+                        width: 78px; spacing: 4px;
                         Text { text: "Temp (°C)"; font-size: 11.5px; color: Theme.text-muted; }
-                        ModernInput { text <=> root.gate-edit-temp; placeholder: "210"; }
+                        ModernInput { text <=> root.gate-edit-temp; placeholder: "210"; monospace: true; }
                     }
                 }
 
-                // Material quick chips
+                // Material quick presets (also sets typical print temp)
                 HorizontalLayout {
-                    spacing: 6px;
-                    Text { text: "Material:"; font-size: 11.5px; color: Theme.text-muted; vertical-alignment: center; }
-                    for mat in ["PLA", "PETG", "ASA", "ABS", "TPU"]: ModernButton {
-                        label: mat;
-                        variant: root.gate-edit-material == mat ? "primary" : "secondary";
-                        pad-x: 9px; pad-y: 4px; font-sz: 11px;
-                        clicked => { root.gate-edit-material = mat; }
+                    spacing: 5px;
+                    Text { text: "Quick:"; font-size: 11px; color: Theme.text-muted; vertical-alignment: center; }
+                    for preset in [
+                        { mat: "PLA", t: "210" },
+                        { mat: "PETG", t: "235" },
+                        { mat: "ASA", t: "250" },
+                        { mat: "ABS", t: "250" },
+                        { mat: "TPU", t: "225" },
+                        { mat: "PA-CF", t: "275" },
+                        { mat: "PC", t: "270" },
+                    ]: ModernButton {
+                        horizontal-stretch: 1;
+                        label: preset.mat;
+                        variant: root.gate-edit-material == preset.mat ? "primary" : "secondary";
+                        pad-x: 6px; pad-y: 4px; font-sz: 10.5px;
+                        clicked => {
+                            root.gate-edit-material = preset.mat;
+                            root.gate-edit-temp = preset.t;
+                        }
                     }
                 }
 
@@ -834,38 +882,72 @@ export component AppWindow inherits Window {
                     Rectangle { horizontal-stretch: 1; }
                     Text { text: "ES Group:"; font-size: 11.5px; color: Theme.text-muted; vertical-alignment: center; }
                     ModernButton { label: "-"; variant: "secondary"; pad-x: 9px; pad-y: 4px; clicked => { root.gate-edit-endless-group = max(0, root.gate-edit-endless-group - 1); } }
-                    Text { text: root.gate-edit-endless-group; font-size: 13px; font-weight: 700; color: Theme.text; vertical-alignment: center; }
+                    Text { text: root.gate-edit-endless-group; font-size: 13px; font-weight: 700; font-family: "monospace"; color: Theme.text; vertical-alignment: center; }
                     ModernButton { label: "+"; variant: "secondary"; pad-x: 9px; pad-y: 4px; clicked => { root.gate-edit-endless-group = min(15, root.gate-edit-endless-group + 1); } }
                 }
 
-                // Color Swatch Picker + Hex Input
-                HorizontalLayout {
+                // 16-Color Filament Palette (2 rows of 8) + Hex Input
+                VerticalLayout {
                     spacing: 7px;
-                    for sw in [
-                        { hex: "1f242d", col: #1f242d },
-                        { hex: "f1f5f9", col: #f1f5f9 },
-                        { hex: "ef4444", col: #ef4444 },
-                        { hex: "f97316", col: #f97316 },
-                        { hex: "facc15", col: #facc15 },
-                        { hex: "22c55e", col: #22c55e },
-                        { hex: "38bdf8", col: #38bdf8 },
-                        { hex: "a855f7", col: #a855f7 },
-                    ]: Rectangle {
-                        width: 24px; height: 24px; border-radius: 12px;
-                        y: (parent.height - self.height) / 2;
-                        background: sw.col;
-                        border-width: root.gate-edit-color-hex == sw.hex ? 2.5px : 1px;
-                        border-color: root.gate-edit-color-hex == sw.hex ? Theme.accent : #ffffff44;
-                        TouchArea { mouse-cursor: pointer; clicked => { root.gate-edit-color-hex = sw.hex; } }
+                    HorizontalLayout {
+                        spacing: 7px;
+                        for sw in [
+                            { hex: "18181b", col: #18181b },
+                            { hex: "475569", col: #475569 },
+                            { hex: "94a3b8", col: #94a3b8 },
+                            { hex: "f8fafc", col: #f8fafc },
+                            { hex: "dc2626", col: #dc2626 },
+                            { hex: "f97316", col: #f97316 },
+                            { hex: "facc15", col: #facc15 },
+                            { hex: "84cc16", col: #84cc16 },
+                        ]: Rectangle {
+                            width: 26px; height: 26px; border-radius: 13px;
+                            background: sw.col;
+                            border-width: root.gate-edit-color-hex == sw.hex ? 2.5px : 1px;
+                            border-color: root.gate-edit-color-hex == sw.hex ? Theme.accent : #ffffff44;
+                            TouchArea {
+                                mouse-cursor: pointer;
+                                clicked => {
+                                    root.gate-edit-color-hex = sw.hex;
+                                    root.gate-edit-preview-color = sw.col;
+                                }
+                            }
+                        }
+                        ModernInput { horizontal-stretch: 1; height: 28px; text <=> root.gate-edit-color-hex; placeholder: "RRGGBB"; monospace: true; font-sz: 11.5px; }
                     }
-                    ModernInput { horizontal-stretch: 1; height: 28px; text <=> root.gate-edit-color-hex; placeholder: "RRGGBB"; monospace: true; font-sz: 11.5px; }
+                    HorizontalLayout {
+                        spacing: 7px;
+                        for sw in [
+                            { hex: "22c55e", col: #22c55e },
+                            { hex: "14b8a6", col: #14b8a6 },
+                            { hex: "38bdf8", col: #38bdf8 },
+                            { hex: "2563eb", col: #2563eb },
+                            { hex: "8b5cf6", col: #8b5cf6 },
+                            { hex: "ec4899", col: #ec4899 },
+                            { hex: "b45309", col: #b45309 },
+                            { hex: "d97706", col: #d97706 },
+                        ]: Rectangle {
+                            width: 26px; height: 26px; border-radius: 13px;
+                            background: sw.col;
+                            border-width: root.gate-edit-color-hex == sw.hex ? 2.5px : 1px;
+                            border-color: root.gate-edit-color-hex == sw.hex ? Theme.accent : #ffffff44;
+                            TouchArea {
+                                mouse-cursor: pointer;
+                                clicked => {
+                                    root.gate-edit-color-hex = sw.hex;
+                                    root.gate-edit-preview-color = sw.col;
+                                }
+                            }
+                        }
+                        Rectangle { horizontal-stretch: 1; }
+                    }
                 }
 
                 HorizontalLayout {
                     spacing: 10px;
                     alignment: end;
                     ModernButton { label: "Cancel"; variant: "secondary"; pad-x: 16px; pad-y: 8px; clicked => { root.gate-editor-visible = false; } }
-                    ModernButton { label: "Apply MMU_GATE_MAP"; variant: "primary"; pad-x: 16px; pad-y: 8px; clicked => { root.save-gate-edit(); } }
+                    ModernButton { label: "Save Gate"; variant: "primary"; pad-x: 16px; pad-y: 8px; clicked => { root.save-gate-edit(); } }
                 }
             }
         }

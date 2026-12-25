@@ -628,12 +628,16 @@ impl Controller {
                         .join(", ")
                 };
                 let first_tool = tools.first().map(|&t| t as i32).unwrap_or(-1);
-                let gc = Color::from_rgb_u8(
-                    (g.color_rgb[0] * 255.0) as u8,
-                    (g.color_rgb[1] * 255.0) as u8,
-                    (g.color_rgb[2] * 255.0) as u8,
-                );
+                let r_u8 = (g.color_rgb[0] * 255.0).round() as u8;
+                let g_u8 = (g.color_rgb[1] * 255.0).round() as u8;
+                let b_u8 = (g.color_rgb[2] * 255.0).round() as u8;
+                let gc = Color::from_rgb_u8(r_u8, g_u8, b_u8);
                 let lgc = legible_color(g.color_rgb, dark);
+                let color_hex = if g.has_color {
+                    format!("#{r_u8:02X}{g_u8:02X}{b_u8:02X}")
+                } else {
+                    String::new()
+                };
                 let spool_label = if g.spool_id > 0 {
                     format!("Spool #{}", g.spool_id)
                 } else {
@@ -643,17 +647,11 @@ impl Controller {
                     index: g.index as i32,
                     label: format!("G{}", g.index).into(),
                     material: g.material.clone().into(),
-                    name: if g.name.is_empty() {
-                        if g.status == 0 {
-                            "Empty Slot".into()
-                        } else {
-                            "Unnamed".into()
-                        }
-                    } else {
-                        g.name.clone().into()
-                    },
+                    name: g.name.clone().into(),
                     status_label: g.status_label().into(),
                     status: g.status,
+                    has_color: g.has_color,
+                    color_hex: color_hex.into(),
                     color: gc,
                     legible_color: lgc,
                     active: mmu.active_gate == g.index as i32,
@@ -2173,22 +2171,17 @@ pub fn run(setup_flag: bool, url_override: Option<String>) -> Result<(), slint::
             let Some(win) = w.upgrade() else { return };
             let ctrl = c.borrow();
             if let Some(g) = ctrl.state.mmu.gates.get(idx as usize) {
-                let hex = format!(
-                    "{:02x}{:02x}{:02x}",
-                    (g.color_rgb[0] * 255.0) as u8,
-                    (g.color_rgb[1] * 255.0) as u8,
-                    (g.color_rgb[2] * 255.0) as u8
-                );
+                let r_u8 = (g.color_rgb[0] * 255.0).round() as u8;
+                let g_u8 = (g.color_rgb[1] * 255.0).round() as u8;
+                let b_u8 = (g.color_rgb[2] * 255.0).round() as u8;
+                let hex = if g.has_color {
+                    format!("{r_u8:02x}{g_u8:02x}{b_u8:02x}")
+                } else {
+                    String::new()
+                };
                 win.set_gate_edit_index(idx);
                 win.set_gate_edit_name(g.name.clone().into());
-                win.set_gate_edit_material(
-                    if g.material.is_empty() {
-                        "PLA".into()
-                    } else {
-                        g.material.clone()
-                    }
-                    .into(),
-                );
+                win.set_gate_edit_material(g.material.clone().into());
                 win.set_gate_edit_temp(
                     if g.temperature > 0 {
                         g.temperature.to_string()
@@ -2198,6 +2191,7 @@ pub fn run(setup_flag: bool, url_override: Option<String>) -> Result<(), slint::
                     .into(),
                 );
                 win.set_gate_edit_color_hex(hex.into());
+                win.set_gate_edit_preview_color(Color::from_rgb_u8(r_u8, g_u8, b_u8));
                 win.set_gate_edit_status(g.status.clamp(-1, 2));
                 win.set_gate_edit_endless_group(g.endless_spool_group.max(0));
                 win.set_gate_editor_visible(true);
@@ -2226,9 +2220,32 @@ pub fn run(setup_flag: bool, url_override: Option<String>) -> Result<(), slint::
             let status = win.get_gate_edit_status();
             let es_group = win.get_gate_edit_endless_group();
 
-            let cmd = format!(
-                "MMU_GATE_MAP GATE={idx} MATERIAL=\"{mat}\" TEMP={temp} COLOR=\"{hex}\" STATUS={status} NAME=\"{name}\" QUIET=1"
-            );
+            // Happy Hare v3/v4 MMU_GATE_MAP syntax (matches Mainsail):
+            // uses AVAILABLE= (not STATUS=), unquoted single-word tokens
+            let mut parts = vec![
+                format!("MMU_GATE_MAP GATE={idx}"),
+                format!("AVAILABLE={status}"),
+                format!("TEMP={temp}"),
+            ];
+            if !mat.is_empty() {
+                if mat.contains(' ') {
+                    parts.push(format!("MATERIAL=\"{mat}\""));
+                } else {
+                    parts.push(format!("MATERIAL={mat}"));
+                }
+            }
+            if !hex.is_empty() {
+                parts.push(format!("COLOR={hex}"));
+            }
+            if !name.is_empty() {
+                if name.contains(' ') {
+                    parts.push(format!("NAME=\"{name}\""));
+                } else {
+                    parts.push(format!("NAME={name}"));
+                }
+            }
+            parts.push("QUIET=1".to_string());
+            let cmd = parts.join(" ");
             let _ = ctrl.cmd_tx.send(MoonrakerCommand::SendGcode(cmd));
 
             // Only update Endless Spool groups if this gate's group actually changed
@@ -3811,6 +3828,7 @@ pub fn parse_mmu_patch(mmu: &mut MmuState, val: &Value) {
             .map(|i| MmuGate {
                 index: i,
                 status: -1,
+                has_color: false,
                 color_rgb: [0.45, 0.50, 0.56],
                 material: String::new(),
                 name: String::new(),
@@ -3837,6 +3855,7 @@ pub fn parse_mmu_patch(mmu: &mut MmuState, val: &Value) {
                     let b = rgb[2].as_f64().unwrap_or(0.0) as f32;
                     if r > 0.001 || gr > 0.001 || b > 0.001 {
                         g.color_rgb = [r, gr, b];
+                        g.has_color = true;
                     }
                 }
             }
@@ -3848,6 +3867,10 @@ pub fn parse_mmu_patch(mmu: &mut MmuState, val: &Value) {
             if let (Some(g), Some(s)) = (mmu.gates.get_mut(i), v.as_str()) {
                 if let Some(rgb) = parse_color_string(s) {
                     g.color_rgb = rgb;
+                    g.has_color = true;
+                } else if s.trim().is_empty() {
+                    g.has_color = false;
+                    g.color_rgb = [0.45, 0.50, 0.56];
                 }
             }
         }

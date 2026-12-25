@@ -740,12 +740,15 @@ export component CircularJogDial inherits Rectangle {
 }
 
 // =========================================================================
-// BESPOKE SLINT INSTRUMENT 3: VISUAL HAPPY HARE v4 SPOOL CARTRIDGE
+// BESPOKE SLINT INSTRUMENT 3: VISUAL HAPPY HARE v4 SPOOL CARTRIDGE (COCKPIT)
 // =========================================================================
 export component SpoolCartridge inherits Rectangle {
     in property <string> label: "G0";
-    in property <string> sub-label: "ASA";
+    in property <string> tool-label: "T0";
+    in property <string> material: "";
+    in property <string> sub-label: "Buffered";
     in property <string> badge: "";
+    in property <bool> has-color: false;
     in property <color> spool-color: Theme.accent;
     in property <color> legible-color: Theme.accent;
     in property <bool> active: false;
@@ -755,11 +758,12 @@ export component SpoolCartridge inherits Rectangle {
 
     min-width: 0px;
     preferred-width: 0px;
-    height: 46px;
+    height: 56px;
     border-radius: 11px;
+    clip: true;
     opacity: enabled ? 1.0 : 0.55;
     background: active
-        ? @linear-gradient(180deg, root.legible-color.with-alpha(0.24) 0%, root.legible-color.with-alpha(0.10) 100%)
+        ? @linear-gradient(180deg, root.legible-color.with-alpha(0.22) 0%, root.legible-color.with-alpha(0.08) 100%)
         : (ta.has-hover && enabled) ? Theme.hover
         : @linear-gradient(180deg, Theme.card-elevated 0%, Theme.well 100%);
     border-width: active ? 1.5px : 1px;
@@ -768,52 +772,97 @@ export component SpoolCartridge inherits Rectangle {
     drop-shadow-color: root.legible-color.with-alpha(0.28);
     animate background, border-color { duration: 150ms; }
 
+    // Bottom filament color accent strip
+    Rectangle {
+        x: 0;
+        y: parent.height - 3px;
+        width: parent.width;
+        height: 3px;
+        background: empty ? Theme.text-dim.with-alpha(0.2)
+            : has-color ? root.spool-color
+            : Theme.border;
+    }
+
     HorizontalLayout {
         padding-left: 9px;
         padding-right: 9px;
+        padding-bottom: 2px;
         spacing: 8px;
 
-        // Visual mini filament spool icon (outer colored ring + dark hub)
+        // Visual filament spool icon (outer flange + colored filament winding + dark hub)
         Rectangle {
-            width: 24px;
-            height: 24px;
-            border-radius: 12px;
+            width: 30px;
+            height: 30px;
+            border-radius: 15px;
             y: (parent.height - self.height) / 2;
-            background: empty ? Theme.text-dim.with-alpha(0.25) : root.spool-color;
-            border-width: 1.5px;
-            border-color: Theme.text.with-alpha(0.32);
+            background: empty ? Theme.text-dim.with-alpha(0.18)
+                : has-color ? root.spool-color
+                : Theme.text-dim.with-alpha(0.32);
+            border-width: 2px;
+            border-color: active ? Theme.text.with-alpha(0.75) : Theme.text.with-alpha(0.28);
 
+            // Inner filament groove ring
             Rectangle {
-                x: 7px; y: 7px; width: 10px; height: 10px; border-radius: 5px;
+                x: 4px; y: 4px; width: 22px; height: 22px; border-radius: 11px;
+                background: transparent;
+                border-width: 1px;
+                border-color: #ffffff28;
+            }
+            // Spool hub
+            Rectangle {
+                x: 9px; y: 9px; width: 12px; height: 12px; border-radius: 6px;
                 background: Theme.well;
                 border-width: 1px;
-                border-color: Theme.text.with-alpha(0.25);
+                border-color: Theme.text.with-alpha(0.28);
             }
         }
 
         VerticalLayout {
             horizontal-stretch: 1;
+            min-width: 0px;
             alignment: center;
-            spacing: 1px;
+            spacing: 2px;
+
             HorizontalLayout {
-                spacing: 4px;
+                spacing: 5px;
                 Text {
                     text: root.label;
                     font-size: 12px;
                     font-weight: 700;
                     color: Theme.text;
+                    vertical-alignment: center;
                 }
-                if root.badge != "": Text {
-                    text: root.badge;
+                if root.material != "": Rectangle {
+                    height: 16px;
+                    border-radius: 4px;
+                    y: (parent.height - self.height) / 2;
+                    background: has-color ? root.legible-color.with-alpha(0.22) : Theme.accent.with-alpha(0.16);
+                    border-width: 1px;
+                    border-color: has-color ? root.legible-color.with-alpha(0.45) : Theme.accent.with-alpha(0.32);
+                    HorizontalLayout {
+                        padding-left: 5px;
+                        padding-right: 5px;
+                        Text {
+                            text: root.material;
+                            font-size: 9px;
+                            font-weight: 700;
+                            color: has-color ? root.legible-color : Theme.accent;
+                            vertical-alignment: center;
+                        }
+                    }
+                }
+                if root.material == "": Text {
+                    text: root.tool-label;
                     font-size: 9.5px;
                     font-weight: 600;
                     color: Theme.text-dim;
                     vertical-alignment: center;
-                    overflow: elide;
                 }
+                Rectangle { horizontal-stretch: 1; }
             }
+
             Text {
-                text: root.sub-label;
+                text: root.sub-label + (root.badge != "" ? (" · " + root.badge) : "");
                 font-size: 10px;
                 color: active ? root.legible-color : Theme.text-muted;
                 overflow: elide;
@@ -825,5 +874,274 @@ export component SpoolCartridge inherits Rectangle {
         enabled: root.enabled;
         mouse-cursor: root.enabled ? pointer : default;
         clicked => { root.clicked(); }
+    }
+}
+
+// =========================================================================
+// BESPOKE SLINT INSTRUMENT 4: FULL VISUAL SPOOL CARD (MMU PAGE RACK)
+// =========================================================================
+export component MmuSpoolCard inherits Rectangle {
+    in property <int> gate-index: 0;
+    in property <string> label: "G0";
+    in property <string> tool-label: "T0";
+    in property <string> material: "";
+    in property <string> name: "";
+    in property <string> status-label: "Buffered";
+    in property <int> status: 2;
+    in property <bool> has-color: false;
+    in property <string> color-hex: "";
+    in property <color> spool-color: Theme.accent;
+    in property <color> legible-color: Theme.accent;
+    in property <bool> active: false;
+    in property <int> temp: 200;
+    in property <int> endless-group: 0;
+    in property <bool> can-send: true;
+
+    callback load-gate();
+    callback select-gate();
+    callback edit-gate();
+
+    min-width: 0px;
+    preferred-width: 0px;
+    border-radius: 14px;
+    clip: true;
+    background: active
+        ? @linear-gradient(180deg, root.legible-color.with-alpha(0.18) 0%, Theme.card 100%)
+        : Theme.card-brush;
+    border-width: active ? 1.5px : 1px;
+    border-color: active ? root.legible-color.with-alpha(0.80) : Theme.border;
+    drop-shadow-blur: active ? 14px : 6px;
+    drop-shadow-offset-y: 2px;
+    drop-shadow-color: active ? root.legible-color.with-alpha(0.24) : #00000033;
+    animate background, border-color { duration: 180ms; }
+
+    // Top full-bleed filament color header bar
+    Rectangle {
+        x: 0; y: 0;
+        width: parent.width;
+        height: 4px;
+        background: status == 0 ? Theme.text-dim.with-alpha(0.22)
+            : has-color ? root.spool-color
+            : Theme.border-strong;
+    }
+
+    VerticalLayout {
+        padding-left: 12px;
+        padding-right: 12px;
+        padding-top: 14px;
+        padding-bottom: 12px;
+        spacing: 10px;
+
+        // Top row: Gate & Tool badges + Status pill
+        HorizontalLayout {
+            spacing: 6px;
+            Text {
+                text: root.label;
+                font-size: 14px;
+                font-weight: 800;
+                color: Theme.text;
+                vertical-alignment: center;
+            }
+            Rectangle {
+                height: 19px;
+                border-radius: 5px;
+                y: (parent.height - self.height) / 2;
+                background: Theme.accent.with-alpha(0.16);
+                border-width: 1px;
+                border-color: Theme.accent.with-alpha(0.32);
+                HorizontalLayout {
+                    padding-left: 6px; padding-right: 6px;
+                    Text { text: root.tool-label; font-size: 10px; font-weight: 700; color: Theme.accent; vertical-alignment: center; }
+                }
+            }
+            Rectangle { horizontal-stretch: 1; }
+            Rectangle {
+                height: 19px;
+                border-radius: 999px;
+                y: (parent.height - self.height) / 2;
+                background: status == 1 ? Theme.positive.with-alpha(0.16)
+                    : status == 2 ? Theme.accent.with-alpha(0.16)
+                    : Theme.text-dim.with-alpha(0.16);
+                HorizontalLayout {
+                    padding-left: 7px; padding-right: 7px; spacing: 4px;
+                    Rectangle {
+                        width: 6px; height: 6px; border-radius: 3px;
+                        y: (parent.height - self.height) / 2;
+                        background: status == 1 ? Theme.positive
+                            : status == 2 ? Theme.accent
+                            : Theme.text-dim;
+                    }
+                    Text {
+                        text: root.status-label;
+                        font-size: 9.5px;
+                        font-weight: 700;
+                        color: status == 1 ? Theme.positive
+                            : status == 2 ? Theme.accent
+                            : Theme.text-muted;
+                        vertical-alignment: center;
+                    }
+                }
+            }
+        }
+
+        // Centerpiece: Physical 3D-styled Filament Spool Graphic
+        Rectangle {
+            height: 76px;
+            background: transparent;
+
+            // Ambient active spool halo
+            if active: Rectangle {
+                x: (parent.width - 78px) / 2;
+                y: (parent.height - 78px) / 2;
+                width: 78px; height: 78px; border-radius: 39px;
+                background: @radial-gradient(circle, root.legible-color.with-alpha(0.35) 0%, transparent 72%);
+            }
+
+            // Outer spool flange + filament winding
+            Rectangle {
+                x: (parent.width - 66px) / 2;
+                y: (parent.height - 66px) / 2;
+                width: 66px; height: 66px; border-radius: 33px;
+                background: status == 0 ? Theme.well
+                    : has-color ? root.spool-color
+                    : Theme.card-elevated;
+                border-width: 2.5px;
+                border-color: active ? Theme.text.with-alpha(0.85)
+                    : has-color ? Theme.text.with-alpha(0.30)
+                    : Theme.border-strong;
+
+                // Winding sheen ring 1
+                Rectangle {
+                    x: 6px; y: 6px; width: 54px; height: 54px; border-radius: 27px;
+                    background: transparent;
+                    border-width: 1px;
+                    border-color: #ffffff26;
+                }
+                // Winding sheen ring 2
+                Rectangle {
+                    x: 12px; y: 12px; width: 42px; height: 42px; border-radius: 21px;
+                    background: transparent;
+                    border-width: 1px;
+                    border-color: #00000022;
+                }
+                // Dark inner spool hub
+                Rectangle {
+                    x: 19px; y: 19px; width: 28px; height: 28px; border-radius: 14px;
+                    background: Theme.well;
+                    border-width: 1.5px;
+                    border-color: Theme.border-strong;
+                    Text {
+                        text: root.active ? "●" : root.label;
+                        font-size: root.active ? 12px : 10px;
+                        font-weight: 800;
+                        color: root.active ? root.legible-color : Theme.text-muted;
+                        horizontal-alignment: center;
+                        vertical-alignment: center;
+                    }
+                }
+            }
+        }
+
+        // Material Pill + Filament Name + Temp / Color / ES Metadata
+        VerticalLayout {
+            spacing: 4px;
+            alignment: center;
+
+            HorizontalLayout {
+                alignment: center;
+                spacing: 6px;
+                Rectangle {
+                    height: 22px;
+                    border-radius: 6px;
+                    background: root.material != ""
+                        ? (has-color ? root.legible-color.with-alpha(0.20) : Theme.accent.with-alpha(0.18))
+                        : Theme.well;
+                    border-width: 1px;
+                    border-color: root.material != ""
+                        ? (has-color ? root.legible-color.with-alpha(0.45) : Theme.accent.with-alpha(0.35))
+                        : Theme.border;
+                    HorizontalLayout {
+                        padding-left: 9px; padding-right: 9px;
+                        Text {
+                            text: root.material != "" ? root.material : "Set Material";
+                            font-size: 11px;
+                            font-weight: 700;
+                            color: root.material != ""
+                                ? (has-color ? root.legible-color : Theme.accent)
+                                : Theme.text-dim;
+                            vertical-alignment: center;
+                        }
+                    }
+                }
+                Rectangle {
+                    height: 22px;
+                    border-radius: 6px;
+                    background: Theme.well;
+                    border-width: 1px;
+                    border-color: Theme.border;
+                    HorizontalLayout {
+                        padding-left: 7px; padding-right: 7px;
+                        Text {
+                            text: root.temp > 0 ? (root.temp + "°C") : "--°C";
+                            font-size: 10.5px;
+                            font-weight: 700;
+                            font-family: "monospace";
+                            color: Theme.text;
+                            vertical-alignment: center;
+                        }
+                    }
+                }
+            }
+
+            Text {
+                text: root.name != "" ? root.name : (root.status == 0 ? "Empty Slot" : "Tap Edit to name spool");
+                font-size: 11.5px;
+                font-weight: root.name != "" ? 600 : 400;
+                color: root.name != "" ? Theme.text : Theme.text-dim;
+                horizontal-alignment: center;
+                overflow: elide;
+            }
+
+            Text {
+                text: (root.color-hex != "" ? (root.color-hex + "  ·  ") : "No Color  ·  ") + "ES" + root.endless-group;
+                font-size: 10px;
+                font-family: "monospace";
+                color: Theme.text-muted;
+                horizontal-alignment: center;
+                overflow: elide;
+            }
+        }
+
+        // Action Buttons Row
+        VerticalLayout {
+            spacing: 5px;
+            ModernButton {
+                label: root.active ? "Active Gate" : ("Load " + root.label);
+                variant: root.active ? "tinted" : "primary";
+                tint: root.legible-color;
+                enabled: root.can-send;
+                pad-y: 6px;
+                font-sz: 11.5px;
+                clicked => { root.load-gate(); }
+            }
+            HorizontalLayout {
+                spacing: 5px;
+                ModernButton {
+                    horizontal-stretch: 1;
+                    label: "Select";
+                    variant: "secondary";
+                    enabled: root.can-send;
+                    pad-x: 6px; pad-y: 5px; font-sz: 11px;
+                    clicked => { root.select-gate(); }
+                }
+                ModernButton {
+                    horizontal-stretch: 1;
+                    label: "Edit";
+                    variant: "secondary";
+                    pad-x: 6px; pad-y: 5px; font-sz: 11px;
+                    clicked => { root.edit-gate(); }
+                }
+            }
+        }
     }
 }

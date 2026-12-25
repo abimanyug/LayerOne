@@ -5,7 +5,7 @@ import {
 } from "theme.slint";
 import {
     SurfaceCard, Well, SegmentedTrack, SegBtn, ModernButton, ModernInput,
-    StatusPill, SectionTitle, ToggleSwitch, ModernSlider
+    StatusPill, SectionTitle, ToggleSwitch, ModernSlider, MmuSpoolCard
 } from "components.slint";
 import { MmuFilamentPathView } from "mmu_path.slint";
 
@@ -139,120 +139,124 @@ export component MmuPageView inherits ScrollView {
             }
         }
 
-        if present: SurfaceCard {
-            HorizontalLayout {
-                padding: 12px;
-                spacing: 8px;
-                ModernButton { label: "Load"; variant: "primary"; enabled: root.can-send; clicked => { root.send-gcode("MMU_LOAD"); } }
-                ModernButton { label: "Unload"; variant: "secondary"; enabled: root.can-send; clicked => { root.send-gcode("MMU_UNLOAD"); } }
-                ModernButton { label: "Eject"; variant: "secondary"; enabled: root.can-send; clicked => { root.send-gcode("MMU_EJECT"); } }
-                ModernButton { label: "Home MMU"; variant: "secondary"; enabled: root.can-send; clicked => { root.send-gcode("MMU_HOME"); } }
-                ModernButton { label: "Check Gates"; variant: "secondary"; enabled: root.can-send; clicked => { root.send-gcode("MMU_CHECK_GATES"); } }
-                ModernButton { label: "Recover"; variant: "secondary"; enabled: root.can-send; clicked => { root.send-gcode("MMU_RECOVER"); } }
-                ModernButton { label: "Bypass"; variant: "tinted"; tint: Theme.warning; enabled: root.can-send; clicked => { root.send-gcode("MMU_SELECT_BYPASS"); } }
-                Rectangle { horizontal-stretch: 1; }
-                ModernButton { label: "Status Dump"; variant: "secondary"; clicked => { root.send-gcode("MMU_STATUS"); } }
-            }
-        }
-
-        // Interactive TTG Map + Maintenance Bar
-        if present: SurfaceCard {
-            VerticalLayout {
-                padding: 14px;
-                spacing: 10px;
-                HorizontalLayout {
-                    spacing: 8px;
-                    SectionTitle { text: "TOOL-TO-GATE (TTG) MAP  ·  CLICK TO REMAP"; vertical-alignment: center; }
-                    Rectangle { horizontal-stretch: 1; }
-                    ModernButton { label: "Reset 1:1"; variant: "secondary"; pad-y: 4px; font-sz: 11px; clicked => { root.reset-ttg(); } }
-                    ModernButton { label: "Apply TTG Map"; variant: "tinted"; tint: Theme.positive; pad-y: 4px; font-sz: 11px; clicked => { root.apply-ttg(); } }
-                }
-                HorizontalLayout {
-                    spacing: 6px;
-                    for item in ttg-map: ModernButton {
-                        horizontal-stretch: 1;
-                        label: "T" + item.tool + " → G" + item.gate;
-                        variant: "tinted";
-                        tint: item.color;
-                        pad-y: 6px;
-                        font-sz: 11.5px;
-                        clicked => { root.cycle-ttg(item.tool); }
-                    }
-                }
-                HorizontalLayout {
-                    spacing: 6px;
-                    SectionTitle { text: "MAINTENANCE"; vertical-alignment: center; }
-                    ModernButton { label: "Servo Up"; variant: "secondary"; enabled: root.can-send; pad-x: 9px; pad-y: 4px; font-sz: 11px; clicked => { root.send-gcode("MMU_SERVO POS=up"); } }
-                    ModernButton { label: "Servo Down"; variant: "secondary"; enabled: root.can-send; pad-x: 9px; pad-y: 4px; font-sz: 11px; clicked => { root.send-gcode("MMU_SERVO POS=down"); } }
-                    ModernButton { label: "Test Grip"; variant: "secondary"; enabled: root.can-send; pad-x: 9px; pad-y: 4px; font-sz: 11px; clicked => { root.send-gcode("MMU_TEST_GRIP"); } }
-                    ModernButton { label: "Test Load"; variant: "secondary"; enabled: root.can-send; pad-x: 9px; pad-y: 4px; font-sz: 11px; clicked => { root.send-gcode("MMU_TEST_LOAD"); } }
-                    ModernButton { label: "Calibrate Bowden"; variant: "secondary"; enabled: root.can-send; pad-x: 9px; pad-y: 4px; font-sz: 11px; clicked => { root.send-gcode("MMU_CALIBRATE_BOWDEN"); } }
-                    ModernButton { label: "Cold Pull"; variant: "secondary"; enabled: root.can-send; pad-x: 9px; pad-y: 4px; font-sz: 11px; clicked => { root.send-gcode("MMU_COLD_PULL"); } }
-                    ModernButton { label: "MMU Stats"; variant: "secondary"; pad-x: 9px; pad-y: 4px; font-sz: 11px; clicked => { root.send-gcode("MMU_STATS"); } }
-                }
-                if has-blobifier || has-cutter: HorizontalLayout {
-                    spacing: 6px;
-                    SectionTitle { text: "BLOBIFIER & CUTTER"; vertical-alignment: center; }
-                    if has-blobifier: ModernButton { label: "Blobifier Clean"; variant: "tinted"; tint: Theme.accent; enabled: root.can-send; pad-x: 9px; pad-y: 4px; font-sz: 11px; clicked => { root.send-gcode("BLOBIFIER_CLEAN"); } }
-                    if has-blobifier: ModernButton { label: "Blobifier Park"; variant: "secondary"; enabled: root.can-send; pad-x: 9px; pad-y: 4px; font-sz: 11px; clicked => { root.send-gcode("BLOBIFIER_PARK"); } }
-                    if has-blobifier: ModernButton { label: "Shake Bucket"; variant: "secondary"; enabled: root.can-send; pad-x: 9px; pad-y: 4px; font-sz: 11px; clicked => { root.send-gcode("BLOBIFIER_SHAKE_BUCKET"); } }
-                    if has-cutter: ModernButton { label: "Servo Cutter"; variant: "tinted"; tint: Theme.warning; enabled: root.can-send; pad-x: 9px; pad-y: 4px; font-sz: 11px; clicked => { root.send-gcode("SERVO_CUTTER_ACTION"); } }
-                }
-            }
-        }
-
+        // 2. Visual Spool Bay Rack (Centerpiece: 3D-styled Spool Cards!)
         if present: VerticalLayout {
-            spacing: 10px;
-            SectionTitle { text: "GATE RACK"; }
+            spacing: 8px;
+            HorizontalLayout {
+                alignment: space-between;
+                SectionTitle { text: "SPOOL BAY  ·  " + gates.length + " GATES"; vertical-alignment: center; }
+                Text {
+                    text: "Click Load to swap · Edit to set filament color, material & temp";
+                    font-size: 11px;
+                    color: Theme.text-muted;
+                    vertical-alignment: center;
+                }
+            }
+            HorizontalLayout {
+                spacing: 10px;
+                for g in gates: MmuSpoolCard {
+                    horizontal-stretch: 1;
+                    gate-index: g.index;
+                    label: g.label;
+                    tool-label: g.tool-label;
+                    material: g.material;
+                    name: g.name;
+                    status-label: g.status-label;
+                    status: g.status;
+                    has-color: g.has-color;
+                    color-hex: g.color-hex;
+                    spool-color: g.color;
+                    legible-color: g.legible-color;
+                    active: g.active;
+                    temp: g.temp;
+                    endless-group: g.endless-group;
+                    can-send: root.can-send;
+                    load-gate => { root.send-gcode("MMU_CHANGE_TOOL GATE=" + g.index); }
+                    select-gate => { root.send-gcode("MMU_SELECT GATE=" + g.index); }
+                    edit-gate => { root.edit-gate(g.index); }
+                }
+            }
+        }
 
-            for g in gates: SurfaceCard {
-                border-color: g.active ? g.legible-color : Theme.border;
-                border-width: g.active ? 1.5px : 1px;
+        // 3. 2-Column Command Deck: Quick Actions + Maintenance | Interactive TTG Matrix
+        if present: HorizontalLayout {
+            spacing: 12px;
 
-                HorizontalLayout {
-                    padding: 12px;
-                    spacing: 12px;
+            // Left: Quick Filament Operations + Maintenance + Blobifier/Cutter
+            SurfaceCard {
+                horizontal-stretch: 3;
+                min-width: 0px;
+                preferred-width: 0px;
+                VerticalLayout {
+                    padding: 14px;
+                    spacing: 10px;
 
-                    // Vertical filament color accent pill
-                    Rectangle {
-                        width: 6px;
-                        border-radius: 3px;
-                        background: g.status == 0 ? Theme.text-dim.with-alpha(0.35) : g.color;
-                    }
-
-                    VerticalLayout {
-                        horizontal-stretch: 1;
-                        spacing: 4px;
-                        HorizontalLayout {
-                            spacing: 8px;
-                            Text { text: "Gate " + g.index; font-size: 14px; font-weight: 700; color: Theme.text; vertical-alignment: center; }
-                            StatusPill { label: g.tool-label; tint: Theme.accent; }
-                            StatusPill {
-                                label: g.status-label;
-                                tint: g.status == 1 ? Theme.positive : g.status == 2 ? Theme.accent : Theme.text-muted;
-                            }
-                            Text { text: g.name; font-size: 13px; color: Theme.text; vertical-alignment: center; }
-                        }
-                        Text {
-                            text: (g.material == "" ? "--" : g.material) + "  ·  " + g.temp + "°C  ·  " + g.spool-label + "  ·  ES Group " + g.endless-group;
-                            font-size: 11.5px;
-                            color: Theme.text-muted;
-                        }
+                    SectionTitle { text: "FILAMENT OPERATIONS"; }
+                    HorizontalLayout {
+                        spacing: 7px;
+                        ModernButton { horizontal-stretch: 1; label: "Load"; variant: "primary"; enabled: root.can-send; pad-y: 6px; clicked => { root.send-gcode("MMU_LOAD"); } }
+                        ModernButton { horizontal-stretch: 1; label: "Unload"; variant: "secondary"; enabled: root.can-send; pad-y: 6px; clicked => { root.send-gcode("MMU_UNLOAD"); } }
+                        ModernButton { horizontal-stretch: 1; label: "Eject"; variant: "secondary"; enabled: root.can-send; pad-y: 6px; clicked => { root.send-gcode("MMU_EJECT"); } }
+                        ModernButton { horizontal-stretch: 1; label: "Home MMU"; variant: "secondary"; enabled: root.can-send; pad-y: 6px; clicked => { root.send-gcode("MMU_HOME"); } }
+                        ModernButton { horizontal-stretch: 1; label: "Check Gates"; variant: "secondary"; enabled: root.can-send; pad-y: 6px; clicked => { root.send-gcode("MMU_CHECK_GATES"); } }
+                        ModernButton { horizontal-stretch: 1; label: "Recover"; variant: "secondary"; enabled: root.can-send; pad-y: 6px; clicked => { root.send-gcode("MMU_RECOVER"); } }
+                        ModernButton { horizontal-stretch: 1; label: "Bypass"; variant: "tinted"; tint: Theme.warning; enabled: root.can-send; pad-y: 6px; clicked => { root.send-gcode("MMU_SELECT_BYPASS"); } }
                     }
 
                     HorizontalLayout {
                         spacing: 6px;
-                        alignment: center;
-                        ModernButton { label: "Edit"; variant: "secondary"; pad-y: 6px; clicked => { root.edit-gate(g.index); } }
-                        ModernButton { label: "Select"; variant: "secondary"; enabled: root.can-send; pad-y: 6px; clicked => { root.send-gcode("MMU_SELECT GATE=" + g.index); } }
-                        ModernButton { label: "Load"; variant: "primary"; enabled: root.can-send; pad-y: 6px; clicked => { root.send-gcode("MMU_CHANGE_TOOL GATE=" + g.index); } }
-                        if g.first-tool >= 0: ModernButton {
-                            label: "T" + g.first-tool + " Swap";
+                        SectionTitle { text: "MAINTENANCE"; vertical-alignment: center; }
+                        ModernButton { label: "Servo Up"; variant: "secondary"; enabled: root.can-send; pad-x: 8px; pad-y: 4px; font-sz: 11px; clicked => { root.send-gcode("MMU_SERVO POS=up"); } }
+                        ModernButton { label: "Servo Down"; variant: "secondary"; enabled: root.can-send; pad-x: 8px; pad-y: 4px; font-sz: 11px; clicked => { root.send-gcode("MMU_SERVO POS=down"); } }
+                        ModernButton { label: "Test Grip"; variant: "secondary"; enabled: root.can-send; pad-x: 8px; pad-y: 4px; font-sz: 11px; clicked => { root.send-gcode("MMU_TEST_GRIP"); } }
+                        ModernButton { label: "Test Load"; variant: "secondary"; enabled: root.can-send; pad-x: 8px; pad-y: 4px; font-sz: 11px; clicked => { root.send-gcode("MMU_TEST_LOAD"); } }
+                        ModernButton { label: "Cal. Bowden"; variant: "secondary"; enabled: root.can-send; pad-x: 8px; pad-y: 4px; font-sz: 11px; clicked => { root.send-gcode("MMU_CALIBRATE_BOWDEN"); } }
+                        ModernButton { label: "Cold Pull"; variant: "secondary"; enabled: root.can-send; pad-x: 8px; pad-y: 4px; font-sz: 11px; clicked => { root.send-gcode("MMU_COLD_PULL"); } }
+                        ModernButton { label: "Stats"; variant: "secondary"; pad-x: 8px; pad-y: 4px; font-sz: 11px; clicked => { root.send-gcode("MMU_STATS"); } }
+                    }
+
+                    if has-blobifier || has-cutter: HorizontalLayout {
+                        spacing: 6px;
+                        SectionTitle { text: "BLOBIFIER & CUTTER"; vertical-alignment: center; }
+                        if has-blobifier: ModernButton { label: "Blobifier Clean"; variant: "tinted"; tint: Theme.accent; enabled: root.can-send; pad-x: 9px; pad-y: 4px; font-sz: 11px; clicked => { root.send-gcode("BLOBIFIER_CLEAN"); } }
+                        if has-blobifier: ModernButton { label: "Blobifier Park"; variant: "secondary"; enabled: root.can-send; pad-x: 9px; pad-y: 4px; font-sz: 11px; clicked => { root.send-gcode("BLOBIFIER_PARK"); } }
+                        if has-blobifier: ModernButton { label: "Shake Bucket"; variant: "secondary"; enabled: root.can-send; pad-x: 9px; pad-y: 4px; font-sz: 11px; clicked => { root.send-gcode("BLOBIFIER_SHAKE_BUCKET"); } }
+                        if has-cutter: ModernButton { label: "Servo Cutter"; variant: "tinted"; tint: Theme.warning; enabled: root.can-send; pad-x: 9px; pad-y: 4px; font-sz: 11px; clicked => { root.send-gcode("SERVO_CUTTER_ACTION"); } }
+                    }
+                }
+            }
+
+            // Right: Interactive Tool-to-Gate (TTG) Matrix
+            SurfaceCard {
+                horizontal-stretch: 2;
+                min-width: 0px;
+                preferred-width: 0px;
+                VerticalLayout {
+                    padding: 14px;
+                    spacing: 10px;
+                    HorizontalLayout {
+                        spacing: 6px;
+                        SectionTitle { text: "TTG MAP"; vertical-alignment: center; }
+                        Rectangle { horizontal-stretch: 1; }
+                        ModernButton { label: "Reset 1:1"; variant: "secondary"; pad-x: 8px; pad-y: 4px; font-sz: 10.5px; clicked => { root.reset-ttg(); } }
+                        ModernButton { label: "Apply"; variant: "tinted"; tint: Theme.positive; pad-x: 10px; pad-y: 4px; font-sz: 10.5px; clicked => { root.apply-ttg(); } }
+                    }
+                    Text {
+                        text: "Click any tool pill to cycle its mapped physical gate.";
+                        font-size: 11px;
+                        color: Theme.text-muted;
+                    }
+                    HorizontalLayout {
+                        spacing: 6px;
+                        for item in ttg-map: ModernButton {
+                            horizontal-stretch: 1;
+                            label: "T" + item.tool + " → G" + item.gate;
                             variant: "tinted";
-                            tint: g.legible-color;
-                            enabled: root.can-send;
-                            pad-y: 6px;
-                            clicked => { root.send-gcode("MMU_CHANGE_TOOL TOOL=" + g.first-tool); }
+                            tint: item.color;
+                            pad-x: 6px;
+                            pad-y: 8px;
+                            font-sz: 12px;
+                            clicked => { root.cycle-ttg(item.tool); }
                         }
                     }
                 }

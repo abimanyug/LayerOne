@@ -300,6 +300,7 @@ pub struct ConsoleLine {
 pub struct MmuGate {
     pub index: usize,
     pub status: i32, // -1 unknown, 0 empty, 1 available, 2 buffered
+    pub has_color: bool,
     pub color_rgb: [f32; 3],
     pub material: String,
     pub name: String,

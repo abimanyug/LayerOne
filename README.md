@@ -5,8 +5,8 @@
 <h1 align="center">LayerOne</h1>
 
 <p align="center">
-  <strong>Native Linux desktop cockpit for Klipper &amp; Moonraker 3D printers</strong><br/>
-  Built in pure Rust + Slint 1.9 with interactive 3D bed mesh, Happy Hare v3/v4 MMU, Shake&amp;Tune, high-FPS webcam, and KDE Plasma 6 integration.
+  <strong>A fast, native Linux desktop cockpit for Klipper &amp; Moonraker 3D printers.</strong><br/>
+  Monitor prints, inspect 3D bed meshes, manage Happy Hare MMUs, and tune your printer — without keeping a browser tab open.
 </p>
 
 <p align="center">
@@ -15,75 +15,83 @@
 
 ---
 
-## Highlights
+## What LayerOne Provides
 
-- **Pure Rust + Slint 1.9**: Native Wayland/X11 desktop performance with bespoke hardware instruments (`ThermalArcGauge`, `CircularJogDial`, `SpoolCartridge`) and zero Electron/browser overhead.
-- **KDE Plasma 6 Integration**:
-  - Automatically follows KDE Dark/Light mode and system accent color from `~/.config/kdeglobals` (with manual theme override in Settings).
-  - Native `StatusNotifierItem` system tray icon (`ksni`) with live print progress & temperatures.
-  - Native D-Bus desktop notifications (`notify-rust`) for print complete, pause, error, and MMU attention alerts.
-  - Native file picker (`rfd`) for G-code uploads.
-- **Focused Cockpit**:
-  - Slim top bar with multi-printer profile switcher, conditional amber **Save Config** button (`save_config_pending`), Cooldown, Restart FW, and confirmed E-Stop.
-  - Job Ribbon with embedded G-code **3D thumbnail**, live `M117` status message, file-relative progress, layer count, and blended ETA.
-  - Split **MOTION** (circular XY jog dial + Z rocker + step selector) and **CONTROLS** (interactive absolute X/Y/Z inputs, Home, Center Bed, smart Motors Off, auto-detected Z-Tilt / QGL, Screws Tilt, Z-Offset Apply via `Z_OFFSET_APPLY_PROBE`/`_ENDSTOP`, Part Cooling Fan + quick presets, live `VEL / ACCEL / SCV / PA / FLOW` motion telemetry, and auto-detected Shake&amp;Tune triggers).
-  - High-FPS MJPEG side camera with automatic Moonraker flip/rotation, floating transport + FPS HUD, `Fill | Fit`, `Cam | Bed` 2D gantry toggle, and fullscreen overlay (`Esc` to close).
-  - Twin 270° thermal arc gauges, auto-discovered probe/MCU/host sensor chips, quick material presets, and real-time thermal sparkline.
-  - Auto-scrolling HTML-capable G-code console with `↑`/`↓` command history, `server.gcode_store` history on connect, immediate `M112` interception, and temp-spam filtering.
-- **Interactive 3D / 2D Bed Mesh Heightmap**:
-  - Drag-to-orbit shaded 3D surface with adaptive elevation contours, toggleable probe wireframe, translucent `Z = 0` reference plane, Z-scale exaggeration, peak/valley pins, live nozzle marker, hover `(X, Y, Z)` readout, 2D numeric `Values` mode + right-click nozzle move, named profile calibration/save, and bed diagnostics (flatness rating, mean/σ, X/Y tilt, peak/valley coordinates).
-- **Auto-Detected Happy Hare v3/v4 MMU** (ERCF, PicoMMU, Tradrack, BoxTurtle, etc.):
-  - Automatically hidden on non-MMU printers; when detected, shows animated filament path visualizer, hardware LED sensor board, Spool Bay, Gate Map Editor (`MMU_GATE_MAP`), TTG Map Editor (`MMU_TTG_MAP` + `Reset 1:1`), Endless Spool, Cold Pull, and auto-detected Blobifier &amp; Servo Cutter controls.
-- **Tuning, Files &amp; Machine**:
-  - 2-column **Tuning** page with cold-extrude-guarded Filament Control, Speed (`M220`), Flow (`M221`), Velocity/Accel/SCV/PA/Retraction limits, auto-detected Stealthburner LEDs, Filament Sensors, PWM/digital Output Pins, Extra Fans, Power Devices (respecting `locked_while_printing`), and searchable Klipper Macros.
-  - Searchable &amp; sortable **Files** library (`Newest | Name | Size`) with native upload and live Moonraker Print Queue.
-  - **Machine** dashboard with Moonraker Warnings, live Host CPU/RAM/Temp (`notify_proc_stat_update`), auto-discovered service restarts, Reboot/Shutdown, Update Manager, and Print History with success-rate stats.
-- **First-Boot Setup**: Guided connection wizard with live Moonraker &amp; MMU detection, saved to `~/.config/layerone/config.json`.
+### Live Print Cockpit
+Everything you use day-to-day, laid out in one calm, jitter-free screen:
+- **Job Progress Bar**: Displays your model's 3D thumbnail, live printer messages, progress percentage, layer count, remaining time, ETA, and filament used — with one-click Pause, Resume, and confirmed Cancel.
+- **Motion & Controls**: Circular XY jog dial with Z rocker and step-size selector, interactive X/Y/Z coordinate inputs, unified Home `X | Y | Z`, Center Bed, Motors Off, Z-Tilt / QGL leveling, Screws Tilt, Z-offset babystepping with save, and Part Cooling Fan presets.
+- **Live Print Telemetry**: Real-time velocity, acceleration, square corner velocity, pressure advance, and volumetric flow monitoring, plus quick **Shake&Tune** calibration triggers when installed.
+- **Camera & 2D Gantry View**: Smooth live camera feed with automatic orientation, `Fill | Fit` framing, fullscreen mode, and a toggleable 2D live nozzle position view.
+- **Thermal Cluster**: Twin 270° extruder & bed gauges, quick material preheat presets (`Off`, `PLA`, `PETG`, `ASA`), extra temperature sensor chips, and a live temperature graph.
+- **G-code Console**: Color-formatted terminal with command history (`↑`/`↓`), temperature spam filtering, and instant emergency stop protection.
+- **Print-Time Safety**: Automatically disables homing, jogging, leveling, calibration, and service restarts while a print is active so accidental clicks can't ruin a job.
 
----
+### Interactive 3D & 2D Bed Mesh
+Turn bed leveling data into clear, actionable diagnostics:
+- **Drag-to-Orbit 3D Heightmap**: Shaded surface with elevation contours, probe grid wireframe, zero-reference plane, adjustable Z-scale exaggeration, peak/valley markers, and live nozzle tracking.
+- **2D Inspection Mode**: Toggle exact numeric Z values per probe point and right-click anywhere on the bed to move the nozzle directly to that spot.
+- **Bed Diagnostics**: Instant flatness rating, min/max variance, mean & standard deviation, X/Y tilt hints, and named mesh profile calibration, loading, and saving.
+- **Screws Tilt & Exclude Object**: Visual bed-screw adjustment guidance and an interactive map to cancel individual failed parts mid-print.
 
-## System Dependencies (Linux)
+### Happy Hare Multi-Material (MMU)
+Automatically appears when Happy Hare v3/v4 is detected (ERCF, PicoMMU, Tradrack, BoxTurtle, etc.) and stays completely hidden on single-extruder printers:
+- **Visual Spool Bay**: Side-by-side filament spool cards showing each gate's color, material, temperature, status, and active highlight — with one-click Load, Select, and Edit.
+- **Live Filament Path & Sensors**: Animated path tracker from Gate through Bowden to Nozzle alongside real-time hardware sensor LEDs.
+- **Spool & Tool Mapping**: Visual gate editor with a 16-color filament palette and material presets, interactive Tool-to-Gate (TTG) remapping, Endless Spool toggle, and auto-detected Blobifier & Servo Cutter controls.
 
-- **Rust toolchain** (stable via `rustup`)
-- **System libraries**:
-  - **Arch Linux**:
-    ```bash
-    sudo pacman -S --needed base-devel pkgconf openssl fontconfig freetype2 libxkbcommon wayland dbus
-    ```
-  - **Fedora**:
-    ```bash
-    sudo dnf install gcc-c++ pkgconf-pkg-config openssl-devel fontconfig-devel freetype-devel libxkbcommon-devel wayland-devel dbus-devel
-    ```
-  - **Ubuntu / Debian / KDE Neon**:
-    ```bash
-    sudo apt install build-essential pkg-config libssl-dev libfontconfig1-dev libfreetype6-dev libxkbcommon-dev libwayland-dev libdbus-1-dev
-    ```
+### Tuning, Files & Printer Management
+- **Tuning & Macros**: Cold-extrude-protected filament loading, speed & flow overrides, live velocity/acceleration/SCV/pressure-advance/retraction limits, filament sensors, extra fans, output pins, LEDs, power devices, and searchable macros.
+- **Files & Print Queue**: Searchable and sortable G-code library (`Newest`, `Name`, `Size`), native desktop file upload, and Moonraker print queue management.
+- **Machine Health**: Live host CPU, memory, and temperature monitoring, Klipper/Moonraker/Crowsnest service restarts, software update manager, server warnings, and print history with success-rate stats.
+
+### Desktop Integration & Personalization
+- **Multi-Printer Profiles**: Guided first-run setup wizard and instant profile switching from the top bar.
+- **5 Built-in Color Schemes**: Switch live between **Plasma**, **Voron**, **Nord**, **Amber**, and **Emerald** in both Dark and Light modes, or automatically follow your KDE Plasma theme and accent color.
+- **System Tray & Notifications**: Live status in your system tray and native desktop alerts when prints complete, pause, error, or need MMU attention.
 
 ---
 
-## Build, Test &amp; Install
+## Getting Started
+
+### Prerequisites (Linux)
+Install the [Rust toolchain](https://rustup.rs/) and system libraries for your distribution:
+
+- **Arch Linux**:
+  ```bash
+  sudo pacman -S --needed base-devel pkgconf openssl fontconfig freetype2 libxkbcommon wayland dbus
+  ```
+- **Fedora**:
+  ```bash
+  sudo dnf install gcc-c++ pkgconf-pkg-config openssl-devel fontconfig-devel freetype-devel libxkbcommon-devel wayland-devel dbus-devel
+  ```
+- **Ubuntu / Debian / KDE Neon**:
+  ```bash
+  sudo apt install build-essential pkg-config libssl-dev libfontconfig1-dev libfreetype6-dev libxkbcommon-dev libwayland-dev libdbus-1-dev
+  ```
+
+### Build & Install
 
 ```bash
-# Run unit tests
-cargo test
-
-# Build optimized release binary (recommended for full-speed camera & 3D heightmap)
+# Build the optimized release binary
 cargo build --release
 
-# Launch LayerOne
+# Run directly
 ./target/release/layerone
 
-# Useful CLI flags
-./target/release/layerone --setup                        # Open First-Boot Setup
-./target/release/layerone --url http://mainsailos.local  # Temporary Moonraker URL override
-
-# Install to ~/.local/bin + KDE Plasma 6 Application Launcher
+# Or install to ~/.local/bin and your KDE Plasma application launcher
 ./install.sh
+```
+
+### Useful Launch Options
+
+```bash
+./target/release/layerone --setup                       # Re-open the first-time printer setup wizard
+./target/release/layerone --url http://mainsailos.local # Connect to a different Moonraker URL for this session
 ```
 
 ---
 
-## Developer Documentation
+## License
 
-- [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) — Module map, runtime data flow, camera pipeline, and extension guide.
-- [AGENTS.md](AGENTS.md) — Development conventions and Slint 1.9 guardrails.
+Licensed under the [GNU General Public License v3.0](LICENSE).
