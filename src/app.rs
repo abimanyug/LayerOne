@@ -653,9 +653,19 @@ impl Controller {
                 }
             })
             .collect();
-        set_model_if_changed(win.get_console_lines(), lines, |m| {
+        let prev_console = win.get_console_lines();
+        let console_changed = prev_console.row_count() != lines.len()
+            || lines
+                .last()
+                .zip(prev_console.row_data(prev_console.row_count().saturating_sub(1)))
+                .map(|(a, b)| a != &b)
+                .unwrap_or(false);
+        set_model_if_changed(prev_console, lines, |m| {
             win.set_console_lines(m)
         });
+        if console_changed {
+            win.set_console_scroll_seq(win.get_console_scroll_seq().wrapping_add(1));
+        }
 
         // Camera name (live/status/image are pushed directly by the camera stream callback)
         win.set_webcam_name(st.webcam_name.to_uppercase().into());
