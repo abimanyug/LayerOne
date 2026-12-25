@@ -159,11 +159,22 @@ fn blend_px(pixels: &mut [Rgba8Pixel], w: u32, h: u32, x: i32, y: i32, rgba: [u8
     }
     let idx = (y as u32 * w + x as u32) as usize;
     let dst = pixels[idx];
-    let sa = rgba[3] as u32;
-    let inv = 255 - sa;
-    let r = ((rgba[0] as u32 * sa + dst.r as u32 * inv) / 255) as u8;
-    let g = ((rgba[1] as u32 * sa + dst.g as u32 * inv) / 255) as u8;
-    let b = ((rgba[2] as u32 * sa + dst.b as u32 * inv) / 255) as u8;
-    let a = (sa + (dst.a as u32 * inv) / 255).min(255) as u8;
+    let sa = rgba[3] as f32 / 255.0;
+    let da = dst.a as f32 / 255.0;
+    let out_a = sa + da * (1.0 - sa);
+    if out_a <= 0.0001 {
+        pixels[idx] = Rgba8Pixel::new(0, 0, 0, 0);
+        return;
+    }
+    let r = ((rgba[0] as f32 * sa + dst.r as f32 * da * (1.0 - sa)) / out_a)
+        .round()
+        .clamp(0.0, 255.0) as u8;
+    let g = ((rgba[1] as f32 * sa + dst.g as f32 * da * (1.0 - sa)) / out_a)
+        .round()
+        .clamp(0.0, 255.0) as u8;
+    let b = ((rgba[2] as f32 * sa + dst.b as f32 * da * (1.0 - sa)) / out_a)
+        .round()
+        .clamp(0.0, 255.0) as u8;
+    let a = (out_a * 255.0).round().clamp(0.0, 255.0) as u8;
     pixels[idx] = Rgba8Pixel::new(r, g, b, a);
 }

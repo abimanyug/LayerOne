@@ -431,6 +431,7 @@ export component CockpitView inherits Rectangle {
                                 homed-xy: root.homed-x && root.homed-y;
                                 homed-z: root.homed-z;
                                 enabled: !root.is-printing;
+                                home-enabled: !root.print-active;
                                 jog(a, d) => { root.jog-axis(a, d); }
                                 home-xy => { root.home-axes("X Y"); }
                                 home-z => { root.home-axes("Z"); }
@@ -574,7 +575,7 @@ export component CockpitView inherits Rectangle {
                                     horizontal-stretch: 2;
                                     label: "Center Bed";
                                     variant: "secondary";
-                                    enabled: !root.is-printing;
+                                    enabled: !root.print-active;
                                     pad-x: 8px; pad-y: 6px;
                                     clicked => { root.center-bed(); }
                                 }
@@ -914,7 +915,7 @@ export component CockpitView inherits Rectangle {
                                     clicked => {
                                         if root.mmu-can-send {
                                             if g.active {
-                                                if !root.mmu-loaded {
+                                                if root.mmu-filament-pos == 0 {
                                                     root.send-gcode("MMU_LOAD");
                                                 }
                                             } else {
@@ -1140,7 +1141,7 @@ export component CockpitView inherits Rectangle {
                             // Quick Material Presets tucked cleanly into header row!
                             HorizontalLayout {
                                 spacing: 5px;
-                                ModernButton { label: "Off"; variant: "secondary"; enabled: !root.is-printing; pad-x: 8px; pad-y: 3px; font-sz: 10.5px; clicked => { root.cooldown(); } }
+                                ModernButton { label: "Off"; variant: "secondary"; enabled: !root.print-active; pad-x: 8px; pad-y: 3px; font-sz: 10.5px; clicked => { root.cooldown(); } }
                                 ModernButton { label: "PLA"; variant: "secondary"; enabled: !root.is-printing; pad-x: 8px; pad-y: 3px; font-sz: 10.5px; clicked => { root.apply-preset(210, 60); } }
                                 ModernButton { label: "PETG"; variant: "secondary"; enabled: !root.is-printing; pad-x: 8px; pad-y: 3px; font-sz: 10.5px; clicked => { root.apply-preset(235, 80); } }
                                 ModernButton { label: "ASA"; variant: "secondary"; enabled: !root.is-printing; pad-x: 8px; pad-y: 3px; font-sz: 10.5px; clicked => { root.apply-preset(245, 105); } }

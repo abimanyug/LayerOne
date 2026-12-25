@@ -320,7 +320,7 @@ export component MmuPageView inherits ScrollView {
                     spool-color: g.color;
                     legible-color: g.legible-color;
                     active: g.active;
-                    loaded: g.active && root.loaded;
+                    loaded: root.loaded || root.filament-pos > 0;
                     filament-pos: root.filament-pos;
                     espooler: g.espooler;
                     temp: g.temp;
@@ -353,7 +353,7 @@ export component MmuPageView inherits ScrollView {
                         spool-color: g.color;
                         legible-color: g.legible-color;
                         active: g.active;
-                        loaded: g.active && root.loaded;
+                        loaded: root.loaded || root.filament-pos > 0;
                         filament-pos: root.filament-pos;
                         espooler: g.espooler;
                         temp: g.temp;

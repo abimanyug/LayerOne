@@ -739,6 +739,9 @@ export component AppWindow inherits Window {
                 send-gcode(s) => { root.send-gcode(s); }
                 resume-print => { root.resume-print(); }
                 open-fix-state => {
+                    if root.mmu-gates.length == 0 || root.mmu-fix-gate < 0 || root.mmu-fix-gate >= root.mmu-gates.length {
+                        root.mmu-fix-gate = 0;
+                    }
                     root.mmu-fix-modal-visible = true;
                 }
                 toggle-endless-spool(on) => { root.send-gcode("MMU_ENDLESS_SPOOL ENABLE=" + (on ? "1" : "0")); }
@@ -885,7 +888,7 @@ export component AppWindow inherits Window {
                 search-query <=> root.files-search;
                 sort-mode <=> root.files-sort-mode;
                 can-print: root.connected && root.print-state != "PRINTING" && root.print-state != "PAUSED";
-                is-printing: root.is-printing;
+                is-printing: root.print-active;
                 search-changed(q) => { root.files-search-changed(q); }
                 sort-changed(m) => { root.files-sort-changed(m); }
                 refresh-files => { root.refresh-files(); }
@@ -905,6 +908,7 @@ export component AppWindow inherits Window {
                 sub-tab <=> root.machine-sub-tab;
                 cpu-pct: root.cpu-pct;
                 is-printing: root.print-active;
+                connected: root.connected;
                 cpu-str: root.cpu-str;
                 mem-frac: root.mem-frac;
                 mem-str: root.mem-str;
@@ -1022,7 +1026,8 @@ export component AppWindow inherits Window {
 
                 ScrollView {
                     vertical-stretch: 1;
-                    VerticalLayout {
+                    preferred-height: pbody.preferred-height;
+                    pbody := VerticalLayout {
                         spacing: 10px;
                         alignment: start;
                         if root.prompt-body != "": Text {
@@ -1155,7 +1160,7 @@ export component AppWindow inherits Window {
                             label: "Mark Unloaded";
                             variant: "tinted";
                             tint: Theme.warning;
-                            enabled: root.mmu-can-send && !root.mmu-busy;
+                            enabled: root.mmu-can-send && !root.mmu-busy && root.mmu-gates.length > 0;
                             pad-y: 9px;
                             clicked => {
                                 root.send-gcode("MMU_RECOVER LOADED=0 GATE=" + root.mmu-fix-gate);
@@ -1167,7 +1172,7 @@ export component AppWindow inherits Window {
                             label: "Mark Loaded (G" + root.mmu-fix-gate + ")";
                             variant: "tinted";
                             tint: Theme.positive;
-                            enabled: root.mmu-can-send && !root.mmu-busy;
+                            enabled: root.mmu-can-send && !root.mmu-busy && root.mmu-gates.length > 0;
                             pad-y: 9px;
                             clicked => {
                                 root.send-gcode("MMU_RECOVER LOADED=1 GATE=" + root.mmu-fix-gate);
@@ -1198,7 +1203,7 @@ export component AppWindow inherits Window {
                             horizontal-stretch: 1;
                             label: "MMU Motors Off";
                             variant: "secondary";
-                            enabled: root.mmu-can-send && !root.mmu-busy;
+                            enabled: root.mmu-can-send && !root.mmu-busy && root.mmu-gates.length > 0;
                             pad-y: 6px;
                             font-sz: 11.5px;
                             clicked => { root.send-gcode("MMU_MOTORS_OFF"); }
@@ -1207,7 +1212,7 @@ export component AppWindow inherits Window {
                             horizontal-stretch: 1;
                             label: "Preload G" + root.mmu-fix-gate;
                             variant: "secondary";
-                            enabled: root.mmu-can-send && !root.mmu-busy;
+                            enabled: root.mmu-can-send && !root.mmu-busy && root.mmu-gates.length > 0;
                             pad-y: 6px;
                             font-sz: 11.5px;
                             clicked => { root.send-gcode("MMU_PRELOAD GATE=" + root.mmu-fix-gate); }
@@ -1216,7 +1221,7 @@ export component AppWindow inherits Window {
                             horizontal-stretch: 1;
                             label: "Eject G" + root.mmu-fix-gate;
                             variant: "secondary";
-                            enabled: root.mmu-can-send && !root.mmu-busy;
+                            enabled: root.mmu-can-send && !root.mmu-busy && root.mmu-gates.length > 0;
                             pad-y: 6px;
                             font-sz: 11.5px;
                             clicked => { root.send-gcode("MMU_EJECT GATE=" + root.mmu-fix-gate); }
@@ -1225,7 +1230,7 @@ export component AppWindow inherits Window {
                             horizontal-stretch: 1;
                             label: "Check G" + root.mmu-fix-gate;
                             variant: "secondary";
-                            enabled: root.mmu-can-send && !root.mmu-busy;
+                            enabled: root.mmu-can-send && !root.mmu-busy && root.mmu-gates.length > 0;
                             pad-y: 6px;
                             font-sz: 11.5px;
                             clicked => { root.send-gcode("MMU_CHECK_GATE GATE=" + root.mmu-fix-gate); }

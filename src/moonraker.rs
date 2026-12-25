@@ -144,6 +144,7 @@ pub enum MoonrakerEvent {
         path: String,
         saved_content: String,
         restarted: bool,
+        restart_error: Option<String>,
     },
     ConfigOpFailed(String),
     Toast(String),
@@ -330,8 +331,27 @@ async fn run_moonraker_loop(
                 });
 
                 let (mut ws_write, mut ws_read) = ws_stream.split();
-                // Drain any stale commands queued while offline so they never burst-replay on reconnect
-                while cmd_rx.try_recv().is_ok() {}
+                // Drain any stale commands queued while offline so they never burst-replay on reconnect,
+                // notifying the UI for commands that expect completion/error events.
+                while let Ok(stale) = cmd_rx.try_recv() {
+                    match stale {
+                        MoonrakerCommand::SendGcode(script) => {
+                            let _ = evt_tx.send(MoonrakerEvent::GcodeFinished {
+                                script,
+                                ok: false,
+                                error: Some("Not connected to Moonraker".into()),
+                            });
+                        }
+                        MoonrakerCommand::ReadConfigFile(_)
+                        | MoonrakerCommand::SaveConfigFile { .. }
+                        | MoonrakerCommand::UploadConfigFile { .. } => {
+                            let _ = evt_tx.send(MoonrakerEvent::ConfigOpFailed(
+                                "Not connected to Moonraker".into(),
+                            ));
+                        }
+                        _ => {}
+                    }
+                }
                 let mut rpc_id: u64 = 1;
                 let mut pending: HashMap<u64, String> = HashMap::new();
                 let mut last_filename = String::new();
@@ -398,7 +418,21 @@ async fn run_moonraker_loop(
                                 break;
                             }
                             if pending.len() > 256 {
-                                pending.clear();
+                                let cutoff = rpc_id.saturating_sub(64);
+                                let stale_ids: Vec<u64> =
+                                    pending.keys().copied().filter(|&k| k < cutoff).collect();
+                                for sid in stale_ids {
+                                    if let Some(m) = pending.remove(&sid) {
+                                        if let Some(script) = m.strip_prefix("printer.gcode.script:")
+                                        {
+                                            let _ = evt_tx.send(MoonrakerEvent::GcodeFinished {
+                                                script: script.to_string(),
+                                                ok: false,
+                                                error: Some("RPC timed out".into()),
+                                            });
+                                        }
+                                    }
+                                }
                             }
                             if ws_write.send(WsMessage::Ping(vec![])).await.is_err() {
                                 break;
@@ -452,7 +486,11 @@ async fn run_moonraker_loop(
                                         rpc_id += 1;
                                         pending.insert(id, "printer.emergency_stop".into());
                                         let msg = json!({"jsonrpc": "2.0", "method": "printer.emergency_stop", "id": id});
-                                        let _ = ws_write.send(WsMessage::Text(msg.to_string())).await;
+                                        if let Err(e) = ws_write.send(WsMessage::Text(msg.to_string())).await {
+                                            pending.remove(&id);
+                                            let _ = evt_tx.send(MoonrakerEvent::Toast(format!("Emergency Stop send failed: {e}")));
+                                            break;
+                                        }
                                         let _ = evt_tx.send(MoonrakerEvent::ConsoleLine {
                                             kind: ConsoleKind::Error,
                                             text: "!! M112 intercepted -> printer.emergency_stop".into(),
@@ -469,31 +507,51 @@ async fn run_moonraker_loop(
                                         let msg = json!({
                                             "jsonrpc": "2.0",
                                             "method": "printer.gcode.script",
-                                            "params": {"script": script},
+                                            "params": {"script": script.clone()},
                                             "id": id
                                         });
-                                        let _ = ws_write.send(WsMessage::Text(msg.to_string())).await;
+                                        if let Err(e) = ws_write.send(WsMessage::Text(msg.to_string())).await {
+                                            pending.remove(&id);
+                                            let _ = evt_tx.send(MoonrakerEvent::GcodeFinished {
+                                                script,
+                                                ok: false,
+                                                error: Some(format!("Send failed: {e}")),
+                                            });
+                                            break;
+                                        }
                                     }
                                 }
                                 MoonrakerCommand::PausePrint => {
                                     let id = rpc_id; rpc_id += 1;
                                     pending.insert(id, "printer.print.pause".into());
                                     let msg = json!({"jsonrpc": "2.0", "method": "printer.print.pause", "id": id});
-                                    let _ = ws_write.send(WsMessage::Text(msg.to_string())).await;
+                                    if ws_write.send(WsMessage::Text(msg.to_string())).await.is_err() {
+                                        pending.remove(&id);
+                                        let _ = evt_tx.send(MoonrakerEvent::Toast("Failed to send Pause (disconnected)".into()));
+                                        break;
+                                    }
                                     let _ = evt_tx.send(MoonrakerEvent::Toast("Pausing print…".into()));
                                 }
                                 MoonrakerCommand::ResumePrint => {
                                     let id = rpc_id; rpc_id += 1;
                                     pending.insert(id, "printer.print.resume".into());
                                     let msg = json!({"jsonrpc": "2.0", "method": "printer.print.resume", "id": id});
-                                    let _ = ws_write.send(WsMessage::Text(msg.to_string())).await;
+                                    if ws_write.send(WsMessage::Text(msg.to_string())).await.is_err() {
+                                        pending.remove(&id);
+                                        let _ = evt_tx.send(MoonrakerEvent::Toast("Failed to send Resume (disconnected)".into()));
+                                        break;
+                                    }
                                     let _ = evt_tx.send(MoonrakerEvent::Toast("Resuming print…".into()));
                                 }
                                 MoonrakerCommand::CancelPrint => {
                                     let id = rpc_id; rpc_id += 1;
                                     pending.insert(id, "printer.print.cancel".into());
                                     let msg = json!({"jsonrpc": "2.0", "method": "printer.print.cancel", "id": id});
-                                    let _ = ws_write.send(WsMessage::Text(msg.to_string())).await;
+                                    if ws_write.send(WsMessage::Text(msg.to_string())).await.is_err() {
+                                        pending.remove(&id);
+                                        let _ = evt_tx.send(MoonrakerEvent::Toast("Failed to send Cancel (disconnected)".into()));
+                                        break;
+                                    }
                                     let _ = evt_tx.send(MoonrakerEvent::Toast("Cancelling print…".into()));
                                 }
                                 MoonrakerCommand::StartPrint(filename) => {
@@ -505,14 +563,22 @@ async fn run_moonraker_loop(
                                         "params": {"filename": filename},
                                         "id": id
                                     });
-                                    let _ = ws_write.send(WsMessage::Text(msg.to_string())).await;
+                                    if ws_write.send(WsMessage::Text(msg.to_string())).await.is_err() {
+                                        pending.remove(&id);
+                                        let _ = evt_tx.send(MoonrakerEvent::Toast("Failed to start print (disconnected)".into()));
+                                        break;
+                                    }
                                     let _ = evt_tx.send(MoonrakerEvent::Toast(format!("Starting {filename}…")));
                                 }
                                 MoonrakerCommand::EmergencyStop => {
                                     let id = rpc_id; rpc_id += 1;
                                     pending.insert(id, "printer.emergency_stop".into());
                                     let msg = json!({"jsonrpc": "2.0", "method": "printer.emergency_stop", "id": id});
-                                    let _ = ws_write.send(WsMessage::Text(msg.to_string())).await;
+                                    if ws_write.send(WsMessage::Text(msg.to_string())).await.is_err() {
+                                        pending.remove(&id);
+                                        let _ = evt_tx.send(MoonrakerEvent::Toast("Failed to send E-STOP (disconnected)".into()));
+                                        break;
+                                    }
                                     let _ = evt_tx.send(MoonrakerEvent::ConsoleLine {
                                         kind: ConsoleKind::Error,
                                         text: "!! Sent EMERGENCY STOP".into(),
@@ -523,7 +589,11 @@ async fn run_moonraker_loop(
                                     let id = rpc_id; rpc_id += 1;
                                     pending.insert(id, "printer.firmware_restart".into());
                                     let msg = json!({"jsonrpc": "2.0", "method": "printer.firmware_restart", "id": id});
-                                    let _ = ws_write.send(WsMessage::Text(msg.to_string())).await;
+                                    if ws_write.send(WsMessage::Text(msg.to_string())).await.is_err() {
+                                        pending.remove(&id);
+                                        let _ = evt_tx.send(MoonrakerEvent::Toast("Failed to restart firmware (disconnected)".into()));
+                                        break;
+                                    }
                                     let _ = evt_tx.send(MoonrakerEvent::Toast("Restarting Klipper firmware…".into()));
                                 }
                                 MoonrakerCommand::RefreshFiles => {
@@ -559,7 +629,11 @@ async fn run_moonraker_loop(
                                         "params": {"path": format!("gcodes/{path}")},
                                         "id": id
                                     });
-                                    let _ = ws_write.send(WsMessage::Text(msg.to_string())).await;
+                                    if ws_write.send(WsMessage::Text(msg.to_string())).await.is_err() {
+                                        pending.remove(&id);
+                                        let _ = evt_tx.send(MoonrakerEvent::Toast("Failed to delete file (disconnected)".into()));
+                                        break;
+                                    }
                                 }
                                 MoonrakerCommand::SetPowerDevice { device, on } => {
                                     // Use JSON-RPC machine.device_power.post_device (handles spaces in device names)
@@ -572,7 +646,11 @@ async fn run_moonraker_loop(
                                         "params": {"device": device, "action": action},
                                         "id": id
                                     });
-                                    let _ = ws_write.send(WsMessage::Text(msg.to_string())).await;
+                                    if ws_write.send(WsMessage::Text(msg.to_string())).await.is_err() {
+                                        pending.remove(&id);
+                                        let _ = evt_tx.send(MoonrakerEvent::Toast("Failed to toggle power device (disconnected)".into()));
+                                        break;
+                                    }
                                 }
                                 MoonrakerCommand::RefreshHistory => {
                                     let h = http.clone();
@@ -609,7 +687,11 @@ async fn run_moonraker_loop(
                                         "params": params,
                                         "id": id
                                     });
-                                    let _ = ws_write.send(WsMessage::Text(msg.to_string())).await;
+                                    if ws_write.send(WsMessage::Text(msg.to_string())).await.is_err() {
+                                        pending.remove(&id);
+                                        let _ = evt_tx.send(MoonrakerEvent::Toast(format!("Failed to update {name} (disconnected)")));
+                                        break;
+                                    }
                                     let _ = evt_tx.send(MoonrakerEvent::Toast(format!("Updating {name}…")));
                                 }
                                 MoonrakerCommand::RefreshHostStats => {
@@ -630,21 +712,33 @@ async fn run_moonraker_loop(
                                         "params": {"service": svc},
                                         "id": id
                                     });
-                                    let _ = ws_write.send(WsMessage::Text(msg.to_string())).await;
+                                    if ws_write.send(WsMessage::Text(msg.to_string())).await.is_err() {
+                                        pending.remove(&id);
+                                        let _ = evt_tx.send(MoonrakerEvent::Toast(format!("Failed to restart {svc} (disconnected)")));
+                                        break;
+                                    }
                                     let _ = evt_tx.send(MoonrakerEvent::Toast(format!("Restarting {svc}…")));
                                 }
                                 MoonrakerCommand::HostReboot => {
                                     let id = rpc_id; rpc_id += 1;
                                     pending.insert(id, "machine.reboot".into());
                                     let msg = json!({"jsonrpc": "2.0", "method": "machine.reboot", "id": id});
-                                    let _ = ws_write.send(WsMessage::Text(msg.to_string())).await;
+                                    if ws_write.send(WsMessage::Text(msg.to_string())).await.is_err() {
+                                        pending.remove(&id);
+                                        let _ = evt_tx.send(MoonrakerEvent::Toast("Failed to reboot host (disconnected)".into()));
+                                        break;
+                                    }
                                     let _ = evt_tx.send(MoonrakerEvent::Toast("Rebooting host…".into()));
                                 }
                                 MoonrakerCommand::HostShutdown => {
                                     let id = rpc_id; rpc_id += 1;
                                     pending.insert(id, "machine.shutdown".into());
                                     let msg = json!({"jsonrpc": "2.0", "method": "machine.shutdown", "id": id});
-                                    let _ = ws_write.send(WsMessage::Text(msg.to_string())).await;
+                                    if ws_write.send(WsMessage::Text(msg.to_string())).await.is_err() {
+                                        pending.remove(&id);
+                                        let _ = evt_tx.send(MoonrakerEvent::Toast("Failed to shut down host (disconnected)".into()));
+                                        break;
+                                    }
                                     let _ = evt_tx.send(MoonrakerEvent::Toast("Shutting down host…".into()));
                                 }
                                 MoonrakerCommand::EnqueuePrint(filename) => {
@@ -803,6 +897,16 @@ async fn run_moonraker_loop(
                     }
                 }
 
+                // Notify any in-flight G-code scripts that the socket disconnected
+                for (_, m) in pending.drain() {
+                    if let Some(script) = m.strip_prefix("printer.gcode.script:") {
+                        let _ = evt_tx.send(MoonrakerEvent::GcodeFinished {
+                            script: script.to_string(),
+                            ok: false,
+                            error: Some("Disconnected from Moonraker".into()),
+                        });
+                    }
+                }
                 let _ = evt_tx.send(MoonrakerEvent::ConnectionChanged(
                     ConnectionState::Disconnected,
                 ));
@@ -829,7 +933,6 @@ async fn run_moonraker_loop(
                 cmd_opt = cmd_rx.recv() => {
                     match cmd_opt {
                         None => return,
-                        Some(MoonrakerCommand::Reconnect) => break,
                         Some(MoonrakerCommand::SendGcode(script)) => {
                             let _ = evt_tx.send(MoonrakerEvent::GcodeFinished {
                                 script,
@@ -837,6 +940,13 @@ async fn run_moonraker_loop(
                                 error: Some("Not connected to Moonraker".into()),
                             });
                             let _ = evt_tx.send(MoonrakerEvent::Toast("Not connected to Moonraker".into()));
+                        }
+                        Some(MoonrakerCommand::ReadConfigFile(_))
+                        | Some(MoonrakerCommand::SaveConfigFile { .. })
+                        | Some(MoonrakerCommand::UploadConfigFile { .. }) => {
+                            let _ = evt_tx.send(MoonrakerEvent::ConfigOpFailed(
+                                "Not connected to Moonraker".into(),
+                            ));
                         }
                         Some(_) => {}
                     }
@@ -877,7 +987,7 @@ async fn handle_ws_json<S>(
             "notify_gcode_response" => {
                 if let Some(payload) = params.and_then(|a| a.first()).and_then(|v| v.as_str()) {
                     let mut normal_lines: Vec<&str> = Vec::new();
-                    for sub in payload.split('\n') {
+                    for sub in payload.lines() {
                         let trimmed = sub.trim();
                         let stripped = trimmed
                             .strip_prefix("//")
@@ -891,8 +1001,9 @@ async fn handle_ws_json<S>(
                     }
                     if !normal_lines.is_empty() {
                         let joined = normal_lines.join("\n");
-                        if !joined.trim().is_empty() {
-                            let kind = if joined.starts_with("!!") || joined.starts_with("Error") {
+                        let lead = joined.trim_start();
+                        if !lead.is_empty() {
+                            let kind = if lead.starts_with("!!") || lead.starts_with("Error") {
                                 ConsoleKind::Error
                             } else {
                                 ConsoleKind::Recv
@@ -1454,29 +1565,34 @@ async fn fetch_gcode_store(
         let Some(msg) = item.get("message").and_then(|v| v.as_str()) else {
             continue;
         };
-        let stripped = msg
-            .trim()
-            .strip_prefix("//")
-            .map(str::trim)
-            .unwrap_or(msg.trim());
-        if stripped.starts_with("action:prompt_") {
+        let filtered: Vec<&str> = msg
+            .lines()
+            .filter(|line| {
+                let t = line.trim();
+                let s = t.strip_prefix("//").map(str::trim).unwrap_or(t);
+                !s.starts_with("action:prompt_")
+            })
+            .collect();
+        if filtered.is_empty() {
             continue;
         }
+        let clean_msg = filtered.join("\n");
         let ts = item.get("time").and_then(|v| v.as_f64()).unwrap_or(0.0);
         let time_str = chrono::Local
             .timestamp_opt(ts as i64, 0)
-            .single()
+            .earliest()
             .map(|dt| dt.format("%H:%M:%S").to_string())
             .unwrap_or_else(|| "00:00:00".into());
         let ty = item.get("type").and_then(|v| v.as_str()).unwrap_or("response");
+        let lead = clean_msg.trim_start();
         let kind = if ty == "command" {
             ConsoleKind::Send
-        } else if msg.starts_with("!!") || msg.starts_with("Error") {
+        } else if lead.starts_with("!!") || lead.starts_with("Error") {
             ConsoleKind::Error
         } else {
             ConsoleKind::Recv
         };
-        entries.push((ts, time_str, kind, msg.to_string()));
+        entries.push((ts, time_str, kind, clean_msg));
     }
     if !entries.is_empty() {
         let _ = evt_tx.send(MoonrakerEvent::GcodeStoreLoaded(entries));
@@ -1856,17 +1972,29 @@ async fn save_config_file(
     match req.send().await {
         Ok(resp) if resp.status().is_success() => {
             let mut restarted = false;
+            let mut restart_error = None;
             if restart_firmware {
                 let mut r = http.post(format!("{base_url}/printer/firmware_restart"));
                 if !api_key.is_empty() {
                     r = r.header("X-Api-Key", api_key);
                 }
-                restarted = r.send().await.map(|r| r.status().is_success()).unwrap_or(false);
+                match r.send().await {
+                    Ok(rr) if rr.status().is_success() => {
+                        restarted = true;
+                    }
+                    Ok(rr) => {
+                        restart_error = Some(format!("HTTP {}", rr.status()));
+                    }
+                    Err(e) => {
+                        restart_error = Some(e.to_string());
+                    }
+                }
             }
             let _ = evt_tx.send(MoonrakerEvent::ConfigFileSaved {
                 path: path.to_string(),
                 saved_content,
                 restarted,
+                restart_error,
             });
             fetch_config_files(http, base_url, api_key, evt_tx).await;
         }
@@ -2397,16 +2525,23 @@ async fn fetch_job_queue(
 }
 
 fn resolve_cam_url(base_url: &str, raw: &str) -> String {
-    if raw.is_empty() {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
         return String::new();
     }
-    if raw.starts_with("http://") || raw.starts_with("https://") {
-        return raw.to_string();
+    let lower = trimmed.to_ascii_lowercase();
+    if lower.starts_with("http://") || lower.starts_with("https://") {
+        return trimmed.to_string();
+    }
+    if let Ok(base) = Url::parse(base_url) {
+        if let Ok(joined) = base.join(trimmed) {
+            return joined.to_string();
+        }
     }
     format!(
         "{}/{}",
         base_url.trim_end_matches('/'),
-        raw.trim_start_matches('/')
+        trimmed.trim_start_matches('/')
     )
 }
 

@@ -9,6 +9,7 @@ export component MachinePageView inherits Rectangle {
     // Host Telemetry
     in property <float> cpu-pct: 0.0;
     in property <bool> is-printing: false;
+    in property <bool> connected: false;
     in property <string> cpu-str: "0%";
     in property <float> mem-frac: 0.0;
     in property <string> mem-str: "0 / 0 MB";
@@ -290,7 +291,7 @@ export component MachinePageView inherits Rectangle {
                                 color: u.needs-update ? Theme.warning : Theme.text-muted;
                                 vertical-alignment: center;
                             }
-                            if !u.needs-update: StatusPill { label: "UP TO DATE"; tint: Theme.positive; y: (parent.height - self.height) / 2; }
+                            if !u.needs-update: StatusPill { horizontal-stretch: 0; height: 22px; label: "UP TO DATE"; tint: Theme.positive; y: (parent.height - self.height) / 2; }
                             if u.needs-update: ModernButton {
                                 height: 24px;
                                 label: "Update";
@@ -364,7 +365,7 @@ export component MachinePageView inherits Rectangle {
                             height: 26px;
                             label: "Reprint";
                             variant: "secondary";
-                            enabled: !root.is-printing;
+                            enabled: root.connected && !root.is-printing;
                             pad-x: 11px; pad-y: 0px; font-sz: 11.5px;
                             y: (parent.height - self.height) / 2;
                             clicked => { root.request-reprint(job.filename); }

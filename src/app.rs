@@ -63,6 +63,8 @@ struct Controller {
     config_expanded_dirs: std::collections::HashSet<String>,
     config_selected_dir: String,
     config_active_path: String,
+    config_loading_path: Option<String>,
+    config_saving_path: Option<String>,
     config_is_image: bool,
     config_active_bytes: Option<Vec<u8>>,
     config_original_content: String,
@@ -73,9 +75,9 @@ struct Controller {
     console_hist_idx: Option<usize>,
     hide_temp_spam: bool,
     last_gcode_store_ts: f64,
+    gcode_store_hydrated: bool,
     ttg_draft: Vec<i32>,
-    mmu_busy_label: Option<String>,
-    mmu_busy_cmd: Option<String>,
+    mmu_pending_cmds: std::collections::VecDeque<(String, String)>, // (raw_cmd, display_label)
     mmu_feedback_text: String,
     mmu_feedback_kind: i32,
     pending_modal: Option<ConfirmAction>,
@@ -107,10 +109,14 @@ impl Controller {
     }
 
     fn apply_theme(&self, win: &AppWindow) {
+        let dark = self.is_dark();
         let theme = win.global::<Theme>();
-        theme.set_dark_mode(self.is_dark());
+        theme.set_dark_mode(dark);
         theme.set_scheme(self.config.color_scheme.to_index());
-        let [r, g, b] = self.config.color_scheme.accent_rgb(self.kde_theme.accent_rgb);
+        let [r, g, b] = self
+            .config
+            .color_scheme
+            .accent_rgb(self.kde_theme.accent_rgb, dark);
         theme.set_accent(Color::from_rgb_u8(r, g, b));
     }
 
@@ -149,6 +155,8 @@ impl Controller {
 
         // Reset per-printer Config Editor & modal/draft state to prevent cross-printer overwrites
         self.config_active_path.clear();
+        self.config_loading_path = None;
+        self.config_saving_path = None;
         self.config_selected_dir.clear();
         self.config_expanded_dirs.clear();
         self.config_is_image = false;
@@ -158,8 +166,8 @@ impl Controller {
         self.config_dirty = false;
         self.ttg_draft.clear();
         self.last_gcode_store_ts = 0.0;
-        self.mmu_busy_label = None;
-        self.mmu_busy_cmd = None;
+        self.gcode_store_hydrated = false;
+        self.mmu_pending_cmds.clear();
         self.mmu_feedback_text.clear();
         self.mmu_feedback_kind = 0;
         self.pending_modal = None;
@@ -465,7 +473,10 @@ impl Controller {
         } else {
             match st.print_state.as_str() {
                 "printing" => {
-                    let [r, g, b] = self.config.color_scheme.accent_rgb(self.kde_theme.accent_rgb);
+                    let [r, g, b] = self
+                        .config
+                        .color_scheme
+                        .accent_rgb(self.kde_theme.accent_rgb, dark);
                     Color::from_rgb_u8(r, g, b)
                 }
                 "paused" => Color::from_rgb_u8(251, 191, 36),
@@ -505,7 +516,7 @@ impl Controller {
             st.print_state == "paused" || st.mmu.is_effectively_paused();
         let mmu_action_active =
             !st.mmu.action.is_empty() && !st.mmu.action.eq_ignore_ascii_case("idle");
-        let mmu_busy_now = self.mmu_busy_label.is_some() || mmu_action_active;
+        let mmu_busy_now = !self.mmu_pending_cmds.is_empty() || mmu_action_active;
         win.set_mmu_can_send(
             st.connection.is_connected()
                 && st.klippy_state == "ready"
@@ -654,7 +665,7 @@ impl Controller {
         let mmu_locked = mmu.is_effectively_locked();
         let mmu_paused = mmu.is_effectively_paused();
         let mmu_action_active = !mmu.action.is_empty() && !mmu.action.eq_ignore_ascii_case("idle");
-        let mmu_busy = self.mmu_busy_label.is_some() || mmu_action_active;
+        let mmu_busy = !self.mmu_pending_cmds.is_empty() || mmu_action_active;
         let mmu_activity_str = if mmu.action.eq_ignore_ascii_case("heating") {
             format!(
                 "Heating ({:.1}° / {:.0}°C)…",
@@ -662,7 +673,7 @@ impl Controller {
             )
         } else if mmu_action_active {
             format!("{} · {}…", mmu.action, mmu.filament_pos_label())
-        } else if let Some(lbl) = &self.mmu_busy_label {
+        } else if let Some((_, lbl)) = self.mmu_pending_cmds.front() {
             lbl.clone()
         } else {
             String::new()
@@ -880,14 +891,14 @@ impl Controller {
             .collect();
         set_model_if_changed(win.get_macros(), macro_list, |m| win.set_macros(m));
 
-        let is_printing = st.print_state == "printing";
+        let is_print_active = matches!(st.print_state.as_str(), "printing" | "paused");
         let pdevs: Vec<PowerDeviceItem> = st
             .power_devices
             .iter()
             .map(|d| PowerDeviceItem {
                 name: d.device.clone().into(),
                 on: d.status == "on",
-                locked: d.locked_while_printing && is_printing,
+                locked: d.locked_while_printing && is_print_active,
             })
             .collect();
         set_model_if_changed(win.get_power_devices(), pdevs, |m| win.set_power_devices(m));
@@ -1269,7 +1280,11 @@ impl Controller {
                 .into(),
             );
 
-            let abs_max = st.bed_mesh.min_z.abs().max(st.bed_mesh.max_z.abs()).max(0.05);
+            let abs_max = active_mat
+                .iter()
+                .flat_map(|row| row.iter())
+                .fold(0.0f32, |acc, &z| acc.max(z.abs()))
+                .max(0.05);
             win.set_mesh_scale_top(format!("+{:.3}", abs_max).into());
             win.set_mesh_scale_hi_mid(format!("+{:.3}", abs_max * 0.5).into());
             win.set_mesh_scale_lo_mid(format!("-{:.3}", abs_max * 0.5).into());
@@ -1332,17 +1347,24 @@ impl Controller {
             if st.exclude_object.objects.is_empty() {
                 win.set_exclude_map_image(Image::default());
             } else {
-                let bx = if st.has_axis_bounds {
-                    (st.axis_max[0] - st.axis_min[0]).max(10.0)
+                let (min_x, min_y, bx, by) = if st.has_axis_bounds {
+                    (
+                        st.axis_min[0],
+                        st.axis_min[1],
+                        (st.axis_max[0] - st.axis_min[0]).max(10.0),
+                        (st.axis_max[1] - st.axis_min[1]).max(10.0),
+                    )
                 } else {
-                    self.config.bed_size_x
+                    (0.0, 0.0, self.config.bed_size_x, self.config.bed_size_y)
                 };
-                let by = if st.has_axis_bounds {
-                    (st.axis_max[1] - st.axis_min[1]).max(10.0)
-                } else {
-                    self.config.bed_size_y
-                };
-                win.set_exclude_map_image(render_exclude_map(&st.exclude_object, bx, by, dark));
+                win.set_exclude_map_image(render_exclude_map(
+                    &st.exclude_object,
+                    min_x,
+                    min_y,
+                    bx,
+                    by,
+                    dark,
+                ));
             }
             self.exclude_dirty = false;
         }
@@ -1480,21 +1502,20 @@ impl Controller {
             match evt {
                 MoonrakerEvent::ConnectionChanged(conn) => {
                     if !conn.is_connected() {
+                        self.config_loading_path = None;
+                        self.config_saving_path = None;
                         win.set_config_busy(false);
                         self.state.action_prompt.clear();
-                        self.mmu_busy_label = None;
-                        self.mmu_busy_cmd = None;
+                        self.mmu_pending_cmds.clear();
                     }
                     self.state.connection = conn;
                 }
                 MoonrakerEvent::KlippyReset => {
                     self.state.reset_klippy_session();
-                    self.mmu_busy_label = None;
-                    self.mmu_busy_cmd = None;
+                    self.mmu_pending_cmds.clear();
                     self.mmu_feedback_text.clear();
                     self.mmu_feedback_kind = 0;
                     self.ttg_draft.clear();
-        self.last_gcode_store_ts = 0.0;
                     self.thumb_dirty = true;
                     self.mesh_dirty = true;
                     self.exclude_dirty = true;
@@ -1518,8 +1539,8 @@ impl Controller {
                     let now_locked = self.state.mmu.is_effectively_locked();
                     let now_paused = self.state.mmu.is_effectively_paused();
                     if was_locked && !now_locked {
-                        self.mmu_busy_label = None;
-                        self.mmu_busy_cmd = None;
+                        self.mmu_pending_cmds
+                            .retain(|(c, _)| !c.to_uppercase().starts_with("MMU_UNLOCK"));
                         self.mmu_feedback_text =
                             "MMU unlocked — heaters & recovery controls ready".into();
                         self.mmu_feedback_kind = 1;
@@ -1553,13 +1574,19 @@ impl Controller {
                     let trimmed = script.trim();
                     let upper = trimmed.to_uppercase();
                     if upper.starts_with("MMU_") {
-                        let matched_busy = self.mmu_busy_cmd.as_deref() == Some(trimmed);
-                        if matched_busy {
-                            self.mmu_busy_label = None;
-                            self.mmu_busy_cmd = None;
-                        }
+                        let matched_busy = if let Some(pos) =
+                            self.mmu_pending_cmds.iter().position(|(c, _)| c == trimmed)
+                        {
+                            self.mmu_pending_cmds.remove(pos);
+                            true
+                        } else {
+                            false
+                        };
                         if ok {
-                            if matched_busy && self.mmu_feedback_kind == 2 {
+                            if matched_busy
+                                && self.mmu_pending_cmds.is_empty()
+                                && self.mmu_feedback_kind == 2
+                            {
                                 self.mmu_feedback_text = format!("Done: {trimmed}");
                                 self.mmu_feedback_kind = 1;
                                 self.toast(win, format!("{trimmed} completed"));
@@ -1578,7 +1605,8 @@ impl Controller {
                             self.last_gcode_store_ts = ts;
                         }
                     }
-                    if self.state.console.len() <= 2 {
+                    if !self.gcode_store_hydrated {
+                        self.gcode_store_hydrated = true;
                         let mut added = false;
                         for (ts, time_str, kind, text) in entries {
                             if ts > cleared_at {
@@ -1645,6 +1673,10 @@ impl Controller {
                     self.sync_config_files_ui(win);
                 }
                 MoonrakerEvent::ConfigFileLoaded { path, content } => {
+                    if self.config_loading_path.as_deref() != Some(path.as_str()) {
+                        continue;
+                    }
+                    self.config_loading_path = None;
                     self.config_active_path = path.clone();
                     self.config_is_image = false;
                     self.config_active_bytes = None;
@@ -1661,13 +1693,19 @@ impl Controller {
                     win.set_config_highlighted_lines(ModelRc::new(VecModel::from(highlighted)));
                     win.set_config_edit_mode(false);
                     win.set_config_dirty(false);
-                    win.set_config_busy(false);
+                    win.set_config_busy(self.config_saving_path.is_some());
                     win.set_config_status_str(format!("{lines} lines loaded").into());
                     self.sync_config_files_ui(win);
                 }
                 MoonrakerEvent::ConfigImageLoaded { path, bytes } => {
+                    if self.config_loading_path.as_deref() != Some(path.as_str()) {
+                        continue;
+                    }
+                    self.config_loading_path = None;
                     self.config_active_path = path.clone();
                     self.config_is_image = true;
+                    self.config_original_content.clear();
+                    self.config_line_count = 0;
                     self.config_dirty = false;
                     let byte_len = bytes.len() as u64;
                     match image::load_from_memory(&bytes) {
@@ -1690,33 +1728,46 @@ impl Controller {
                     }
                     self.config_active_bytes = Some(bytes);
                     win.set_config_active_path(path.into());
+                    win.set_config_editor_text("".into());
                     win.set_config_is_image(true);
                     win.set_config_dirty(false);
-                    win.set_config_busy(false);
+                    win.set_config_busy(self.config_saving_path.is_some());
                     self.sync_config_files_ui(win);
                 }
                 MoonrakerEvent::ConfigFileSaved {
                     path,
                     saved_content,
                     restarted,
+                    restart_error,
                 } => {
-                    if path == self.config_active_path {
+                    if self.config_saving_path.as_deref() == Some(path.as_str()) {
+                        self.config_saving_path = None;
+                    }
+                    if path == self.config_active_path && !self.config_is_image {
                         self.config_original_content = saved_content;
                         let still_dirty =
                             win.get_config_editor_text().as_str() != self.config_original_content;
                         self.config_dirty = still_dirty;
                         win.set_config_dirty(still_dirty);
                     }
-                    win.set_config_busy(false);
-                    let msg = if restarted {
+                    if self.config_loading_path.is_none() && self.config_saving_path.is_none() {
+                        win.set_config_busy(false);
+                    }
+                    let msg = if let Some(err) = restart_error {
+                        format!("Saved {path}, but Firmware Restart failed ({err})")
+                    } else if restarted {
                         format!("Saved {path} & triggered Firmware Restart")
                     } else {
                         format!("Saved {path}")
                     };
-                    win.set_config_status_str(msg.clone().into());
+                    if self.config_loading_path.is_none() {
+                        win.set_config_status_str(msg.clone().into());
+                    }
                     self.toast(win, msg);
                 }
                 MoonrakerEvent::ConfigOpFailed(msg) => {
+                    self.config_loading_path = None;
+                    self.config_saving_path = None;
                     win.set_config_busy(false);
                     win.set_config_status_str(msg.clone().into());
                     self.toast(win, msg);
@@ -2509,6 +2560,7 @@ pub fn run(setup_flag: bool, url_override: Option<String>) -> Result<(), slint::
     let tray = TrayHandle::spawn();
     let (cmd_tx, evt_rx) = spawn_worker();
 
+    let _ = slint::set_xdg_app_id("org.kde.layerone");
     let win = AppWindow::new()?;
     win.set_config_path(AppConfig::config_path().display().to_string().into());
     win.set_show_setup(show_setup);
@@ -2549,6 +2601,8 @@ pub fn run(setup_flag: bool, url_override: Option<String>) -> Result<(), slint::
         config_expanded_dirs: std::collections::HashSet::new(),
         config_selected_dir: String::new(),
         config_active_path: String::new(),
+        config_loading_path: None,
+        config_saving_path: None,
         config_is_image: false,
         config_active_bytes: None,
         config_original_content: String::new(),
@@ -2559,9 +2613,9 @@ pub fn run(setup_flag: bool, url_override: Option<String>) -> Result<(), slint::
         console_hist_idx: None,
         hide_temp_spam: true,
         last_gcode_store_ts: 0.0,
+        gcode_store_hydrated: false,
         ttg_draft: Vec::new(),
-        mmu_busy_label: None,
-        mmu_busy_cmd: None,
+        mmu_pending_cmds: std::collections::VecDeque::new(),
         mmu_feedback_text: String::new(),
         mmu_feedback_kind: 0,
         pending_modal: None,
@@ -2850,6 +2904,7 @@ pub fn run(setup_flag: bool, url_override: Option<String>) -> Result<(), slint::
                 win.set_modal_visible(true);
                 return;
             }
+            ctrl.config_loading_path = Some(p.clone());
             ctrl.config_selected_dir = p
                 .rsplit_once('/')
                 .map(|(d, _)| d.to_string())
@@ -2898,6 +2953,9 @@ pub fn run(setup_flag: bool, url_override: Option<String>) -> Result<(), slint::
         win.on_revert_config_file(move || {
             let Some(win) = w.upgrade() else { return };
             let mut ctrl = c.borrow_mut();
+            if ctrl.config_active_path.is_empty() || ctrl.config_is_image {
+                return;
+            }
             let orig = ctrl.config_original_content.clone();
             let highlighted = tokenize_klipper_config(&orig);
             let line_nums = build_line_numbers(&orig);
@@ -2915,21 +2973,24 @@ pub fn run(setup_flag: bool, url_override: Option<String>) -> Result<(), slint::
         let w = win.as_weak();
         win.on_save_config_file(move |restart_firmware| {
             let Some(win) = w.upgrade() else { return };
-            let ctrl = c.borrow();
-            if ctrl.config_active_path.is_empty() {
+            let mut ctrl = c.borrow_mut();
+            if ctrl.config_active_path.is_empty()
+                || ctrl.config_is_image
+                || ctrl.config_saving_path.is_some()
+            {
                 return;
             }
             if restart_firmware
                 && matches!(ctrl.state.print_state.as_str(), "printing" | "paused")
             {
-                drop(ctrl);
-                c.borrow_mut().toast(
+                ctrl.toast(
                     &win,
                     "Save & Restart disabled during active print (use Save instead)",
                 );
                 return;
             }
             let path = ctrl.config_active_path.clone();
+            ctrl.config_saving_path = Some(path.clone());
             let content = win.get_config_editor_text().to_string();
             win.set_config_busy(true);
             win.set_config_status_str(
@@ -3069,11 +3130,24 @@ pub fn run(setup_flag: bool, url_override: Option<String>) -> Result<(), slint::
     }
     {
         let c = Rc::clone(&ctrl);
+        let w = win.as_weak();
         win.on_prompt_action(move |gcode| {
             let s = gcode.trim();
             if !s.is_empty() {
-                let _ = c
-                    .borrow()
+                let mut ctrl = c.borrow_mut();
+                let upper = s.to_uppercase();
+                if upper.starts_with("MMU_") && ctrl.state.connection.is_connected() {
+                    let lbl = mmu_command_label(&upper, s);
+                    ctrl.mmu_pending_cmds.push_back((s.to_string(), lbl.clone()));
+                    ctrl.mmu_feedback_text = lbl.clone();
+                    ctrl.mmu_feedback_kind = 2;
+                    ctrl.ui_dirty = true;
+                    if let Some(win) = w.upgrade() {
+                        ctrl.toast(&win, lbl);
+                        ctrl.sync_ui(&win);
+                    }
+                }
+                let _ = ctrl
                     .cmd_tx
                     .send(MoonrakerCommand::SendGcode(s.to_string()));
             }
@@ -3108,6 +3182,10 @@ pub fn run(setup_flag: bool, url_override: Option<String>) -> Result<(), slint::
                         ctrl.toast(&win, format!("Excluded {name}"));
                     }
                     ConfirmAction::RemoveMesh(prof) => {
+                        if matches!(ctrl.state.print_state.as_str(), "printing" | "paused") {
+                            ctrl.toast(&win, "Cannot remove bed mesh during active print");
+                            return;
+                        }
                         let clean = prof.trim().replace('"', "");
                         let cmd = if clean.contains(' ') {
                             format!("BED_MESH_PROFILE REMOVE=\"{clean}\"")
@@ -3139,6 +3217,7 @@ pub fn run(setup_flag: bool, url_override: Option<String>) -> Result<(), slint::
                     }
                     ConfirmAction::DiscardConfigAndOpen(p) => {
                         ctrl.config_dirty = false;
+                        ctrl.config_loading_path = Some(p.clone());
                         ctrl.config_selected_dir = p
                             .rsplit_once('/')
                             .map(|(d, _)| d.to_string())
@@ -3340,7 +3419,7 @@ pub fn run(setup_flag: bool, url_override: Option<String>) -> Result<(), slint::
             let idx = win.get_gate_edit_index();
             let clean_tok = |s: &str| {
                 s.trim()
-                    .replace(['"', '\r', '\n'], "")
+                    .replace(['"', ';', '\r', '\n'], "")
             };
             let name = clean_tok(win.get_gate_edit_name().as_str());
             let mat = clean_tok(win.get_gate_edit_material().as_str());
@@ -3414,7 +3493,7 @@ pub fn run(setup_flag: bool, url_override: Option<String>) -> Result<(), slint::
                 ctrl.ttg_draft = ctrl.state.mmu.ttg_map.clone();
             }
             if let Some(slot) = ctrl.ttg_draft.get_mut(tool as usize) {
-                *slot = (*slot + 1) % n_gates;
+                *slot = if *slot < 0 { 0 } else { (*slot + 1) % n_gates };
                 ctrl.ui_dirty = true;
             }
         });
@@ -3436,6 +3515,7 @@ pub fn run(setup_flag: bool, url_override: Option<String>) -> Result<(), slint::
                     .map(|g| g.to_string())
                     .collect::<Vec<_>>()
                     .join(",");
+                ctrl.state.mmu.ttg_map = map.clone();
                 ctrl.ttg_draft.clear();
                 ctrl.ui_dirty = true;
                 let _ = ctrl.cmd_tx.send(MoonrakerCommand::SendGcode(format!(
@@ -3639,8 +3719,13 @@ pub fn run(setup_flag: bool, url_override: Option<String>) -> Result<(), slint::
         let w = win.as_weak();
         win.on_request_remove_mesh(move |prof| {
             let Some(win) = w.upgrade() else { return };
+            let mut ctrl = c.borrow_mut();
+            if matches!(ctrl.state.print_state.as_str(), "printing" | "paused") {
+                ctrl.toast(&win, "Cannot remove bed mesh during active print");
+                return;
+            }
             let p_str = prof.to_string();
-            c.borrow_mut().pending_modal = Some(ConfirmAction::RemoveMesh(p_str.clone()));
+            ctrl.pending_modal = Some(ConfirmAction::RemoveMesh(p_str.clone()));
             win.set_modal_title("Remove Bed Mesh Profile?".into());
             win.set_modal_body(format!("Remove saved bed mesh profile \"{p_str}\"?").into());
             win.set_modal_confirm_label("Remove Profile".into());
@@ -3744,9 +3829,9 @@ pub fn run(setup_flag: bool, url_override: Option<String>) -> Result<(), slint::
         let w = win.as_weak();
         win.on_center_bed(move || {
             let mut ctrl = c.borrow_mut();
-            if ctrl.state.print_state == "printing" {
+            if matches!(ctrl.state.print_state.as_str(), "printing" | "paused") {
                 if let Some(win) = w.upgrade() {
-                    ctrl.toast(&win, "Center Bed disabled while printing");
+                    ctrl.toast(&win, "Center Bed disabled during active print");
                 }
                 return;
             }
@@ -4072,6 +4157,28 @@ pub fn run(setup_flag: bool, url_override: Option<String>) -> Result<(), slint::
                 }
                 ctrl.console_hist_idx = None;
                 let upper = s.to_uppercase();
+                let is_active_print =
+                    matches!(ctrl.state.print_state.as_str(), "printing" | "paused");
+                let is_destructive_during_print = upper.starts_with("BED_MESH_CALIBRATE")
+                    || upper == "BED_MESH_CLEAR"
+                    || upper.starts_with("PROBE_CALIBRATE")
+                    || upper.starts_with("PROBE_EDDY_CURRENT_CALIBRATE")
+                    || upper.starts_with("LDC_CALIBRATE_DRIVE_CURRENT")
+                    || upper.starts_with("TEMPERATURE_PROBE_CALIBRATE")
+                    || upper.starts_with("Z_TILT_ADJUST")
+                    || upper.starts_with("QUAD_GANTRY_LEVEL")
+                    || upper.starts_with("SCREWS_TILT_CALCULATE")
+                    || upper.starts_with("AXES_SHAPER_CALIBRATION")
+                    || upper.starts_with("COMPARE_BELTS_RESPONSES")
+                    || upper.starts_with("CREATE_VIBRATIONS_PROFILE")
+                    || upper == "SAVE_CONFIG"
+                    || upper == "FIRMWARE_RESTART";
+                if is_active_print && is_destructive_during_print {
+                    if let Some(win) = w.upgrade() {
+                        ctrl.toast(&win, format!("{s} is disabled during an active print"));
+                    }
+                    return;
+                }
                 if upper == "BED_MESH_CLEAR" {
                     let bm = &mut ctrl.state.bed_mesh;
                     bm.profile_name.clear();
@@ -4098,8 +4205,7 @@ pub fn run(setup_flag: bool, url_override: Option<String>) -> Result<(), slint::
                         return;
                     }
                     let lbl = mmu_command_label(&upper, s);
-                    ctrl.mmu_busy_label = Some(lbl.clone());
-                    ctrl.mmu_busy_cmd = Some(s.to_string());
+                    ctrl.mmu_pending_cmds.push_back((s.to_string(), lbl.clone()));
                     ctrl.mmu_feedback_text = lbl.clone();
                     ctrl.mmu_feedback_kind = 2;
                     ctrl.ui_dirty = true;
@@ -4256,7 +4362,7 @@ pub fn run(setup_flag: bool, url_override: Option<String>) -> Result<(), slint::
         let w = win.as_weak();
         win.on_set_power(move |device, on| {
             let mut ctrl = c.borrow_mut();
-            let locked = ctrl.state.print_state == "printing"
+            let locked = matches!(ctrl.state.print_state.as_str(), "printing" | "paused")
                 && ctrl
                     .state
                     .power_devices
@@ -4470,6 +4576,7 @@ pub fn run(setup_flag: bool, url_override: Option<String>) -> Result<(), slint::
             ctrl.apply_theme(&win);
             ctrl.chart_dirty = true;
             ctrl.mesh_dirty = true;
+            ctrl.exclude_dirty = true;
             ctrl.ui_dirty = true;
         });
     }
@@ -4484,6 +4591,7 @@ pub fn run(setup_flag: bool, url_override: Option<String>) -> Result<(), slint::
             ctrl.apply_theme(&win);
             ctrl.chart_dirty = true;
             ctrl.mesh_dirty = true;
+            ctrl.exclude_dirty = true;
             ctrl.ui_dirty = true;
         });
     }
@@ -5307,14 +5415,25 @@ fn parse_probe_console_line(state: &mut PrinterState, raw: &str) {
     // Individual PROBE_ACCURACY sample: "probe at 117.500,117.500 is z=0.012500"
     if lower.starts_with("probe at ") {
         if let Some(idx) = lower.find("is z=") {
+            let xy_part = lower[9..idx].trim();
+            let xy = xy_part.split_once(',').and_then(|(xs, ys)| {
+                let x = xs.trim().parse::<f32>().ok()?;
+                let y = ys.trim().parse::<f32>().ok()?;
+                Some((x, y))
+            });
             let num_str = lower[idx + 5..]
                 .split_whitespace()
                 .next()
                 .unwrap_or("");
             if let Ok(z) = num_str.parse::<f32>() {
-                if state.probe_accuracy.has_result {
+                let moved_xy = match (state.probe_accuracy.last_probe_xy, xy) {
+                    (Some((lx, ly)), Some((cx, cy))) => (lx - cx).abs() > 0.1 || (ly - cy).abs() > 0.1,
+                    _ => false,
+                };
+                if state.probe_accuracy.has_result || moved_xy {
                     state.probe_accuracy = crate::state::ProbeAccuracyState::default();
                 }
+                state.probe_accuracy.last_probe_xy = xy;
                 state.probe_accuracy.samples.push(z);
                 if state.probe_accuracy.samples.len() > 20 {
                     state.probe_accuracy.samples.remove(0);

@@ -712,11 +712,11 @@ fn render_2d_topdown(
                     rgb[1] = (rgb[1] as u16 * 80 / 100) as u8;
                     rgb[2] = (rgb[2] as u16 * 80 / 100) as u8;
                 }
-                if opts.show_zero_plane && z.abs() < contour_step * 0.08 {
-                    rgb[0] = lerp_u8(rgb[0], 255, 0.55);
-                    rgb[1] = lerp_u8(rgb[1], 255, 0.55);
-                    rgb[2] = lerp_u8(rgb[2], 255, 0.55);
-                }
+            }
+            if opts.show_zero_plane && z.abs() < contour_step * 0.08 {
+                rgb[0] = lerp_u8(rgb[0], 255, 0.55);
+                rgb[1] = lerp_u8(rgb[1], 255, 0.55);
+                rgb[2] = lerp_u8(rgb[2], 255, 0.55);
             }
 
             pixels[((oy + py) * w + (ox + px)) as usize] =
@@ -1112,6 +1112,8 @@ fn draw_ring(
 /// Renders a 2D Exclude Object bed map showing active, pending, and excluded part footprints.
 pub fn render_exclude_map(
     eo: &ExcludeObjectState,
+    min_x: f32,
+    min_y: f32,
     bed_x: f32,
     bed_y: f32,
     dark_mode: bool,
@@ -1171,12 +1173,12 @@ pub fn render_exclude_map(
             )
         };
 
-        let x0 = ((obj.min_x / bx).clamp(0.0, 1.0) * (w - 1) as f32) as u32;
-        let x1 = ((obj.max_x / bx).clamp(0.0, 1.0) * (w - 1) as f32)
+        let x0 = (((obj.min_x - min_x) / bx).clamp(0.0, 1.0) * (w - 1) as f32) as u32;
+        let x1 = (((obj.max_x - min_x) / bx).clamp(0.0, 1.0) * (w - 1) as f32)
             .max((x0 + 8) as f32)
             .min((w - 1) as f32) as u32;
-        let y1 = ((1.0 - (obj.min_y / by).clamp(0.0, 1.0)) * (h - 1) as f32) as u32;
-        let y0 = ((1.0 - (obj.max_y / by).clamp(0.0, 1.0)) * (h - 1) as f32)
+        let y1 = ((1.0 - ((obj.min_y - min_y) / by).clamp(0.0, 1.0)) * (h - 1) as f32) as u32;
+        let y0 = ((1.0 - ((obj.max_y - min_y) / by).clamp(0.0, 1.0)) * (h - 1) as f32)
             .min(y1.saturating_sub(8) as f32) as u32;
 
         for y in y0..=y1 {

@@ -40,7 +40,9 @@ export component SegBtn inherits Rectangle {
     border-radius: 8px;
     opacity: enabled ? 1.0 : 0.45;
     background: active
-        ? @linear-gradient(180deg, Theme.card-elevated.brighter(0.14) 0%, Theme.card-elevated 100%)
+        ? (Theme.dark-mode
+            ? @linear-gradient(180deg, Theme.card-elevated.brighter(0.14) 0%, Theme.card-elevated 100%)
+            : Theme.card)
         : alert ? Theme.danger.with-alpha(0.24)
         : (ta.has-hover && enabled) ? Theme.text.with-alpha(0.07)
         : transparent;
@@ -48,7 +50,7 @@ export component SegBtn inherits Rectangle {
     border-color: active ? Theme.border-strong : transparent;
     drop-shadow-blur: active ? 6px : 0px;
     drop-shadow-offset-y: active ? 2px : 0px;
-    drop-shadow-color: #00000044;
+    drop-shadow-color: Theme.dark-mode ? #00000044 : #0f172a1a;
 
     animate background { duration: 130ms; easing: ease-out; }
 
@@ -580,6 +582,7 @@ export component CircularJogDial inherits Rectangle {
     in property <bool> homed-xy: false;
     in property <bool> homed-z: false;
     in property <bool> enabled: true;
+    in property <bool> home-enabled: true;
     callback jog(string, float);
     callback home-xy();
     callback home-z();
@@ -681,15 +684,20 @@ export component CircularJogDial inherits Rectangle {
             animate background { duration: 120ms; }
 
             property <bool> accent-is-light: (Theme.accent.red * 299 + Theme.accent.green * 587 + Theme.accent.blue * 114) > 165000;
+            opacity: root.home-enabled ? 1.0 : 0.42;
             Text {
                 text: "XY";
                 font-size: 12px;
                 font-weight: 700;
-                color: ta-home.has-hover ? (accent-is-light ? #0b1018 : #ffffff) : (homed-xy ? Theme.positive : Theme.accent);
+                color: (ta-home.has-hover && root.home-enabled) ? (accent-is-light ? #0b1018 : #ffffff) : (homed-xy ? Theme.positive : Theme.accent);
                 horizontal-alignment: center;
                 vertical-alignment: center;
             }
-            ta-home := TouchArea { mouse-cursor: pointer; clicked => { root.home-xy(); } }
+            ta-home := TouchArea {
+                enabled: root.enabled && root.home-enabled;
+                mouse-cursor: (root.enabled && root.home-enabled) ? pointer : default;
+                clicked => { root.home-xy(); }
+            }
         }
     }
 
@@ -723,7 +731,8 @@ export component CircularJogDial inherits Rectangle {
             Rectangle {
                 height: 30px;
                 border-radius: 15px;
-                background: ta-z0.has-hover ? Theme.bed.with-alpha(0.30)
+                opacity: root.home-enabled ? 1.0 : 0.42;
+                background: (ta-z0.has-hover && root.home-enabled) ? Theme.bed.with-alpha(0.30)
                     : homed-z ? Theme.positive.with-alpha(0.20)
                     : Theme.bed.with-alpha(0.15);
                 border-width: 1px;
@@ -736,7 +745,11 @@ export component CircularJogDial inherits Rectangle {
                     horizontal-alignment: center;
                     vertical-alignment: center;
                 }
-                ta-z0 := TouchArea { mouse-cursor: pointer; clicked => { root.home-z(); } }
+                ta-z0 := TouchArea {
+                    enabled: root.enabled && root.home-enabled;
+                    mouse-cursor: (root.enabled && root.home-enabled) ? pointer : default;
+                    clicked => { root.home-z(); }
+                }
             }
             Rectangle {
                 vertical-stretch: 1;

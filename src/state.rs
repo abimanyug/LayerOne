@@ -108,6 +108,7 @@ pub struct CalibrationStatus {
 #[derive(Debug, Clone, Default)]
 pub struct ProbeAccuracyState {
     pub samples: Vec<f32>,
+    pub last_probe_xy: Option<(f32, f32)>,
     pub min: f32,
     pub max: f32,
     pub range: f32,
@@ -1000,10 +1001,13 @@ impl PrinterState {
     /// Computes file-relative progress (excluding G-code header/thumbnail bytes) like Mainsail,
     /// falling back to `display_status.progress` or raw `virtual_sdcard.progress`.
     pub fn effective_progress(&self) -> f32 {
-        if self.gcode_end_byte > self.gcode_start_byte && self.file_position >= self.gcode_start_byte
+        if self.gcode_end_byte > self.gcode_start_byte
+            && (self.file_position > 0
+                || self.print_state == "printing"
+                || self.print_state == "paused")
         {
             let span = (self.gcode_end_byte - self.gcode_start_byte) as f64;
-            let pos = (self.file_position - self.gcode_start_byte) as f64;
+            let pos = self.file_position.saturating_sub(self.gcode_start_byte) as f64;
             return (pos / span).clamp(0.0, 1.0) as f32;
         }
         if self.display_progress > 0.0 && self.progress == 0.0 {

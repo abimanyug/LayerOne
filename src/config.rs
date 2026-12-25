@@ -76,13 +76,36 @@ impl ColorScheme {
     }
 
     /// Signature accent RGB for non-KDE schemes (Plasma uses KDE's live accent).
-    pub fn accent_rgb(self, kde_accent: [u8; 3]) -> [u8; 3] {
-        match self {
-            Self::Plasma => kde_accent,
-            Self::Voron => [239, 68, 68],    // Voron Stealth Crimson
-            Self::Nord => [136, 192, 208],   // Nord Frost Cyan
-            Self::Amber => [245, 158, 11],   // CNC Phosphor Amber
-            Self::Emerald => [16, 185, 129], // Cyber Lab Emerald
+    /// Returns WCAG-friendly darkened accents when `is_dark` is false.
+    pub fn accent_rgb(self, kde_accent: [u8; 3], is_dark: bool) -> [u8; 3] {
+        if is_dark {
+            match self {
+                Self::Plasma => kde_accent,
+                Self::Voron => [239, 68, 68],    // Voron Stealth Crimson
+                Self::Nord => [136, 192, 208],   // Nord Frost Cyan
+                Self::Amber => [245, 158, 11],   // CNC Phosphor Amber
+                Self::Emerald => [16, 185, 129], // Cyber Lab Emerald
+            }
+        } else {
+            match self {
+                Self::Plasma => {
+                    let [r, g, b] = kde_accent;
+                    let lum = 0.299 * (r as f32) + 0.587 * (g as f32) + 0.114 * (b as f32);
+                    if lum > 135.0 {
+                        [
+                            ((r as f32) * 0.65).round() as u8,
+                            ((g as f32) * 0.65).round() as u8,
+                            ((b as f32) * 0.65).round() as u8,
+                        ]
+                    } else {
+                        kde_accent
+                    }
+                }
+                Self::Voron => [220, 38, 38],
+                Self::Nord => [46, 111, 133],
+                Self::Amber => [180, 83, 9],
+                Self::Emerald => [5, 150, 105],
+            }
         }
     }
 }
@@ -156,10 +179,10 @@ impl AppConfig {
             let _ = fs::create_dir_all(parent);
         }
         if let Ok(json) = serde_json::to_string_pretty(self) {
-            let tmp = path.with_extension("json.tmp");
-            if fs::write(&tmp, &json).is_ok() {
+            let tmp = path.with_extension(format!("json.{}.tmp", std::process::id()));
+            if write_private_file(&tmp, json.as_bytes()) {
                 if fs::rename(&tmp, &path).is_err() {
-                    let _ = fs::write(&path, json);
+                    let _ = write_private_file(&path, json.as_bytes());
                     let _ = fs::remove_file(&tmp);
                 }
             }
@@ -177,14 +200,40 @@ impl AppConfig {
 
     pub fn normalize_url(raw: &str) -> String {
         let trimmed = raw.trim().trim_end_matches('/');
-        if trimmed.is_empty() {
+        let lower = trimmed.to_ascii_lowercase();
+        if trimmed.is_empty() || lower == "http:" || lower == "https:" {
             return "http://mainsailos.local".to_string();
         }
-        let lower = trimmed.to_ascii_lowercase();
         if lower.starts_with("http://") || lower.starts_with("https://") {
             trimmed.to_string()
         } else {
             format!("http://{trimmed}")
         }
+    }
+}
+
+fn write_private_file(path: &std::path::Path, data: &[u8]) -> bool {
+    #[cfg(unix)]
+    {
+        use std::io::Write;
+        use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+        let Ok(mut f) = fs::OpenOptions::new()
+            .create(true)
+            .write(true)
+            .truncate(true)
+            .mode(0o600)
+            .open(path)
+        else {
+            return false;
+        };
+        if f.write_all(data).is_err() {
+            return false;
+        }
+        let _ = fs::set_permissions(path, fs::Permissions::from_mode(0o600));
+        true
+    }
+    #[cfg(not(unix))]
+    {
+        fs::write(path, data).is_ok()
     }
 }

@@ -61,6 +61,7 @@ where
             let mut last_fps_tick = Instant::now();
             let current_fps = Arc::new(AtomicU32::new(0));
             let mut last_push = Instant::now() - Duration::from_millis(40);
+            let mut decode_errs: u32 = 0;
 
             while alive_dec.load(Ordering::Relaxed) && jpg_rx.changed().await.is_ok() {
                 let maybe_item = jpg_rx.borrow_and_update().clone();
@@ -68,23 +69,35 @@ where
                     if last_push.elapsed() < Duration::from_millis(33) {
                         continue;
                     }
-                    if let Ok(Some(buf)) =
-                        tokio::task::spawn_blocking(move || decode_rgb8_buffer(&bytes, transform))
-                            .await
+                    match tokio::task::spawn_blocking(move || decode_rgb8_buffer(&bytes, transform))
+                        .await
                     {
-                        last_push = Instant::now();
-                        frames_in_sec += 1;
-                        let dt = last_fps_tick.elapsed();
-                        if dt >= Duration::from_secs(1) {
-                            let fps = ((frames_in_sec as f32) / dt.as_secs_f32()).round() as u32;
-                            current_fps.store(fps.max(1), Ordering::Relaxed);
-                            frames_in_sec = 0;
-                            last_fps_tick = Instant::now();
+                        Ok(Some(buf)) => {
+                            decode_errs = 0;
+                            last_push = Instant::now();
+                            frames_in_sec += 1;
+                            let dt = last_fps_tick.elapsed();
+                            if dt >= Duration::from_secs(1) {
+                                let fps =
+                                    ((frames_in_sec as f32) / dt.as_secs_f32()).round() as u32;
+                                current_fps.store(fps.max(1), Ordering::Relaxed);
+                                frames_in_sec = 0;
+                                last_fps_tick = Instant::now();
+                            }
+                            if !is_streaming_dec.swap(true, Ordering::AcqRel) {
+                                on_status_dec(CameraStatus::Streaming);
+                            }
+                            on_frame_dec(buf, current_fps.load(Ordering::Relaxed), mode);
                         }
-                        if !is_streaming_dec.swap(true, Ordering::AcqRel) {
-                            on_status_dec(CameraStatus::Streaming);
+                        _ => {
+                            decode_errs = decode_errs.saturating_add(1);
+                            if decode_errs == 5 || decode_errs % 20 == 0 {
+                                is_streaming_dec.store(false, Ordering::Release);
+                                on_status_dec(CameraStatus::Error(
+                                    "Invalid camera frame".into(),
+                                ));
+                            }
                         }
-                        on_frame_dec(buf, current_fps.load(Ordering::Relaxed), mode);
                     }
                 }
             }
@@ -164,8 +177,8 @@ where
                             }
                             Ok(Err(e)) => {
                                 consecutive_errs = consecutive_errs.saturating_add(1);
-                                if consecutive_errs == 1 || consecutive_errs % 10 == 0 {
-                                    is_streaming.store(false, Ordering::Release);
+                                let was_streaming = is_streaming.swap(false, Ordering::AcqRel);
+                                if was_streaming || consecutive_errs == 1 || consecutive_errs % 10 == 0 {
                                     on_status(CameraStatus::Error(e.to_string()));
                                 }
                                 let backoff = (250u64 * (1u64 << consecutive_errs.min(4))).min(4000);
@@ -173,8 +186,8 @@ where
                             }
                             Err(_) => {
                                 consecutive_errs = consecutive_errs.saturating_add(1);
-                                if consecutive_errs == 1 || consecutive_errs % 10 == 0 {
-                                    is_streaming.store(false, Ordering::Release);
+                                let was_streaming = is_streaming.swap(false, Ordering::AcqRel);
+                                if was_streaming || consecutive_errs == 1 || consecutive_errs % 10 == 0 {
                                     on_status(CameraStatus::Error("Snapshot timed out".into()));
                                 }
                                 let backoff = (250u64 * (1u64 << consecutive_errs.min(4))).min(4000);
@@ -184,8 +197,8 @@ where
                     }
                     Ok(Ok(resp)) => {
                         consecutive_errs = consecutive_errs.saturating_add(1);
-                        if consecutive_errs == 1 || consecutive_errs % 10 == 0 {
-                            is_streaming.store(false, Ordering::Release);
+                        let was_streaming = is_streaming.swap(false, Ordering::AcqRel);
+                        if was_streaming || consecutive_errs == 1 || consecutive_errs % 10 == 0 {
                             on_status(CameraStatus::Error(format!("HTTP {}", resp.status())));
                         }
                         let backoff = (250u64 * (1u64 << consecutive_errs.min(4))).min(4000);
@@ -193,8 +206,8 @@ where
                     }
                     Ok(Err(e)) => {
                         consecutive_errs = consecutive_errs.saturating_add(1);
-                        if consecutive_errs == 1 || consecutive_errs % 10 == 0 {
-                            is_streaming.store(false, Ordering::Release);
+                        let was_streaming = is_streaming.swap(false, Ordering::AcqRel);
+                        if was_streaming || consecutive_errs == 1 || consecutive_errs % 10 == 0 {
                             on_status(CameraStatus::Error(e.to_string()));
                         }
                         let backoff = (250u64 * (1u64 << consecutive_errs.min(4))).min(4000);
@@ -202,8 +215,8 @@ where
                     }
                     Err(_) => {
                         consecutive_errs = consecutive_errs.saturating_add(1);
-                        if consecutive_errs == 1 || consecutive_errs % 10 == 0 {
-                            is_streaming.store(false, Ordering::Release);
+                        let was_streaming = is_streaming.swap(false, Ordering::AcqRel);
+                        if was_streaming || consecutive_errs == 1 || consecutive_errs % 10 == 0 {
                             on_status(CameraStatus::Error("Snapshot timed out".into()));
                         }
                         let backoff = (250u64 * (1u64 << consecutive_errs.min(4))).min(4000);
@@ -292,8 +305,18 @@ fn find_jpeg_eoi(buf: &[u8], soi: usize) -> Option<usize> {
         match marker {
             0xD9 => return Some(pos - 2), // EOI
             0xDA => {
-                // Start of Scan: entropy-coded data follows until FF D9
-                return find_marker(buf, 0xFF, 0xD9, pos);
+                // Start of Scan: skip SOS header length (Ls) before scanning entropy-coded data
+                if pos + 1 >= buf.len() {
+                    return None;
+                }
+                let seg_len = u16::from_be_bytes([buf[pos], buf[pos + 1]]) as usize;
+                if seg_len < 2 {
+                    return find_marker(buf, 0xFF, 0xD9, soi + 2);
+                }
+                if pos + seg_len > buf.len() {
+                    return None;
+                }
+                return find_marker(buf, 0xFF, 0xD9, pos + seg_len);
             }
             0x00 | 0x01 | 0xD0..=0xD8 => continue, // Standalone markers
             _ => {
@@ -301,7 +324,10 @@ fn find_jpeg_eoi(buf: &[u8], soi: usize) -> Option<usize> {
                     return None;
                 }
                 let seg_len = u16::from_be_bytes([buf[pos], buf[pos + 1]]) as usize;
-                if seg_len < 2 || pos + seg_len > buf.len() {
+                if seg_len < 2 {
+                    return find_marker(buf, 0xFF, 0xD9, soi + 2);
+                }
+                if pos + seg_len > buf.len() {
                     return None;
                 }
                 pos += seg_len;
