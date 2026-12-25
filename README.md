@@ -72,6 +72,18 @@ Install the [Rust toolchain](https://rustup.rs/) and system libraries for your d
 
 ### Build & Install
 
+#### Arch Linux (`PKGBUILD`)
+
+```bash
+# Stable tagged release (from GitHub Releases)
+makepkg -si
+
+# Or latest development snapshot from main
+(cd packaging/arch/layerone-git && makepkg -si)
+```
+
+#### Manual Build (Any Linux)
+
 ```bash
 # Build the optimized release binary
 cargo build --release
