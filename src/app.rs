@@ -568,7 +568,11 @@ impl Controller {
         };
         win.set_mmu_unit_name(unit_label.into());
         let tool_badge = if mmu.active_tool >= 0 {
-            format!("T{} · G{}", mmu.active_tool, mmu.active_gate)
+            if mmu.active_gate >= 0 && mmu.active_gate != mmu.active_tool {
+                format!("T{} · G{}", mmu.active_tool, mmu.active_gate)
+            } else {
+                format!("T{}", mmu.active_tool)
+            }
         } else if mmu.active_gate == -2 {
             "BYPASS".into()
         } else {
@@ -643,9 +647,14 @@ impl Controller {
                 } else {
                     "No Spool ID".into()
                 };
+                let primary_label = if tools.is_empty() {
+                    format!("T{}", g.index)
+                } else {
+                    tool_label.clone()
+                };
                 MmuGateItem {
                     index: g.index as i32,
-                    label: format!("G{}", g.index).into(),
+                    label: primary_label.into(),
                     material: g.material.clone().into(),
                     name: g.name.clone().into(),
                     status_label: g.status_label().into(),

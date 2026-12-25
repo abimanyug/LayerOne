@@ -72,6 +72,7 @@ export component CockpitView inherits Rectangle {
     in property <string> mmu-status-sub: "Idle · Unloaded";
     in property <int> mmu-filament-pos: 0;
     in property <int> mmu-bowden-progress: -1;
+    in property <bool> mmu-endless-spool: false;
     in property <[MmuGateItem]> mmu-gates: [];
 
     // Side Camera / Gantry
@@ -824,7 +825,9 @@ export component CockpitView inherits Rectangle {
                                 label: g.label;
                                 tool-label: g.tool-label;
                                 material: g.material;
-                                badge: g.temp > 0 ? (g.temp + "° · ES" + g.endless-group) : ("ES" + g.endless-group);
+                                badge: root.mmu-endless-spool
+                                    ? (g.temp > 0 ? (g.temp + "° · ES" + g.endless-group) : ("ES" + g.endless-group))
+                                    : (g.temp > 0 ? (g.temp + "°") : "");
                                 sub-label: g.name != "" ? g.name : g.status-label;
                                 has-color: g.has-color;
                                 spool-color: g.color;

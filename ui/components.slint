@@ -851,13 +851,6 @@ export component SpoolCartridge inherits Rectangle {
                         }
                     }
                 }
-                if root.material == "": Text {
-                    text: root.tool-label;
-                    font-size: 9.5px;
-                    font-weight: 600;
-                    color: Theme.text-dim;
-                    vertical-alignment: center;
-                }
                 Rectangle { horizontal-stretch: 1; }
             }
 
@@ -895,6 +888,7 @@ export component MmuSpoolCard inherits Rectangle {
     in property <bool> active: false;
     in property <int> temp: 200;
     in property <int> endless-group: 0;
+    in property <bool> endless-spool-enabled: false;
     in property <bool> can-send: true;
 
     callback load-gate();
@@ -932,27 +926,15 @@ export component MmuSpoolCard inherits Rectangle {
         padding-bottom: 12px;
         spacing: 10px;
 
-        // Top row: Gate & Tool badges + Status pill
+        // Top row: Tool label + Status pill
         HorizontalLayout {
             spacing: 6px;
             Text {
                 text: root.label;
-                font-size: 14px;
+                font-size: 14.5px;
                 font-weight: 800;
                 color: Theme.text;
                 vertical-alignment: center;
-            }
-            Rectangle {
-                height: 19px;
-                border-radius: 5px;
-                y: (parent.height - self.height) / 2;
-                background: Theme.accent.with-alpha(0.16);
-                border-width: 1px;
-                border-color: Theme.accent.with-alpha(0.32);
-                HorizontalLayout {
-                    padding-left: 6px; padding-right: 6px;
-                    Text { text: root.tool-label; font-size: 10px; font-weight: 700; color: Theme.accent; vertical-alignment: center; }
-                }
             }
             Rectangle { horizontal-stretch: 1; }
             Rectangle {
@@ -1103,7 +1085,8 @@ export component MmuSpoolCard inherits Rectangle {
             }
 
             Text {
-                text: (root.color-hex != "" ? (root.color-hex + "  ·  ") : "No Color  ·  ") + "ES" + root.endless-group;
+                text: (root.color-hex != "" ? root.color-hex : "No Color")
+                    + (root.endless-spool-enabled ? ("  ·  ES" + root.endless-group) : "");
                 font-size: 10px;
                 font-family: "monospace";
                 color: Theme.text-muted;
@@ -1116,7 +1099,7 @@ export component MmuSpoolCard inherits Rectangle {
         VerticalLayout {
             spacing: 5px;
             ModernButton {
-                label: root.active ? "Active Gate" : ("Load " + root.label);
+                label: root.active ? "Active" : ("Load " + root.label);
                 variant: root.active ? "tinted" : "primary";
                 tint: root.legible-color;
                 enabled: root.can-send;

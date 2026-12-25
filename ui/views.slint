@@ -144,7 +144,7 @@ export component MmuPageView inherits ScrollView {
             spacing: 8px;
             HorizontalLayout {
                 alignment: space-between;
-                SectionTitle { text: "SPOOL BAY  ·  " + gates.length + " GATES"; vertical-alignment: center; }
+                SectionTitle { text: "SPOOL BAY  ·  " + gates.length + " TOOLS"; vertical-alignment: center; }
                 Text {
                     text: "Click Load to swap · Edit to set filament color, material & temp";
                     font-size: 11px;
@@ -170,6 +170,7 @@ export component MmuPageView inherits ScrollView {
                     active: g.active;
                     temp: g.temp;
                     endless-group: g.endless-group;
+                    endless-spool-enabled: root.endless-spool;
                     can-send: root.can-send;
                     load-gate => { root.send-gcode("MMU_CHANGE_TOOL GATE=" + g.index); }
                     select-gate => { root.send-gcode("MMU_SELECT GATE=" + g.index); }
