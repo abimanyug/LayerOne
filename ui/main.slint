@@ -209,11 +209,13 @@ export component AppWindow inherits Window {
 
     // Temps
     in property <float> ext-temp: 0.0;
+    in property <float> ext-target: 0.0;
     in property <string> ext-temp-str: "0.0°";
     in property <string> ext-target-str: "/ 0°C";
     in property <float> ext-power: 0.0;
     in property <string> ext-power-str: "0%";
     in property <float> bed-temp: 0.0;
+    in property <float> bed-target: 0.0;
     in property <string> bed-temp-str: "0.0°";
     in property <string> bed-target-str: "/ 0°C";
     in property <float> bed-power: 0.0;
@@ -611,11 +613,13 @@ export component AppWindow inherits Window {
                 norm-y: root.norm-y;
                 norm-z: root.norm-z;
                 ext-temp: root.ext-temp;
+                ext-target: root.ext-target;
                 ext-temp-str: root.ext-temp-str;
                 ext-target-str: root.ext-target-str;
                 ext-power: root.ext-power;
                 ext-power-str: root.ext-power-str;
                 bed-temp: root.bed-temp;
+                bed-target: root.bed-target;
                 bed-temp-str: root.bed-temp-str;
                 bed-target-str: root.bed-target-str;
                 bed-power: root.bed-power;

@@ -8,4 +8,4 @@ Icon=org.kde.layerone
 Terminal=false
 Categories=Utility;HardwareSettings;Qt;KDE;
 Keywords=3d;printer;klipper;moonraker;mainsail;fluidd;gcode;layerone;
-StartupWMClass=org.kde.layerone
+StartupWMClass=layerone

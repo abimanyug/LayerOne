@@ -89,6 +89,7 @@ export component CockpitView inherits Rectangle {
 
     // Temperatures
     in property <float> ext-temp: 0.0;
+    in property <float> ext-target: 0.0;
     in property <string> ext-temp-str: "0.0°";
     in property <string> ext-target-str: "/ 0°C";
     in property <float> ext-power: 0.0;
@@ -96,6 +97,7 @@ export component CockpitView inherits Rectangle {
     in-out property <string> ext-input: "";
 
     in property <float> bed-temp: 0.0;
+    in property <float> bed-target: 0.0;
     in property <string> bed-temp-str: "0.0°";
     in property <string> bed-target-str: "/ 0°C";
     in property <float> bed-power: 0.0;
@@ -257,9 +259,9 @@ export component CockpitView inherits Rectangle {
                         Rectangle { horizontal-stretch: 1; min-width: 4px; }
                         if print-state == "PRINTING" || print-state == "PAUSED": HorizontalLayout {
                             horizontal-stretch: 0;
-                            spacing: 8px;
+                            spacing: 7px;
                             Text {
-                                width: 42px;
+                                width: 38px;
                                 text: progress-pct;
                                 font-size: 13px;
                                 font-weight: 700;
@@ -270,42 +272,42 @@ export component CockpitView inherits Rectangle {
                             }
                             Text { text: "·"; font-size: 12px; color: Theme.text-dim; vertical-alignment: center; }
                             Text {
-                                min-width: 66px;
+                                min-width: 52px;
                                 text: layer-str;
                                 font-size: 12px;
                                 font-family: "monospace";
                                 color: Theme.text-muted;
-                                horizontal-alignment: right;
+                                horizontal-alignment: center;
                                 vertical-alignment: center;
                             }
                             Text { text: "·"; font-size: 12px; color: Theme.text-dim; vertical-alignment: center; }
                             Text {
-                                min-width: 82px;
+                                min-width: 78px;
                                 text: "Rem " + remaining-str;
                                 font-size: 12px;
                                 font-family: "monospace";
                                 color: Theme.text-muted;
-                                horizontal-alignment: right;
+                                horizontal-alignment: center;
                                 vertical-alignment: center;
                             }
                             Text { text: "·"; font-size: 12px; color: Theme.text-dim; vertical-alignment: center; }
                             Text {
-                                min-width: 72px;
+                                min-width: 66px;
                                 text: "ETA " + eta-str;
                                 font-size: 12px;
                                 font-family: "monospace";
                                 color: Theme.text-muted;
-                                horizontal-alignment: right;
+                                horizontal-alignment: center;
                                 vertical-alignment: center;
                             }
                             Text { text: "·"; font-size: 12px; color: Theme.text-dim; vertical-alignment: center; }
                             Text {
-                                min-width: 48px;
+                                min-width: 44px;
                                 text: filament-str;
                                 font-size: 12px;
                                 font-family: "monospace";
                                 color: Theme.text-muted;
-                                horizontal-alignment: right;
+                                horizontal-alignment: center;
                                 vertical-alignment: center;
                             }
                         }
@@ -1100,6 +1102,7 @@ export component CockpitView inherits Rectangle {
                                 horizontal-stretch: 1;
                                 label: "EXTRUDER";
                                 temp: root.ext-temp;
+                                target: root.ext-target;
                                 max-temp: 300.0;
                                 temp-str: root.ext-temp-str;
                                 target-str: root.ext-target-str;
@@ -1113,6 +1116,7 @@ export component CockpitView inherits Rectangle {
                                 horizontal-stretch: 1;
                                 label: "HEATED BED";
                                 temp: root.bed-temp;
+                                target: root.bed-target;
                                 max-temp: 130.0;
                                 temp-str: root.bed-temp-str;
                                 target-str: root.bed-target-str;

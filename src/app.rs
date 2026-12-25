@@ -531,12 +531,14 @@ impl Controller {
 
         // Temperatures
         win.set_ext_temp(st.extruder_temp);
+        win.set_ext_target(st.extruder_target);
         win.set_ext_temp_str(format!("{:.1}°", st.extruder_temp).into());
         win.set_ext_target_str(format!("/ {:.0}°C", st.extruder_target).into());
         win.set_ext_power(st.extruder_power.clamp(0.0, 1.0));
         win.set_ext_power_str(format!("{:.0}%", st.extruder_power * 100.0).into());
 
         win.set_bed_temp(st.bed_temp);
+        win.set_bed_target(st.bed_target);
         win.set_bed_temp_str(format!("{:.1}°", st.bed_temp).into());
         win.set_bed_target_str(format!("/ {:.0}°C", st.bed_target).into());
         win.set_bed_power(st.bed_power.clamp(0.0, 1.0));

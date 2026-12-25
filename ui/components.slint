@@ -392,6 +392,7 @@ export component ToggleSwitch inherits Rectangle {
 export component ThermalArcGauge inherits Rectangle {
     in property <string> label: "EXTRUDER";
     in property <float> temp: 0.0;
+    in property <float> target: 0.0;
     in property <float> max-temp: 300.0;
     in property <string> temp-str: "0.0°";
     in property <string> target-str: "/ 0°C";
@@ -401,7 +402,10 @@ export component ThermalArcGauge inherits Rectangle {
     in-out property <string> input-text: "";
     callback apply-target(string);
 
-    property <float> progress: max(0.0, min(1.0, temp / max(1.0, max-temp)));
+    // Fill 0..100% relative to target when heating/holding; fall back to max-temp when cooling/idle
+    property <float> progress: target > 1.0
+        ? max(0.0, min(1.0, temp / target))
+        : max(0.0, min(1.0, temp / max(1.0, max-temp)));
     // 270 degree sweep starting at 135 deg (bottom-left) to 405 deg (bottom-right)
     property <angle> start-ang: 135deg;
     property <angle> sweep-ang: 270deg * progress;
@@ -813,21 +817,21 @@ export component SpoolCartridge inherits Rectangle {
                 : has-color ? root.spool-color
                 : Theme.text-dim.with-alpha(0.32);
             border-width: 2px;
-            border-color: active ? Theme.text.with-alpha(0.75) : Theme.text.with-alpha(0.28);
+            border-color: active ? Theme.text.with-alpha(0.85) : Theme.text.with-alpha(0.42);
 
-            // Inner filament groove ring
+            // Inner filament groove ring (keeps pure black spools crisp on dark themes)
             Rectangle {
                 x: 4px; y: 4px; width: 22px; height: 22px; border-radius: 11px;
                 background: transparent;
                 border-width: 1px;
-                border-color: #ffffff28;
+                border-color: #ffffff38;
             }
             // Spool hub
             Rectangle {
                 x: 9px; y: 9px; width: 12px; height: 12px; border-radius: 6px;
                 background: Theme.well;
                 border-width: 1px;
-                border-color: Theme.text.with-alpha(0.28);
+                border-color: Theme.text.with-alpha(0.40);
             }
         }
 
@@ -1002,8 +1006,8 @@ export component MmuSpoolCard inherits Rectangle {
                     : has-color ? root.spool-color
                     : Theme.card-elevated;
                 border-width: 2.5px;
-                border-color: active ? Theme.text.with-alpha(0.85)
-                    : has-color ? Theme.text.with-alpha(0.30)
+                border-color: active ? Theme.text.with-alpha(0.90)
+                    : has-color ? Theme.text.with-alpha(0.45)
                     : Theme.border-strong;
 
                 // Winding sheen ring 1
@@ -1011,7 +1015,7 @@ export component MmuSpoolCard inherits Rectangle {
                     x: 6px; y: 6px; width: 54px; height: 54px; border-radius: 27px;
                     background: transparent;
                     border-width: 1px;
-                    border-color: #ffffff26;
+                    border-color: #ffffff3a;
                 }
                 // Winding sheen ring 2
                 Rectangle {
