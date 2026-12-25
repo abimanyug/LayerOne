@@ -13,7 +13,7 @@ use crate::moonraker::{spawn_worker, MoonrakerCommand, MoonrakerEvent};
 use crate::state::{
     format_bytes, format_duration, format_eta, is_temp_spam_line, ConnectionState, ConsoleKind,
     ExcludeObjectEntry, ExtraFan, ExtraSensor, FilamentSensor, MmuGate, MmuState, OutputPin,
-    PrinterState, ScrewTiltEntry,
+    PrinterState, ScrewTiltEntry, SlicerToolInfo,
 };
 use chrono::{Local, TimeZone};
 use serde_json::Value;
@@ -664,7 +664,11 @@ impl Controller {
         win.set_mmu_status_sub(format!("{} · {}", mmu.action, mmu.filament_pos_label()).into());
         let mut enc_parts = vec![
             format!("Encoder: {:.1} mm", mmu.filament_position_mm),
-            format!("Swaps: {}", mmu.num_toolchanges),
+            if let Some(tot) = mmu.slicer_total_toolchanges {
+                format!("Swaps: {} / {tot}", mmu.num_toolchanges)
+            } else {
+                format!("Swaps: {}", mmu.num_toolchanges)
+            },
         ];
         if !mmu.selector_grip.is_empty() {
             enc_parts.push(format!("Grip: {}", mmu.selector_grip));
@@ -707,12 +711,14 @@ impl Controller {
                         .join(", ")
                 };
                 let first_tool = tools.first().map(|&t| t as i32).unwrap_or(-1);
-                let r_u8 = (g.color_rgb[0] * 255.0).round() as u8;
-                let g_u8 = (g.color_rgb[1] * 255.0).round() as u8;
-                let b_u8 = (g.color_rgb[2] * 255.0).round() as u8;
+                let (eff_has_color, eff_rgb, eff_material, eff_name, eff_temp) =
+                    mmu.effective_gate_meta(g.index);
+                let r_u8 = (eff_rgb[0] * 255.0).round() as u8;
+                let g_u8 = (eff_rgb[1] * 255.0).round() as u8;
+                let b_u8 = (eff_rgb[2] * 255.0).round() as u8;
                 let gc = Color::from_rgb_u8(r_u8, g_u8, b_u8);
-                let lgc = legible_color(g.color_rgb, dark);
-                let color_hex = if g.has_color {
+                let lgc = legible_color(eff_rgb, dark);
+                let color_hex = if eff_has_color {
                     format!("#{r_u8:02X}{g_u8:02X}{b_u8:02X}")
                 } else {
                     String::new()
@@ -730,18 +736,18 @@ impl Controller {
                 MmuGateItem {
                     index: g.index as i32,
                     label: primary_label.into(),
-                    material: g.material.clone().into(),
-                    name: g.name.clone().into(),
+                    material: eff_material.into(),
+                    name: eff_name.into(),
                     status_label: g.status_label().into(),
                     status: g.status,
-                    has_color: g.has_color,
+                    has_color: eff_has_color,
                     color_hex: color_hex.into(),
                     color: gc,
                     legible_color: lgc,
                     active: mmu.active_gate == g.index as i32,
                     tool_label: tool_label.into(),
                     spool_label: spool_label.into(),
-                    temp: g.temperature,
+                    temp: eff_temp,
                     endless_group: g.endless_spool_group,
                     first_tool,
                 }
@@ -826,12 +832,20 @@ impl Controller {
             .iter()
             .enumerate()
             .map(|(tool, &gate)| {
-                let rgb = st
-                    .mmu
-                    .gates
-                    .get(gate.max(0) as usize)
-                    .map(|g| g.color_rgb)
-                    .unwrap_or([0.24, 0.68, 0.91]);
+                let rgb = if gate >= 0 {
+                    let (has_col, c, _, _, _) = st.mmu.effective_gate_meta(gate as usize);
+                    if has_col {
+                        c
+                    } else {
+                        st.mmu
+                            .gates
+                            .get(gate as usize)
+                            .map(|g| g.color_rgb)
+                            .unwrap_or([0.24, 0.68, 0.91])
+                    }
+                } else {
+                    [0.24, 0.68, 0.91]
+                };
                 TtgMapItem {
                     tool: tool as i32,
                     gate,
@@ -4843,6 +4857,55 @@ pub fn parse_mmu_patch(mmu: &mut MmuState, val: &Value) {
         for (i, v) in arr.iter().enumerate() {
             if let (Some(g), Some(grp)) = (mmu.gates.get_mut(i), v.as_i64()) {
                 g.endless_spool_group = grp as i32;
+            }
+        }
+    }
+    // Parse Happy Hare v4 `slicer_tool_map` (used by Mainsail as fallback when gate_* fields are unset)
+    if let Some(stm) = val.get("slicer_tool_map").and_then(|v| v.as_object()) {
+        if let Some(tc) = stm.get("total_toolchanges") {
+            mmu.slicer_total_toolchanges = tc.as_u64().map(|n| n as u32);
+        }
+        if let Some(tools) = stm.get("tools").and_then(|v| v.as_object()) {
+            mmu.slicer_tools.clear();
+            for (k, tv) in tools {
+                let Ok(t_idx) = k.parse::<usize>() else {
+                    continue;
+                };
+                let mut info = SlicerToolInfo::default();
+                if let Some(c) = tv.get("color").and_then(|v| v.as_str()) {
+                    if let Some(rgb) = parse_color_string(c) {
+                        info.has_color = true;
+                        info.color_rgb = rgb;
+                    }
+                }
+                if let Some(m) = tv.get("material").and_then(|v| v.as_str()) {
+                    info.material = m.to_string();
+                }
+                if let Some(n) = tv.get("name").and_then(|v| v.as_str()) {
+                    info.name = n.to_string();
+                }
+                if let Some(temp) = tv.get("temp").and_then(|v| v.as_i64()) {
+                    info.temperature = temp as i32;
+                }
+                mmu.slicer_tools.insert(t_idx, info);
+            }
+        }
+    }
+    if let Some(arr) = val.get("slicer_color_rgb").and_then(|v| v.as_array()) {
+        for (i, v) in arr.iter().enumerate() {
+            if let Some(rgb) = v.as_array() {
+                if rgb.len() >= 3 {
+                    let r = rgb[0].as_f64().unwrap_or(0.0) as f32;
+                    let gr = rgb[1].as_f64().unwrap_or(0.0) as f32;
+                    let b = rgb[2].as_f64().unwrap_or(0.0) as f32;
+                    if r > 0.001 || gr > 0.001 || b > 0.001 {
+                        let entry = mmu.slicer_tools.entry(i).or_default();
+                        if !entry.has_color {
+                            entry.has_color = true;
+                            entry.color_rgb = [r, gr, b];
+                        }
+                    }
+                }
             }
         }
     }

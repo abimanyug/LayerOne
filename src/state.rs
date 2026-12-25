@@ -338,6 +338,16 @@ pub struct ConsoleLine {
     pub custom_rgb: Option<[u8; 3]>,
 }
 
+/// Slicer-provided tool metadata from Happy Hare `slicer_tool_map.tools`.
+#[derive(Debug, Clone, Default)]
+pub struct SlicerToolInfo {
+    pub has_color: bool,
+    pub color_rgb: [f32; 3],
+    pub material: String,
+    pub name: String,
+    pub temperature: i32,
+}
+
 /// Happy Hare v3/v4 single gate metadata.
 #[derive(Debug, Clone)]
 pub struct MmuGate {
@@ -391,6 +401,8 @@ pub struct MmuState {
     pub has_blobifier: bool,
     pub has_cutter: bool,
     pub gates: Vec<MmuGate>,
+    pub slicer_tools: std::collections::HashMap<usize, SlicerToolInfo>,
+    pub slicer_total_toolchanges: Option<u32>,
     pub ttg_map: Vec<i32>,
     pub sensors: Vec<(String, bool)>,
 }
@@ -423,6 +435,8 @@ impl Default for MmuState {
             has_blobifier: false,
             has_cutter: false,
             gates: Vec::new(),
+            slicer_tools: std::collections::HashMap::new(),
+            slicer_total_toolchanges: None,
             ttg_map: Vec::new(),
             sensors: Vec::new(),
         }
@@ -448,8 +462,51 @@ impl MmuState {
         }
     }
 
+    /// Resolves effective `(has_color, color_rgb, material, name, temp)` for a gate,
+    /// falling back to `slicer_tool_map.tools` (mapped via `ttg_map`) when gate fields are unset.
+    pub fn effective_gate_meta(&self, gate_idx: usize) -> (bool, [f32; 3], String, String, i32) {
+        let Some(g) = self.gates.get(gate_idx) else {
+            return (false, [0.45, 0.50, 0.56], String::new(), String::new(), 0);
+        };
+        let slicer = self
+            .tools_for_gate(gate_idx)
+            .into_iter()
+            .find_map(|t| self.slicer_tools.get(&t))
+            .or_else(|| self.slicer_tools.get(&gate_idx));
+
+        let (has_color, color_rgb) = if g.has_color {
+            (true, g.color_rgb)
+        } else if let Some(st) = slicer.filter(|s| s.has_color) {
+            (true, st.color_rgb)
+        } else {
+            (false, g.color_rgb)
+        };
+        let material = if !g.material.is_empty() {
+            g.material.clone()
+        } else {
+            slicer.map(|s| s.material.clone()).unwrap_or_default()
+        };
+        let name = if !g.name.is_empty() {
+            g.name.clone()
+        } else {
+            slicer.map(|s| s.name.clone()).unwrap_or_default()
+        };
+        let temp = if g.temperature > 0 && (!g.material.is_empty() || g.has_color || !g.name.is_empty()) {
+            g.temperature
+        } else if let Some(st) = slicer.filter(|s| s.temperature > 0) {
+            st.temperature
+        } else {
+            g.temperature
+        };
+        (has_color, color_rgb, material, name, temp)
+    }
+
     pub fn active_gate_color(&self) -> [f32; 3] {
         if self.active_gate >= 0 {
+            let (has_col, rgb, _, _, _) = self.effective_gate_meta(self.active_gate as usize);
+            if has_col {
+                return rgb;
+            }
             if let Some(g) = self.gates.get(self.active_gate as usize) {
                 return g.color_rgb;
             }

@@ -194,6 +194,42 @@ mod tests {
     }
 
     #[test]
+    fn falls_back_to_slicer_tool_map_colors_and_materials() {
+        let mut mmu = state::MmuState::default();
+        let patch = serde_json::json!({
+            "num_gates": 4,
+            "gate": 1,
+            "tool": 1,
+            "ttg_map": [0, 1, 2, 3],
+            "gate_status": [2, 2, 2, 2],
+            "gate_color": ["", "", "", ""],
+            "gate_material": ["", "", "", ""],
+            "gate_filament_name": ["", "", "", ""],
+            "gate_temperature": [200, 200, 200, 200],
+            "slicer_tool_map": {
+                "tools": {
+                    "0": {"color": "8d1aff", "material": "PLA", "temp": 220, "name": "Purple PLA+"},
+                    "2": {"color": "000000", "material": "PLA", "temp": 220, "name": "Black PLA"}
+                },
+                "total_toolchanges": 53
+            }
+        });
+        app::parse_mmu_patch(&mut mmu, &patch);
+        let (has0, rgb0, mat0, name0, temp0) = mmu.effective_gate_meta(0);
+        assert!(has0);
+        assert!(rgb0[2] > 0.9);
+        assert_eq!(mat0, "PLA");
+        assert_eq!(name0, "Purple PLA+");
+        assert_eq!(temp0, 220);
+
+        // Pure black ("000000") must be recognized as an explicit color
+        let (has2, rgb2, _, _, _) = mmu.effective_gate_meta(2);
+        assert!(has2);
+        assert_eq!(rgb2, [0.0, 0.0, 0.0]);
+        assert_eq!(mmu.slicer_total_toolchanges, Some(53));
+    }
+
+    #[test]
     fn previews_saved_bed_mesh_when_idle() {
         let mut mesh = state::BedMeshState::default();
         let patch = json!({
