@@ -515,6 +515,7 @@ pub struct MmuState {
     pub extruder_filament_remaining: f32,
     pub has_blobifier: bool,
     pub has_cutter: bool,
+    pub has_bypass: bool,
     pub gates: Vec<MmuGate>,
     pub espooler: Vec<String>,
     pub slicer_tools: std::collections::HashMap<usize, SlicerToolInfo>,
@@ -557,6 +558,7 @@ impl Default for MmuState {
             extruder_filament_remaining: 0.0,
             has_blobifier: false,
             has_cutter: false,
+            has_bypass: false,
             gates: Vec::new(),
             espooler: Vec::new(),
             slicer_tools: std::collections::HashMap::new(),
@@ -692,6 +694,7 @@ pub struct PrinterState {
     pub filament_used_mm: f64,
     pub current_layer: u32,
     pub total_layers: u32,
+    pub last_extruding_z: f32,
     pub thumbnail_bytes: Option<Vec<u8>>,
 
     // Temperatures & Extruder Safety
@@ -825,6 +828,7 @@ impl Default for PrinterState {
             filament_used_mm: 0.0,
             current_layer: 0,
             total_layers: 0,
+            last_extruding_z: 0.0,
             thumbnail_bytes: None,
             extruder_temp: 0.0,
             extruder_target: 0.0,
@@ -978,6 +982,7 @@ impl PrinterState {
         self.file_position = 0;
         self.current_layer = 0;
         self.total_layers = 0;
+        self.last_extruding_z = 0.0;
         self.print_duration = 0.0;
         self.total_duration = 0.0;
         self.estimated_time = 0.0;
@@ -1035,14 +1040,15 @@ impl PrinterState {
             self.current_layer
         } else if (self.print_state == "printing" || self.print_state == "paused")
             && self.layer_height > 0.0
-            && self.gcode_pos[2] > 0.0
+            && self.last_extruding_z > 0.0
         {
             let first = if self.first_layer_height > 0.0 {
                 self.first_layer_height
             } else {
                 self.layer_height
             };
-            let calc = (((self.gcode_pos[2] - first).max(0.0) / self.layer_height).floor() as u32) + 1;
+            let calc =
+                (((self.last_extruding_z - first).max(0.0) / self.layer_height).floor() as u32) + 1;
             if total > 0 { calc.min(total) } else { calc }
         } else {
             0

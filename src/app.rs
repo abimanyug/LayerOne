@@ -490,7 +490,11 @@ impl Controller {
         win.set_progress_pct(format!("{}%", (eff_prog * 100.0).round() as u32).into());
         win.set_layer_str(
             if eff_tot_layer > 0 {
-                format!("L {eff_cur_layer}/{eff_tot_layer}")
+                if eff_cur_layer > 0 {
+                    format!("L {eff_cur_layer}/{eff_tot_layer}")
+                } else {
+                    format!("L --/{eff_tot_layer}")
+                }
             } else {
                 "L --".into()
             }
@@ -747,6 +751,8 @@ impl Controller {
         });
         win.set_mmu_has_blobifier(mmu.has_blobifier);
         win.set_mmu_has_cutter(mmu.has_cutter);
+        win.set_mmu_has_bypass(mmu.has_bypass);
+        win.set_mmu_bypass_active(mmu.active_gate == -2 || mmu.active_tool == -2);
         let unit_base = if mmu.current_unit.is_empty() {
             "Happy Hare v4 MMU".to_string()
         } else {
@@ -1933,6 +1939,7 @@ impl Controller {
                     self.state.layer_height = 0.0;
                     self.state.current_layer = 0;
                     self.state.total_layers = 0;
+                    self.state.last_extruding_z = 0.0;
                     self.state.thumbnail_bytes = None;
                     self.thumb_dirty = true;
                 }
@@ -2494,6 +2501,24 @@ impl Controller {
                     self.state.z_offset = ho[2].as_f64().unwrap_or(0.0) as f32;
                 }
             }
+        }
+
+        // Track actual printing Z only while extruding during an active print (ignoring PRINT_START,
+        // Z-hops, travel moves, pauses, and Happy Hare toolchange parks/purges) so fallback layer
+        // calculation never jumps wildly.
+        if self.state.print_state != "printing" && self.state.print_state != "paused" {
+            self.state.last_extruding_z = 0.0;
+        } else if self.state.print_state == "printing"
+            && (self.state.print_duration > 0.0 || self.state.filament_used_mm > 0.0)
+            && self.state.live_extruder_velocity > 0.01
+            && self.state.gcode_pos[2] > 0.0
+            && (self.state.mmu.action.is_empty()
+                || self.state.mmu.action.eq_ignore_ascii_case("idle"))
+            && (self.state.object_height <= 0.0
+                || self.state.gcode_pos[2]
+                    <= self.state.object_height + self.state.layer_height.max(0.5))
+        {
+            self.state.last_extruding_z = self.state.gcode_pos[2];
         }
     }
 
@@ -5076,7 +5101,11 @@ pub fn parse_mmu_machine_patch(mmu: &mut MmuState, val: &Value) {
 fn mmu_command_label(upper: &str, raw: &str) -> String {
     if upper.starts_with("MMU_UNLOCK") {
         "Unlocking MMU…".into()
-    } else if upper.starts_with("MMU_LOAD") {
+    } else if upper.contains("BYPASS=1") && upper.contains("MMU_LOAD") {
+        "Loading Bypass…".into()
+    } else if upper.contains("BYPASS=1") {
+        "Selecting Bypass…".into()
+    } else if upper.contains("MMU_LOAD") {
         "Loading filament…".into()
     } else if upper.starts_with("MMU_UNLOAD") {
         "Unloading filament…".into()
@@ -5141,6 +5170,9 @@ pub fn parse_mmu_patch(mmu: &mut MmuState, val: &Value) {
     }
     if let Some(a) = val.get("action").and_then(|v| v.as_str()) {
         mmu.action = a.to_string();
+    }
+    if let Some(b) = val.get("has_bypass").and_then(|v| v.as_bool()) {
+        mmu.has_bypass = b;
     }
     if let Some(b) = val.get("is_homed").and_then(|v| v.as_bool()) {
         mmu.is_homed = b;

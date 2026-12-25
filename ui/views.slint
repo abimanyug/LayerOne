@@ -22,6 +22,8 @@ export component MmuPageView inherits ScrollView {
     in property <string> encoder-str: "Encoder: 0.0 mm  ·  Swaps: 0";
     in property <bool> has-blobifier: false;
     in property <bool> has-cutter: false;
+    in property <bool> has-bypass: false;
+    in property <bool> bypass-active: false;
     in property <int> filament-pos: 0;
     in property <int> bowden-progress: -1;
     in property <bool> paused: false;
@@ -327,7 +329,13 @@ export component MmuPageView inherits ScrollView {
                     endless-group: g.endless-group;
                     endless-spool-enabled: root.endless-spool;
                     can-send: root.can-send;
-                    load-gate => { root.send-gcode(g.active ? "MMU_LOAD" : ("MMU_CHANGE_TOOL GATE=" + g.index)); }
+                    load-gate => {
+                        root.send-gcode(
+                            g.active ? "MMU_LOAD"
+                            : (root.filament-pos == 0 ? ("MMU_SELECT GATE=" + g.index + "\nMMU_LOAD")
+                                : ("MMU_CHANGE_TOOL GATE=" + g.index))
+                        );
+                    }
                     unload-gate => { root.send-gcode("MMU_UNLOAD"); }
                     select-gate => { root.send-gcode("MMU_SELECT GATE=" + g.index); }
                     check-gate => { root.send-gcode("MMU_CHECK_GATE GATE=" + g.index); }
@@ -360,11 +368,129 @@ export component MmuPageView inherits ScrollView {
                         endless-group: g.endless-group;
                         endless-spool-enabled: root.endless-spool;
                         can-send: root.can-send;
-                        load-gate => { root.send-gcode(g.active ? "MMU_LOAD" : ("MMU_CHANGE_TOOL GATE=" + g.index)); }
+                        load-gate => {
+                        root.send-gcode(
+                            g.active ? "MMU_LOAD"
+                            : (root.filament-pos == 0 ? ("MMU_SELECT GATE=" + g.index + "\nMMU_LOAD")
+                                : ("MMU_CHANGE_TOOL GATE=" + g.index))
+                        );
+                    }
                         unload-gate => { root.send-gcode("MMU_UNLOAD"); }
                         select-gate => { root.send-gcode("MMU_SELECT GATE=" + g.index); }
                         check-gate => { root.send-gcode("MMU_CHECK_GATE GATE=" + g.index); }
                         edit-gate => { root.edit-gate(g.index); }
+                    }
+                }
+            }
+        }
+
+        // 2b. Dedicated Bypass Path Card (first-class external spool path bypassing MMU gates)
+        if present && has-bypass: SurfaceCard {
+            border-width: bypass-active ? 1.5px : 1px;
+            border-color: bypass-active ? Theme.warning.with-alpha(0.75) : Theme.warning.with-alpha(0.28);
+            background: bypass-active
+                ? @linear-gradient(90deg, Theme.warning.with-alpha(0.16) 0%, Theme.card 100%)
+                : Theme.card-brush;
+            HorizontalLayout {
+                padding-left: 16px;
+                padding-right: 16px;
+                padding-top: 12px;
+                padding-bottom: 12px;
+                spacing: 14px;
+
+                // Bypass Path Icon Badge
+                Rectangle {
+                    width: 40px;
+                    height: 40px;
+                    border-radius: 20px;
+                    y: (parent.height - self.height) / 2;
+                    background: bypass-active ? Theme.warning.with-alpha(0.24) : Theme.well;
+                    border-width: 1.5px;
+                    border-color: bypass-active ? Theme.warning : Theme.warning.with-alpha(0.45);
+                    Text {
+                        text: "⤮";
+                        font-size: 18px;
+                        font-weight: 700;
+                        color: Theme.warning;
+                        horizontal-alignment: center;
+                        vertical-alignment: center;
+                    }
+                }
+
+                VerticalLayout {
+                    horizontal-stretch: 1;
+                    alignment: center;
+                    spacing: 3px;
+                    HorizontalLayout {
+                        spacing: 8px;
+                        Text {
+                            text: "BYPASS PATH  ·  EXTERNAL SPOOL";
+                            font-size: 13px;
+                            font-weight: 800;
+                            letter-spacing: 0.4px;
+                            color: Theme.text;
+                            vertical-alignment: center;
+                        }
+                        StatusPill {
+                            horizontal-stretch: 0;
+                            height: 20px;
+                            label: bypass-active
+                                ? (root.filament-pos > 0 ? "ACTIVE · LOADED" : "ACTIVE · SELECTED")
+                                : "STANDBY";
+                            tint: bypass-active ? Theme.warning : Theme.text-muted;
+                            show-dot: bypass-active;
+                            y: (parent.height - self.height) / 2;
+                        }
+                        Rectangle { horizontal-stretch: 1; }
+                    }
+                    Text {
+                        text: "Direct-to-extruder path bypassing MMU gates — ideal for TPU, abrasive CF/GF, or single external spools.";
+                        font-size: 11.5px;
+                        color: Theme.text-muted;
+                        overflow: elide;
+                    }
+                }
+
+                HorizontalLayout {
+                    horizontal-stretch: 0;
+                    spacing: 7px;
+                    ModernButton {
+                        horizontal-stretch: 0;
+                        height: 32px;
+                        y: (parent.height - self.height) / 2;
+                        label: "Select Bypass";
+                        variant: "secondary";
+                        enabled: root.can-send && !root.bypass-active && root.filament-pos == 0;
+                        pad-x: 12px; pad-y: 0px; font-sz: 11.5px;
+                        clicked => { root.send-gcode("MMU_SELECT BYPASS=1"); }
+                    }
+                    ModernButton {
+                        horizontal-stretch: 0;
+                        height: 32px;
+                        y: (parent.height - self.height) / 2;
+                        label: "Load Bypass";
+                        variant: bypass-active && root.filament-pos == 0 ? "primary" : "tinted";
+                        tint: Theme.warning;
+                        enabled: root.can-send && !(root.bypass-active && root.filament-pos > 0);
+                        pad-x: 13px; pad-y: 0px; font-sz: 11.5px;
+                        clicked => {
+                            root.send-gcode(
+                                root.bypass-active ? "MMU_LOAD"
+                                : (root.filament-pos == 0 ? "MMU_SELECT BYPASS=1\nMMU_LOAD"
+                                    : "MMU_UNLOAD\nMMU_SELECT BYPASS=1\nMMU_LOAD")
+                            );
+                        }
+                    }
+                    ModernButton {
+                        horizontal-stretch: 0;
+                        height: 32px;
+                        y: (parent.height - self.height) / 2;
+                        label: "Unload Bypass";
+                        variant: (root.bypass-active && root.filament-pos > 0) ? "tinted" : "secondary";
+                        tint: Theme.warning;
+                        enabled: root.can-send && root.bypass-active && root.filament-pos > 0;
+                        pad-x: 13px; pad-y: 0px; font-sz: 11.5px;
+                        clicked => { root.send-gcode("MMU_UNLOAD"); }
                     }
                 }
             }
@@ -383,16 +509,13 @@ export component MmuPageView inherits ScrollView {
                     padding: 14px;
                     spacing: 10px;
 
-                    SectionTitle { text: "FILAMENT OPERATIONS"; }
+                    SectionTitle { text: "MMU OPERATIONS"; }
                     HorizontalLayout {
                         spacing: 7px;
-                        ModernButton { horizontal-stretch: 1; label: "Load"; variant: "primary"; enabled: root.can-send && root.filament-pos == 0; pad-y: 6px; clicked => { root.send-gcode("MMU_LOAD"); } }
-                        ModernButton { horizontal-stretch: 1; label: "Unload"; variant: "secondary"; enabled: root.can-send && root.filament-pos > 0; pad-y: 6px; clicked => { root.send-gcode("MMU_UNLOAD"); } }
                         ModernButton { horizontal-stretch: 1; label: "Eject"; variant: "secondary"; enabled: root.can-send; pad-y: 6px; clicked => { root.send-gcode("MMU_EJECT"); } }
                         ModernButton { horizontal-stretch: 1; label: "Home MMU"; variant: "secondary"; enabled: root.can-send; pad-y: 6px; clicked => { root.send-gcode("MMU_HOME"); } }
                         ModernButton { horizontal-stretch: 1; label: "Check Gates"; variant: "secondary"; enabled: root.can-send; pad-y: 6px; clicked => { root.send-gcode("MMU_CHECK_GATES"); } }
                         ModernButton { horizontal-stretch: 1; label: "Fix State"; variant: "tinted"; tint: Theme.warning; enabled: root.can-send; pad-y: 6px; clicked => { root.open-fix-state(); } }
-                        ModernButton { horizontal-stretch: 1; label: "Bypass"; variant: "secondary"; enabled: root.can-send; pad-y: 6px; clicked => { root.send-gcode("MMU_SELECT BYPASS=1"); } }
                     }
 
                     SectionTitle { text: "MAINTENANCE"; }

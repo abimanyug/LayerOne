@@ -1152,22 +1152,30 @@ export component MmuSpoolCard inherits Rectangle {
             }
         }
 
-        // Action Buttons Row
+        // Action Buttons Row: Explicit Per-Filament Load & Unload + Select / Check / Edit
         VerticalLayout {
             spacing: 5px;
-            ModernButton {
-                label: (root.active && root.filament-pos > 0) ? ("Unload " + root.label) : ("Load " + root.label);
-                variant: (root.active && root.filament-pos == 0) ? "primary" : "tinted";
-                tint: root.legible-color;
-                enabled: root.can-send;
-                pad-y: 6px;
-                font-sz: 11.5px;
-                clicked => {
-                    if (root.active && root.filament-pos > 0) {
-                        root.unload-gate();
-                    } else {
-                        root.load-gate();
-                    }
+            HorizontalLayout {
+                spacing: 5px;
+                ModernButton {
+                    horizontal-stretch: 1;
+                    label: "Load";
+                    variant: (root.active && root.filament-pos == 0) ? "primary" : "tinted";
+                    tint: root.legible-color;
+                    enabled: root.can-send && !(root.active && root.filament-pos > 0);
+                    pad-x: 6px; pad-y: 6px;
+                    font-sz: 11.5px;
+                    clicked => { root.load-gate(); }
+                }
+                ModernButton {
+                    horizontal-stretch: 1;
+                    label: "Unload";
+                    variant: (root.active && root.filament-pos > 0) ? "tinted" : "secondary";
+                    tint: Theme.warning;
+                    enabled: root.can-send && root.active && root.filament-pos > 0;
+                    pad-x: 6px; pad-y: 6px;
+                    font-sz: 11.5px;
+                    clicked => { root.unload-gate(); }
                 }
             }
             HorizontalLayout {

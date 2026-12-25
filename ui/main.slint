@@ -128,6 +128,8 @@ export component AppWindow inherits Window {
     in property <string> mmu-encoder-str: "";
     in property <bool> mmu-has-blobifier: false;
     in property <bool> mmu-has-cutter: false;
+    in property <bool> mmu-has-bypass: false;
+    in property <bool> mmu-bypass-active: false;
     in property <int> mmu-filament-pos: 0;
     in property <int> mmu-bowden-progress: -1;
     in-out property <bool> mmu-endless-spool: false;
@@ -716,6 +718,8 @@ export component AppWindow inherits Window {
                 encoder-str: root.mmu-encoder-str;
                 has-blobifier: root.mmu-has-blobifier;
                 has-cutter: root.mmu-has-cutter;
+                has-bypass: root.mmu-has-bypass;
+                bypass-active: root.mmu-bypass-active;
                 filament-pos: root.mmu-filament-pos;
                 bowden-progress: root.mmu-bowden-progress;
                 paused: root.mmu-paused;

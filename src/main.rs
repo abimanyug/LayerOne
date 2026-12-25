@@ -335,7 +335,11 @@ mod tests {
         st.object_height = 20.2;
         st.first_layer_height = 0.2;
         st.layer_height = 0.2;
-        st.gcode_pos[2] = 2.2;
+        st.gcode_pos[2] = 15.0; // e.g. Z-hop / park during PRINT_START
+        let (cur0, tot0) = st.effective_layers();
+        assert_eq!(tot0, 101);
+        assert_eq!(cur0, 0);
+        st.last_extruding_z = 2.2;
         let (cur, tot) = st.effective_layers();
         assert_eq!(tot, 101);
         assert_eq!(cur, 11);
