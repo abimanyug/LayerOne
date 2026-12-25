@@ -46,6 +46,7 @@ export component CockpitView inherits Rectangle {
     in property <bool> has-qgl: false;
     in property <bool> qgl-applied: false;
     in property <bool> has-shaketune: false;
+    in property <bool> is-printing: false;
     in property <bool> mmu-can-send: true;
     in property <string> z-offset-str: "+0.000 mm";
     in-out property <float> fan-pct: 0.0;
@@ -331,6 +332,7 @@ export component CockpitView inherits Rectangle {
                                 step-size: root.step-size;
                                 homed-xy: root.homed-x && root.homed-y;
                                 homed-z: root.homed-z;
+                                enabled: !root.is-printing;
                                 jog(a, d) => { root.jog-axis(a, d); }
                                 home-xy => { root.home-axes("X Y"); }
                                 home-z => { root.home-axes("Z"); }
@@ -374,6 +376,7 @@ export component CockpitView inherits Rectangle {
                                         Text { text: "X"; font-size: 11px; font-weight: 700; color: homed-x ? Theme.positive : Theme.accent; vertical-alignment: center; }
                                         ModernInput {
                                             width: 60px; height: 25px;
+                                            enabled: !root.is-printing;
                                             text <=> root.move-x-input;
                                             placeholder: root.pos-x-str;
                                             placeholder-color: Theme.text;
@@ -386,6 +389,7 @@ export component CockpitView inherits Rectangle {
                                         Text { text: "Y"; font-size: 11px; font-weight: 700; color: homed-y ? Theme.positive : Theme.accent; vertical-alignment: center; }
                                         ModernInput {
                                             width: 60px; height: 25px;
+                                            enabled: !root.is-printing;
                                             text <=> root.move-y-input;
                                             placeholder: root.pos-y-str;
                                             placeholder-color: Theme.text;
@@ -398,6 +402,7 @@ export component CockpitView inherits Rectangle {
                                         Text { text: "Z"; font-size: 11px; font-weight: 700; color: homed-z ? Theme.positive : Theme.bed; vertical-alignment: center; }
                                         ModernInput {
                                             width: 60px; height: 25px;
+                                            enabled: !root.is-printing;
                                             text <=> root.move-z-input;
                                             placeholder: root.pos-z-str;
                                             placeholder-color: Theme.text;
@@ -408,45 +413,68 @@ export component CockpitView inherits Rectangle {
                                 }
                             }
 
-                            // Row 1: Home All + Per-Axis Homed Indicators + Center Bed
+                            // Row 1: Home All + Unified Home X/Y/Z Segment + Center Bed
                             HorizontalLayout {
-                                spacing: 6px;
+                                spacing: 7px;
                                 ModernButton {
                                     horizontal-stretch: 2;
                                     label: "Home All";
                                     variant: "primary";
-                                    pad-x: 8px;
+                                    enabled: !root.is-printing;
+                                    pad-x: 10px;
                                     pad-y: 6px;
                                     clicked => { root.home-axes(""); }
                                 }
-                                ModernButton {
-                                    horizontal-stretch: 1;
-                                    label: "Home X";
-                                    variant: homed-x ? "tinted" : "secondary";
-                                    tint: Theme.positive;
-                                    pad-x: 5px; pad-y: 6px; font-sz: 11px;
-                                    clicked => { root.home-axes("X"); }
-                                }
-                                ModernButton {
-                                    horizontal-stretch: 1;
-                                    label: "Home Y";
-                                    variant: homed-y ? "tinted" : "secondary";
-                                    tint: Theme.positive;
-                                    pad-x: 5px; pad-y: 6px; font-sz: 11px;
-                                    clicked => { root.home-axes("Y"); }
-                                }
-                                ModernButton {
-                                    horizontal-stretch: 1;
-                                    label: "Home Z";
-                                    variant: homed-z ? "tinted" : "secondary";
-                                    tint: Theme.positive;
-                                    pad-x: 5px; pad-y: 6px; font-sz: 11px;
-                                    clicked => { root.home-axes("Z"); }
+                                SegmentedTrack {
+                                    horizontal-stretch: 3;
+                                    height: 30px;
+                                    opacity: root.is-printing ? 0.45 : 1.0;
+                                    HorizontalLayout {
+                                        padding: 2px;
+                                        spacing: 2px;
+                                        Text {
+                                            text: "Home";
+                                            font-size: 11px;
+                                            font-weight: 600;
+                                            color: Theme.text-muted;
+                                            vertical-alignment: center;
+                                            horizontal-alignment: center;
+                                            width: 44px;
+                                        }
+                                        for ax in [
+                                            { label: "X", homed: root.homed-x },
+                                            { label: "Y", homed: root.homed-y },
+                                            { label: "Z", homed: root.homed-z },
+                                        ]: Rectangle {
+                                            horizontal-stretch: 1;
+                                            border-radius: 7px;
+                                            background: ax.homed
+                                                ? ((ax-ta.has-hover && !root.is-printing) ? Theme.positive.with-alpha(0.28) : Theme.positive.with-alpha(0.18))
+                                                : ((ax-ta.has-hover && !root.is-printing) ? Theme.hover : Theme.card-elevated);
+                                            border-width: 1px;
+                                            border-color: ax.homed ? Theme.positive.with-alpha(0.45) : Theme.border;
+                                            animate background, border-color { duration: 110ms; }
+                                            Text {
+                                                text: ax.label;
+                                                font-size: 11.5px;
+                                                font-weight: 700;
+                                                color: ax.homed ? Theme.positive : Theme.text;
+                                                horizontal-alignment: center;
+                                                vertical-alignment: center;
+                                            }
+                                            ax-ta := TouchArea {
+                                                enabled: !root.is-printing;
+                                                mouse-cursor: !root.is-printing ? pointer : default;
+                                                clicked => { root.home-axes(ax.label); }
+                                            }
+                                        }
+                                    }
                                 }
                                 ModernButton {
                                     horizontal-stretch: 2;
                                     label: "Center Bed";
                                     variant: "secondary";
+                                    enabled: !root.is-printing;
                                     pad-x: 8px; pad-y: 6px;
                                     clicked => { root.center-bed(); }
                                 }
@@ -459,7 +487,7 @@ export component CockpitView inherits Rectangle {
                                     horizontal-stretch: 1;
                                     label: "Motors Off";
                                     variant: "secondary";
-                                    enabled: root.steppers-enabled || root.is-homed;
+                                    enabled: !root.is-printing && (root.steppers-enabled || root.is-homed);
                                     pad-y: 6px;
                                     clicked => { root.disable-steppers(); }
                                 }
@@ -468,6 +496,7 @@ export component CockpitView inherits Rectangle {
                                     label: z-tilt-applied ? "Z-Tilt ✓" : "Z-Tilt";
                                     variant: "tinted";
                                     tint: z-tilt-applied ? Theme.positive : Theme.accent;
+                                    enabled: !root.is-printing;
                                     pad-y: 6px;
                                     clicked => { root.send-gcode("Z_TILT_ADJUST"); }
                                 }
@@ -476,6 +505,7 @@ export component CockpitView inherits Rectangle {
                                     label: qgl-applied ? "QGL ✓" : "QGL";
                                     variant: "tinted";
                                     tint: qgl-applied ? Theme.positive : Theme.accent;
+                                    enabled: !root.is-printing;
                                     pad-y: 6px;
                                     clicked => { root.send-gcode("QUAD_GANTRY_LEVEL"); }
                                 }
@@ -484,6 +514,7 @@ export component CockpitView inherits Rectangle {
                                     label: "Screws Tilt";
                                     variant: "tinted";
                                     tint: Theme.accent;
+                                    enabled: !root.is-printing;
                                     pad-y: 6px;
                                     clicked => { root.screws-tilt(); }
                                 }
@@ -571,9 +602,9 @@ export component CockpitView inherits Rectangle {
                             if has-shaketune: HorizontalLayout {
                                 spacing: 6px;
                                 Text { text: "Shake&Tune"; font-size: 10.5px; font-weight: 700; color: Theme.text-muted; vertical-alignment: center; }
-                                ModernButton { horizontal-stretch: 1; label: "Axes Shaper"; variant: "tinted"; tint: Theme.accent; pad-x: 6px; pad-y: 4px; font-sz: 10.5px; clicked => { root.send-gcode("AXES_SHAPER_CALIBRATION"); } }
-                                ModernButton { horizontal-stretch: 1; label: "Compare Belts"; variant: "secondary"; pad-x: 6px; pad-y: 4px; font-sz: 10.5px; clicked => { root.send-gcode("COMPARE_BELTS_RESPONSES"); } }
-                                ModernButton { horizontal-stretch: 1; label: "Vibrations"; variant: "secondary"; pad-x: 6px; pad-y: 4px; font-sz: 10.5px; clicked => { root.send-gcode("CREATE_VIBRATIONS_PROFILE"); } }
+                                ModernButton { horizontal-stretch: 1; label: "Axes Shaper"; variant: "tinted"; tint: Theme.accent; enabled: !root.is-printing; pad-x: 6px; pad-y: 4px; font-sz: 10.5px; clicked => { root.send-gcode("AXES_SHAPER_CALIBRATION"); } }
+                                ModernButton { horizontal-stretch: 1; label: "Compare Belts"; variant: "secondary"; enabled: !root.is-printing; pad-x: 6px; pad-y: 4px; font-sz: 10.5px; clicked => { root.send-gcode("COMPARE_BELTS_RESPONSES"); } }
+                                ModernButton { horizontal-stretch: 1; label: "Vibrations"; variant: "secondary"; enabled: !root.is-printing; pad-x: 6px; pad-y: 4px; font-sz: 10.5px; clicked => { root.send-gcode("CREATE_VIBRATIONS_PROFILE"); } }
                             }
                         }
                     }
@@ -712,8 +743,8 @@ export component CockpitView inherits Rectangle {
                                 vertical-alignment: center;
                             }
                             Rectangle { horizontal-stretch: 1; }
-                            ModernButton { label: "Unload"; variant: "secondary"; pad-x: 10px; pad-y: 4px; font-sz: 11px; clicked => { root.send-gcode("MMU_UNLOAD"); } }
-                            ModernButton { label: "Eject"; variant: "secondary"; pad-x: 10px; pad-y: 4px; font-sz: 11px; clicked => { root.send-gcode("MMU_EJECT"); } }
+                            ModernButton { label: "Unload"; variant: "secondary"; enabled: root.mmu-can-send; pad-x: 10px; pad-y: 4px; font-sz: 11px; clicked => { root.send-gcode("MMU_UNLOAD"); } }
+                            ModernButton { label: "Eject"; variant: "secondary"; enabled: root.mmu-can-send; pad-x: 10px; pad-y: 4px; font-sz: 11px; clicked => { root.send-gcode("MMU_EJECT"); } }
                             ModernButton { label: "Full MMU ›"; variant: "tinted"; pad-x: 10px; pad-y: 4px; font-sz: 11px; clicked => { root.open-page(1); } }
                         }
 

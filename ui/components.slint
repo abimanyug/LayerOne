@@ -295,15 +295,17 @@ export component ModernInput inherits Rectangle {
     in property <color> placeholder-color: Theme.text-dim;
     in property <bool> monospace: false;
     in property <length> font-sz: 12.5px;
+    in property <bool> enabled: true;
     callback accepted(string);
     callback edited(string);
 
     height: 34px;
     border-radius: 9px;
+    opacity: enabled ? 1.0 : 0.45;
     background: Theme.well;
-    border-width: ti.has-focus ? 1.5px : 1px;
-    border-color: ti.has-focus ? Theme.accent : Theme.border;
-    drop-shadow-blur: ti.has-focus ? 8px : 0px;
+    border-width: (ti.has-focus && enabled) ? 1.5px : 1px;
+    border-color: (ti.has-focus && enabled) ? Theme.accent : Theme.border;
+    drop-shadow-blur: (ti.has-focus && enabled) ? 8px : 0px;
     drop-shadow-color: Theme.accent.with-alpha(0.32);
     animate border-color, drop-shadow-blur { duration: 140ms; }
 
@@ -332,8 +334,9 @@ export component ModernInput inherits Rectangle {
         selection-background-color: Theme.accent.with-alpha(0.35);
         vertical-alignment: center;
         single-line: true;
-        accepted => { root.accepted(self.text); }
-        edited => { root.edited(self.text); }
+        read-only: !root.enabled;
+        accepted => { if root.enabled { root.accepted(self.text); } }
+        edited => { if root.enabled { root.edited(self.text); } }
     }
 }
 
@@ -551,12 +554,14 @@ export component CircularJogDial inherits Rectangle {
     in property <float> step-size: 10.0;
     in property <bool> homed-xy: false;
     in property <bool> homed-z: false;
+    in property <bool> enabled: true;
     callback jog(string, float);
     callback home-xy();
     callback home-z();
 
     width: 196px;
     height: 140px;
+    opacity: enabled ? 1.0 : 0.42;
     background: transparent;
 
     // Sculpted circular XY dial (left, 138x138)
@@ -717,9 +722,15 @@ export component CircularJogDial inherits Rectangle {
                     Text { text: "Z-"; font-size: 10.5px; font-weight: 700; color: ta-zm.has-hover ? Theme.bed : Theme.text-muted; horizontal-alignment: center; }
                     Text { text: "▼"; font-size: 9px; color: ta-zm.has-hover ? Theme.bed : Theme.text; horizontal-alignment: center; }
                 }
-                ta-zm := TouchArea { mouse-cursor: pointer; clicked => { root.jog("Z", -root.step-size); } }
+                ta-zm := TouchArea { mouse-cursor: root.enabled ? pointer : default; enabled: root.enabled; clicked => { root.jog("Z", -root.step-size); } }
             }
         }
+    }
+
+    // Intercept all clicks/hovers cleanly when disabled (e.g., during active print)
+    if !root.enabled: TouchArea {
+        width: parent.width;
+        height: parent.height;
     }
 }
 

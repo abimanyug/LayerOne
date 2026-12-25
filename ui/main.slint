@@ -55,6 +55,7 @@ export component AppWindow inherits Window {
     in property <bool> has-job-thumbnail: false;
     in property <image> job-thumbnail;
     in property <string> print-state: "STANDBY";
+    property <bool> is-printing: root.print-state == "PRINTING";
     in property <color> state-color: Theme.text-muted;
     in property <float> progress: 0.0;
     in property <string> progress-pct: "0%";
@@ -425,12 +426,13 @@ export component AppWindow inherits Window {
                         label: "Save Config";
                         variant: "tinted";
                         tint: Theme.warning;
+                        enabled: !root.is-printing;
                         pad-x: 11px; pad-y: 0px;
                         y: (parent.height - self.height) / 2;
                         clicked => { root.request-save-config(); }
                     }
-                    ModernButton { height: 28px; label: "Cooldown"; variant: "secondary"; pad-y: 0px; y: (parent.height - self.height) / 2; clicked => { root.cooldown(); } }
-                    ModernButton { height: 28px; label: "Restart FW"; variant: "secondary"; pad-y: 0px; y: (parent.height - self.height) / 2; clicked => { root.firmware-restart(); } }
+                    ModernButton { height: 28px; label: "Cooldown"; variant: "secondary"; enabled: !root.is-printing; pad-y: 0px; y: (parent.height - self.height) / 2; clicked => { root.cooldown(); } }
+                    ModernButton { height: 28px; label: "Restart FW"; variant: "secondary"; enabled: !root.is-printing; pad-y: 0px; y: (parent.height - self.height) / 2; clicked => { root.firmware-restart(); } }
                     ModernButton { height: 28px; label: "E-STOP"; variant: "danger-solid"; pad-x: 14px; pad-y: 0px; y: (parent.height - self.height) / 2; clicked => { root.request-estop(); } }
                 }
             }
@@ -474,6 +476,7 @@ export component AppWindow inherits Window {
                 has-qgl: root.has-qgl;
                 qgl-applied: root.qgl-applied;
                 has-shaketune: root.has-shaketune;
+                is-printing: root.is-printing;
                 mmu-can-send: root.mmu-can-send;
                 z-offset-str: root.z-offset-str;
                 fan-pct <=> root.fan-pct;
@@ -618,6 +621,7 @@ export component AppWindow inherits Window {
                 has-qgl: root.has-qgl;
                 qgl-applied: root.qgl-applied;
                 has-shaketune: root.has-shaketune;
+                is-printing: root.is-printing;
                 screws-tilt: root.screws-tilt-items;
                 exclude-objects: root.exclude-objects;
                 exclude-map-image: root.exclude-map-image;
@@ -643,6 +647,7 @@ export component AppWindow inherits Window {
                 height: parent.height;
                 nozzle-temp-str: root.ext-temp-str;
                 can-extrude: root.can-extrude;
+                is-printing: root.is-printing;
                 speed-pct <=> root.speed-pct;
                 flow-pct <=> root.flow-pct;
                 macro-search <=> root.macro-search;
@@ -698,6 +703,7 @@ export component AppWindow inherits Window {
                 width: parent.width;
                 height: parent.height;
                 cpu-pct: root.cpu-pct;
+                is-printing: root.is-printing;
                 cpu-str: root.cpu-str;
                 mem-frac: root.mem-frac;
                 mem-str: root.mem-str;

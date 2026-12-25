@@ -5,6 +5,7 @@ import { SurfaceCard, Well, ModernButton, ModernProgress, StatusPill, SectionTit
 export component MachinePageView inherits ScrollView {
     // Host Telemetry
     in property <float> cpu-pct: 0.0;
+    in property <bool> is-printing: false;
     in property <string> cpu-str: "0%";
     in property <float> mem-frac: 0.0;
     in property <string> mem-str: "0 / 0 MB";
@@ -117,6 +118,7 @@ export component MachinePageView inherits ScrollView {
                             horizontal-stretch: 1;
                             label: "↻ " + svc;
                             variant: "secondary";
+                            enabled: !root.is-printing;
                             pad-y: 6px;
                             font-sz: 11.5px;
                             clicked => { root.restart-service(svc); }
@@ -125,8 +127,8 @@ export component MachinePageView inherits ScrollView {
 
                     HorizontalLayout {
                         spacing: 7px;
-                        ModernButton { horizontal-stretch: 1; label: "Reboot Host"; variant: "danger"; pad-y: 6px; clicked => { root.request-reboot(); } }
-                        ModernButton { horizontal-stretch: 1; label: "Shutdown Host"; variant: "danger"; pad-y: 6px; clicked => { root.request-shutdown(); } }
+                        ModernButton { horizontal-stretch: 1; label: "Reboot Host"; variant: "danger"; enabled: !root.is-printing; pad-y: 6px; clicked => { root.request-reboot(); } }
+                        ModernButton { horizontal-stretch: 1; label: "Shutdown Host"; variant: "danger"; enabled: !root.is-printing; pad-y: 6px; clicked => { root.request-shutdown(); } }
                     }
                 }
             }
@@ -144,6 +146,7 @@ export component MachinePageView inherits ScrollView {
                         ModernButton {
                             label: "Update All";
                             variant: "primary";
+                            enabled: !root.is-printing;
                             pad-y: 4px;
                             font-sz: 11.5px;
                             clicked => { root.trigger-update("all"); }
@@ -187,6 +190,7 @@ export component MachinePageView inherits ScrollView {
                                 label: "Update";
                                 variant: "tinted";
                                 tint: Theme.warning;
+                                enabled: !root.is-printing;
                                 pad-x: 10px; pad-y: 0px; font-sz: 11px;
                                 y: (parent.height - self.height) / 2;
                                 clicked => { root.trigger-update(u.name); }
@@ -253,6 +257,7 @@ export component MachinePageView inherits ScrollView {
                             height: 26px;
                             label: "Reprint";
                             variant: "secondary";
+                            enabled: !root.is-printing;
                             pad-x: 11px; pad-y: 0px; font-sz: 11.5px;
                             y: (parent.height - self.height) / 2;
                             clicked => { root.request-reprint(job.filename); }

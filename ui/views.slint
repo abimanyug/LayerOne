@@ -182,21 +182,21 @@ export component MmuPageView inherits ScrollView {
                 HorizontalLayout {
                     spacing: 6px;
                     SectionTitle { text: "MAINTENANCE"; vertical-alignment: center; }
-                    ModernButton { label: "Servo Up"; variant: "secondary"; pad-x: 9px; pad-y: 4px; font-sz: 11px; clicked => { root.send-gcode("MMU_SERVO POS=up"); } }
-                    ModernButton { label: "Servo Down"; variant: "secondary"; pad-x: 9px; pad-y: 4px; font-sz: 11px; clicked => { root.send-gcode("MMU_SERVO POS=down"); } }
-                    ModernButton { label: "Test Grip"; variant: "secondary"; pad-x: 9px; pad-y: 4px; font-sz: 11px; clicked => { root.send-gcode("MMU_TEST_GRIP"); } }
-                    ModernButton { label: "Test Load"; variant: "secondary"; pad-x: 9px; pad-y: 4px; font-sz: 11px; clicked => { root.send-gcode("MMU_TEST_LOAD"); } }
-                    ModernButton { label: "Calibrate Bowden"; variant: "secondary"; pad-x: 9px; pad-y: 4px; font-sz: 11px; clicked => { root.send-gcode("MMU_CALIBRATE_BOWDEN"); } }
-                    ModernButton { label: "Cold Pull"; variant: "secondary"; pad-x: 9px; pad-y: 4px; font-sz: 11px; clicked => { root.send-gcode("MMU_COLD_PULL"); } }
+                    ModernButton { label: "Servo Up"; variant: "secondary"; enabled: root.can-send; pad-x: 9px; pad-y: 4px; font-sz: 11px; clicked => { root.send-gcode("MMU_SERVO POS=up"); } }
+                    ModernButton { label: "Servo Down"; variant: "secondary"; enabled: root.can-send; pad-x: 9px; pad-y: 4px; font-sz: 11px; clicked => { root.send-gcode("MMU_SERVO POS=down"); } }
+                    ModernButton { label: "Test Grip"; variant: "secondary"; enabled: root.can-send; pad-x: 9px; pad-y: 4px; font-sz: 11px; clicked => { root.send-gcode("MMU_TEST_GRIP"); } }
+                    ModernButton { label: "Test Load"; variant: "secondary"; enabled: root.can-send; pad-x: 9px; pad-y: 4px; font-sz: 11px; clicked => { root.send-gcode("MMU_TEST_LOAD"); } }
+                    ModernButton { label: "Calibrate Bowden"; variant: "secondary"; enabled: root.can-send; pad-x: 9px; pad-y: 4px; font-sz: 11px; clicked => { root.send-gcode("MMU_CALIBRATE_BOWDEN"); } }
+                    ModernButton { label: "Cold Pull"; variant: "secondary"; enabled: root.can-send; pad-x: 9px; pad-y: 4px; font-sz: 11px; clicked => { root.send-gcode("MMU_COLD_PULL"); } }
                     ModernButton { label: "MMU Stats"; variant: "secondary"; pad-x: 9px; pad-y: 4px; font-sz: 11px; clicked => { root.send-gcode("MMU_STATS"); } }
                 }
                 if has-blobifier || has-cutter: HorizontalLayout {
                     spacing: 6px;
                     SectionTitle { text: "BLOBIFIER & CUTTER"; vertical-alignment: center; }
-                    if has-blobifier: ModernButton { label: "Blobifier Clean"; variant: "tinted"; tint: Theme.accent; pad-x: 9px; pad-y: 4px; font-sz: 11px; clicked => { root.send-gcode("BLOBIFIER_CLEAN"); } }
-                    if has-blobifier: ModernButton { label: "Blobifier Park"; variant: "secondary"; pad-x: 9px; pad-y: 4px; font-sz: 11px; clicked => { root.send-gcode("BLOBIFIER_PARK"); } }
-                    if has-blobifier: ModernButton { label: "Shake Bucket"; variant: "secondary"; pad-x: 9px; pad-y: 4px; font-sz: 11px; clicked => { root.send-gcode("BLOBIFIER_SHAKE_BUCKET"); } }
-                    if has-cutter: ModernButton { label: "Servo Cutter"; variant: "tinted"; tint: Theme.warning; pad-x: 9px; pad-y: 4px; font-sz: 11px; clicked => { root.send-gcode("SERVO_CUTTER_ACTION"); } }
+                    if has-blobifier: ModernButton { label: "Blobifier Clean"; variant: "tinted"; tint: Theme.accent; enabled: root.can-send; pad-x: 9px; pad-y: 4px; font-sz: 11px; clicked => { root.send-gcode("BLOBIFIER_CLEAN"); } }
+                    if has-blobifier: ModernButton { label: "Blobifier Park"; variant: "secondary"; enabled: root.can-send; pad-x: 9px; pad-y: 4px; font-sz: 11px; clicked => { root.send-gcode("BLOBIFIER_PARK"); } }
+                    if has-blobifier: ModernButton { label: "Shake Bucket"; variant: "secondary"; enabled: root.can-send; pad-x: 9px; pad-y: 4px; font-sz: 11px; clicked => { root.send-gcode("BLOBIFIER_SHAKE_BUCKET"); } }
+                    if has-cutter: ModernButton { label: "Servo Cutter"; variant: "tinted"; tint: Theme.warning; enabled: root.can-send; pad-x: 9px; pad-y: 4px; font-sz: 11px; clicked => { root.send-gcode("SERVO_CUTTER_ACTION"); } }
                 }
             }
         }
@@ -277,6 +277,7 @@ export component MacrosPageView inherits ScrollView {
 
     // Live Machine Limits & Extrusion Tuning
     in property <bool> can-extrude: false;
+    in property <bool> is-printing: false;
     in-out property <float> speed-pct: 100.0;
     in-out property <float> flow-pct: 100.0;
     in-out property <float> max-velocity: 300.0;
@@ -341,8 +342,8 @@ export component MacrosPageView inherits ScrollView {
                         }
                         HorizontalLayout {
                             spacing: 8px;
-                            ModernButton { horizontal-stretch: 1; label: "Retract"; variant: "secondary"; enabled: root.can-extrude; clicked => { root.extrude(-root.extrude-len); } }
-                            ModernButton { horizontal-stretch: 1; label: "Extrude"; variant: "primary"; enabled: root.can-extrude; clicked => { root.extrude(root.extrude-len); } }
+                            ModernButton { horizontal-stretch: 1; label: "Retract"; variant: "secondary"; enabled: root.can-extrude && !root.is-printing; clicked => { root.extrude(-root.extrude-len); } }
+                            ModernButton { horizontal-stretch: 1; label: "Extrude"; variant: "primary"; enabled: root.can-extrude && !root.is-printing; clicked => { root.extrude(root.extrude-len); } }
                         }
                     }
                 }

@@ -2512,6 +2512,10 @@ pub fn run(setup_flag: bool, url_override: Option<String>) -> Result<(), slint::
         win.on_cooldown(move || {
             let Some(win) = w.upgrade() else { return };
             let mut ctrl = c.borrow_mut();
+            if ctrl.state.print_state == "printing" {
+                ctrl.toast(&win, "Cooldown disabled while printing");
+                return;
+            }
             let _ = ctrl
                 .cmd_tx
                 .send(MoonrakerCommand::SendGcode("TURN_OFF_HEATERS".into()));
@@ -2520,20 +2524,36 @@ pub fn run(setup_flag: bool, url_override: Option<String>) -> Result<(), slint::
     }
     {
         let c = Rc::clone(&ctrl);
+        let w = win.as_weak();
         win.on_firmware_restart(move || {
-            let _ = c.borrow().cmd_tx.send(MoonrakerCommand::FirmwareRestart);
+            let mut ctrl = c.borrow_mut();
+            if ctrl.state.print_state == "printing" {
+                if let Some(win) = w.upgrade() {
+                    ctrl.toast(&win, "Firmware restart disabled while printing");
+                }
+                return;
+            }
+            let _ = ctrl.cmd_tx.send(MoonrakerCommand::FirmwareRestart);
         });
     }
     {
         let c = Rc::clone(&ctrl);
+        let w = win.as_weak();
         win.on_home_axes(move |axes| {
+            let mut ctrl = c.borrow_mut();
+            if ctrl.state.print_state == "printing" {
+                if let Some(win) = w.upgrade() {
+                    ctrl.toast(&win, "Homing disabled while printing");
+                }
+                return;
+            }
             let a = axes.trim();
             let cmd = if a.is_empty() {
                 "G28".to_string()
             } else {
                 format!("G28 {a}")
             };
-            let _ = c.borrow().cmd_tx.send(MoonrakerCommand::SendGcode(cmd));
+            let _ = ctrl.cmd_tx.send(MoonrakerCommand::SendGcode(cmd));
         });
     }
     {
@@ -2608,6 +2628,10 @@ pub fn run(setup_flag: bool, url_override: Option<String>) -> Result<(), slint::
         win.on_disable_steppers(move || {
             let Some(win) = w.upgrade() else { return };
             let mut ctrl = c.borrow_mut();
+            if ctrl.state.print_state == "printing" {
+                ctrl.toast(&win, "Motors Off disabled while printing");
+                return;
+            }
             let _ = ctrl.cmd_tx.send(MoonrakerCommand::SendGcode("M84".into()));
             ctrl.toast(&win, "Stepper motors disabled");
         });
@@ -2618,6 +2642,10 @@ pub fn run(setup_flag: bool, url_override: Option<String>) -> Result<(), slint::
         win.on_screws_tilt(move || {
             let Some(win) = w.upgrade() else { return };
             let mut ctrl = c.borrow_mut();
+            if ctrl.state.print_state == "printing" {
+                ctrl.toast(&win, "Screws Tilt disabled while printing");
+                return;
+            }
             let _ = ctrl
                 .cmd_tx
                 .send(MoonrakerCommand::SendGcode("SCREWS_TILT_CALCULATE".into()));
@@ -2855,6 +2883,12 @@ pub fn run(setup_flag: bool, url_override: Option<String>) -> Result<(), slint::
         let w = win.as_weak();
         win.on_extrude(move |len| {
             let mut ctrl = c.borrow_mut();
+            if ctrl.state.print_state == "printing" {
+                if let Some(win) = w.upgrade() {
+                    ctrl.toast(&win, "Manual extrusion disabled while printing");
+                }
+                return;
+            }
             if !ctrl.state.can_extrude {
                 if let Some(win) = w.upgrade() {
                     ctrl.toast(&win, "Extruder below minimum extrude temperature");

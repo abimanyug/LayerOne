@@ -96,6 +96,7 @@ export component CalibrationPageView inherits ScrollView {
     in property <bool> has-qgl: false;
     in property <bool> qgl-applied: false;
     in property <bool> has-shaketune: false;
+    in property <bool> is-printing: false;
 
     // Visual Screws Tilt
     in property <[ScrewTiltItem]> screws-tilt: [];
@@ -461,6 +462,7 @@ export component CalibrationPageView inherits ScrollView {
                         ModernButton {
                             label: mesh-name-input != "" ? ("Calibrate: " + mesh-name-input) : "Calibrate Mesh";
                             variant: "primary";
+                            enabled: !root.is-printing;
                             pad-y: 7px;
                             clicked => {
                                 if root.mesh-name-input != "" {
@@ -477,6 +479,7 @@ export component CalibrationPageView inherits ScrollView {
                                 label: "Save Profile";
                                 variant: "tinted";
                                 tint: Theme.positive;
+                                enabled: !root.is-printing;
                                 pad-y: 6px; font-sz: 11px;
                                 clicked => {
                                     root.send-gcode("BED_MESH_PROFILE SAVE=\"" + (root.mesh-name-input != "" ? root.mesh-name-input : "default") + "\"");
@@ -486,6 +489,7 @@ export component CalibrationPageView inherits ScrollView {
                                 horizontal-stretch: 1;
                                 label: "Clear";
                                 variant: "secondary";
+                                enabled: !root.is-printing;
                                 pad-y: 6px; font-sz: 11px;
                                 clicked => { root.send-gcode("BED_MESH_CLEAR"); }
                             }
@@ -493,6 +497,7 @@ export component CalibrationPageView inherits ScrollView {
                         ModernButton {
                             label: "Save Config";
                             variant: "secondary";
+                            enabled: !root.is-printing;
                             pad-y: 6px; font-sz: 11.5px;
                             clicked => { root.send-gcode("SAVE_CONFIG"); }
                         }
@@ -500,6 +505,7 @@ export component CalibrationPageView inherits ScrollView {
                             label: z-tilt-applied ? "Z-Tilt Adjust ✓" : "Z-Tilt Adjust";
                             variant: "tinted";
                             tint: z-tilt-applied ? Theme.positive : Theme.accent;
+                            enabled: !root.is-printing;
                             pad-y: 7px;
                             clicked => { root.send-gcode("Z_TILT_ADJUST"); }
                         }
@@ -507,6 +513,7 @@ export component CalibrationPageView inherits ScrollView {
                             label: qgl-applied ? "QGL ✓" : "Quad Gantry Level";
                             variant: "tinted";
                             tint: qgl-applied ? Theme.positive : Theme.accent;
+                            enabled: !root.is-printing;
                             pad-y: 7px;
                             clicked => { root.send-gcode("QUAD_GANTRY_LEVEL"); }
                         }
@@ -521,6 +528,7 @@ export component CalibrationPageView inherits ScrollView {
                                     horizontal-stretch: 1;
                                     label: prof;
                                     variant: prof == mesh-profile ? "tinted" : "secondary";
+                                    enabled: !root.is-printing;
                                     pad-y: 5px;
                                     font-sz: 11.5px;
                                     clicked => { root.send-gcode("BED_MESH_PROFILE LOAD=\"" + prof + "\""); }
@@ -528,6 +536,7 @@ export component CalibrationPageView inherits ScrollView {
                                 ModernButton {
                                     label: "×";
                                     variant: "danger";
+                                    enabled: !root.is-printing;
                                     pad-x: 8px;
                                     pad-y: 5px;
                                     font-sz: 11.5px;
@@ -587,6 +596,7 @@ export component CalibrationPageView inherits ScrollView {
                             label: "Run Screws Tilt";
                             variant: "tinted";
                             tint: Theme.accent;
+                            enabled: !root.is-printing;
                             pad-y: 5px;
                             clicked => { root.run-screws-tilt(); }
                         }
@@ -759,9 +769,9 @@ export component CalibrationPageView inherits ScrollView {
                 spacing: 8px;
                 SectionTitle { text: "SHAKE&TUNE · INPUT SHAPER"; vertical-alignment: center; }
                 Rectangle { horizontal-stretch: 1; }
-                ModernButton { label: "Axes Shaper"; variant: "tinted"; tint: Theme.accent; pad-y: 6px; clicked => { root.send-gcode("AXES_SHAPER_CALIBRATION"); } }
-                ModernButton { label: "Compare Belts"; variant: "secondary"; pad-y: 6px; clicked => { root.send-gcode("COMPARE_BELTS_RESPONSES"); } }
-                ModernButton { label: "Vibrations Profile"; variant: "secondary"; pad-y: 6px; clicked => { root.send-gcode("CREATE_VIBRATIONS_PROFILE"); } }
+                ModernButton { label: "Axes Shaper"; variant: "tinted"; tint: Theme.accent; enabled: !root.is-printing; pad-y: 6px; clicked => { root.send-gcode("AXES_SHAPER_CALIBRATION"); } }
+                ModernButton { label: "Compare Belts"; variant: "secondary"; enabled: !root.is-printing; pad-y: 6px; clicked => { root.send-gcode("COMPARE_BELTS_RESPONSES"); } }
+                ModernButton { label: "Vibrations Profile"; variant: "secondary"; enabled: !root.is-printing; pad-y: 6px; clicked => { root.send-gcode("CREATE_VIBRATIONS_PROFILE"); } }
             }
         }
     }
