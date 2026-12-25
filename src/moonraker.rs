@@ -2,7 +2,7 @@
 
 use crate::state::{
     ConfigFile, ConnectionState, ConsoleKind, GcodeFile, HistoryJob, HistoryTotals, HostStats,
-    PowerDevice, QueuedJob, UpdateComponent,
+    PowerDevice, ProbeInfo, QueuedJob, UpdateComponent,
 };
 use chrono::TimeZone;
 use futures_util::{SinkExt, StreamExt};
@@ -87,6 +87,7 @@ pub enum MoonrakerEvent {
     GcodeStoreLoaded(Vec<(String, ConsoleKind, String)>),
     FilesUpdated(Vec<GcodeFile>),
     MacrosUpdated(Vec<String>),
+    ProbeInfoDetected(ProbeInfo),
     PowerDevicesUpdated(Vec<PowerDevice>),
     PowerDeviceChanged {
         device: String,
@@ -1069,6 +1070,8 @@ async fn handle_ws_json<S>(
                     "quad_gantry_level",
                     "screws_tilt_adjust",
                     "bed_mesh",
+                    "probe",
+                    "manual_probe",
                     "exclude_object",
                     "firmware_retraction",
                     "mmu",
@@ -1102,6 +1105,8 @@ async fn handle_ws_json<S>(
                     }
                 }
                 macros.sort_by_key(|a| a.to_lowercase());
+                let probe_info = detect_probe_info(&objs);
+                let _ = evt_tx.send(MoonrakerEvent::ProbeInfoDetected(probe_info));
                 let _ = evt_tx.send(MoonrakerEvent::MacrosUpdated(macros));
                 let sid = *rpc_id;
                 *rpc_id += 1;
@@ -1123,6 +1128,104 @@ async fn handle_ws_json<S>(
         }
         _ => {}
     }
+}
+
+fn detect_probe_info(objs: &[Value]) -> ProbeInfo {
+    let names: Vec<&str> = objs.iter().filter_map(|v| v.as_str()).collect();
+    let mut info = ProbeInfo::default();
+
+    let temp_probe = names
+        .iter()
+        .find_map(|o| o.strip_prefix("temperature_probe "))
+        .map(|s| s.to_string());
+    if let Some(tp) = temp_probe {
+        info.has_temp_probe = true;
+        info.temp_probe_name = tp;
+    }
+
+    let has_eddy_ng_macro = names.iter().any(|o| {
+        o.eq_ignore_ascii_case("gcode_macro PROBE_EDDY_NG_TAP")
+            || o.eq_ignore_ascii_case("gcode_macro PROBE_EDDY_NG_CALIBRATE")
+    });
+    let has_tap_macro = names.iter().any(|o| {
+        let u = o.to_uppercase();
+        u == "GCODE_MACRO _APPLY_TAP_OFFSET"
+            || u == "GCODE_MACRO TAP_CALIBRATE"
+            || u == "GCODE_MACRO PROBE_EDDY_NG_TAP"
+    });
+
+    if let Some(chip) = names.iter().find_map(|o| o.strip_prefix("probe_eddy_ng ")) {
+        info.present = true;
+        info.kind = "eddy_ng".into();
+        info.chip_name = chip.to_string();
+        info.label = format!("Eddy-NG ({chip})");
+        info.supports_rapid_scan = true;
+        info.supports_tap = true;
+        info.tap_cmd = "PROBE_EDDY_NG_TAP".into();
+    } else if let Some(chip) = names
+        .iter()
+        .find_map(|o| o.strip_prefix("probe_eddy_current "))
+    {
+        info.present = true;
+        info.chip_name = chip.to_string();
+        if has_eddy_ng_macro {
+            info.kind = "eddy_ng".into();
+            info.label = format!("Eddy-NG ({chip})");
+            info.supports_tap = true;
+            info.tap_cmd = "PROBE_EDDY_NG_TAP".into();
+        } else {
+            info.kind = "eddy".into();
+            info.label = format!("Eddy Current ({chip})");
+            if has_tap_macro {
+                info.supports_tap = true;
+                info.tap_cmd = "PROBE_CALIBRATE".into();
+            }
+        }
+        info.supports_rapid_scan = true;
+    } else if names.contains(&"beacon") {
+        info.present = true;
+        info.kind = "beacon".into();
+        info.label = "Beacon 3D".into();
+        info.supports_rapid_scan = true;
+        info.supports_tap = true;
+        info.tap_cmd = "BEACON_AUTO_CALIBRATE".into();
+    } else if names.contains(&"scanner") || names.contains(&"cartographer") {
+        info.present = true;
+        info.kind = "cartographer".into();
+        info.label = "Cartographer 3D".into();
+        info.supports_rapid_scan = true;
+        info.supports_tap = true;
+        info.tap_cmd = "CARTOGRAPHER_TOUCH_CALIBRATE".into();
+    } else if names.contains(&"bltouch") {
+        info.present = true;
+        info.kind = "bltouch".into();
+        info.label = "BLTouch".into();
+    } else if names.contains(&"load_cell_probe") {
+        info.present = true;
+        info.kind = "load_cell".into();
+        info.label = "Load Cell Probe".into();
+        info.supports_tap = true;
+        info.tap_cmd = "PROBE_CALIBRATE".into();
+    } else if names.contains(&"dockable_probe") {
+        info.present = true;
+        info.kind = "dockable".into();
+        info.label = "Dockable Probe".into();
+    } else if names.contains(&"smart_effector") {
+        info.present = true;
+        info.kind = "smart_effector".into();
+        info.label = "Smart Effector".into();
+        info.supports_tap = true;
+        info.tap_cmd = "PROBE_CALIBRATE".into();
+    } else if names.contains(&"probe") {
+        info.present = true;
+        info.kind = "probe".into();
+        info.label = "Probe".into();
+        if has_tap_macro {
+            info.supports_tap = true;
+            info.tap_cmd = "PROBE_CALIBRATE".into();
+        }
+    }
+    info
 }
 
 fn maybe_fetch_metadata(

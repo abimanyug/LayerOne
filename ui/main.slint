@@ -1,8 +1,8 @@
 import {
     Theme, ExtraSensorItem, ConsoleLineItem, MmuGateItem, MmuSensorItem,
     GcodeFileItem, ConfigTreeItem, ConfigCodeLine, PowerDeviceItem, ProfileItem,
-    TtgMapItem, ExcludeObjectItem, ScrewTiltItem, OutputPinItem, ExtraFanItem,
-    HistoryJobItem, UpdateItem, FilamentSensorItem, QueuedJobItem
+    TtgMapItem, ExcludeObjectItem, ScrewTiltItem, ProbeSampleItem, CalStatusItem, OutputPinItem,
+    ExtraFanItem, HistoryJobItem, UpdateItem, FilamentSensorItem, QueuedJobItem
 } from "theme.slint";
 import { SurfaceCard, SegmentedTrack, SegBtn, ModernButton, ModernInput } from "components.slint";
 import { SetupScreen } from "setup.slint";
@@ -14,8 +14,8 @@ import { MmuPageView, MacrosPageView, FilesPageView, SettingsPageView } from "vi
 export {
     Theme, ExtraSensorItem, ConsoleLineItem, MmuGateItem, MmuSensorItem,
     GcodeFileItem, ConfigTreeItem, ConfigCodeLine, PowerDeviceItem, ProfileItem,
-    TtgMapItem, ExcludeObjectItem, ScrewTiltItem, OutputPinItem, ExtraFanItem,
-    HistoryJobItem, UpdateItem, FilamentSensorItem, QueuedJobItem
+    TtgMapItem, ExcludeObjectItem, ScrewTiltItem, ProbeSampleItem, CalStatusItem, OutputPinItem,
+    ExtraFanItem, HistoryJobItem, UpdateItem, FilamentSensorItem, QueuedJobItem
 }
 
 export component AppWindow inherits Window {
@@ -126,7 +126,33 @@ export component AppWindow inherits Window {
     in-out property <int> gate-edit-status: 1; // 0=Empty, 1=Loaded, 2=Buffered
     in-out property <int> gate-edit-endless-group: 0;
 
-    // Calibration / Bed Mesh / Screws Tilt / Exclude Object
+    // Calibration / Bed Mesh / Probe / Screws Tilt / Exclude Object
+    in property <bool> probe-present: false;
+    in property <string> probe-label: "";
+    in property <string> probe-kind: "";
+    in property <string> probe-chip-name: "";
+    in property <bool> probe-has-temp-probe: false;
+    in property <string> probe-temp-name: "";
+    in property <bool> probe-supports-rapid-scan: false;
+    in property <bool> probe-supports-tap: false;
+    in property <string> probe-tap-cmd: "";
+    in property <bool> probe-triggered: false;
+    in property <string> probe-last-z-str: "--";
+    in property <string> probe-coil-temp-str: "";
+    in property <float> probe-coil-temp: 0.0;
+    in property <bool> manual-probe-active: false;
+    in property <float> manual-probe-z: 0.0;
+    in property <string> manual-probe-z-str: "+0.000 mm";
+    in property <string> manual-probe-bounds-str: "";
+    in property <[ProbeSampleItem]> accuracy-samples: [];
+    in property <bool> accuracy-has-result: false;
+    in property <string> accuracy-range-str: "--";
+    in property <string> accuracy-stddev-str: "--";
+    in property <string> accuracy-avg-str: "--";
+    in property <string> accuracy-verdict: "";
+    in property <int> accuracy-tier: 0;
+    in property <[CalStatusItem]> cal-status-items: [];
+    in property <[string]> probe-log: [];
     in property <string> mesh-profile: "None";
     in property <bool> mesh-is-preview: false;
     in property <string> mesh-min: "0.000";
@@ -307,6 +333,7 @@ export component AppWindow inherits Window {
     callback adjust-z-offset(float);
     callback save-z-offset();
     callback request-remove-mesh(string);
+    callback clear-probe-accuracy();
     callback set-fan(float);
     callback set-speed(float);
     callback set-flow(float);
@@ -658,6 +685,32 @@ export component AppWindow inherits Window {
                 qgl-applied: root.qgl-applied;
                 has-shaketune: root.has-shaketune;
                 is-printing: root.is-printing;
+                probe-present: root.probe-present;
+                probe-label: root.probe-label;
+                probe-kind: root.probe-kind;
+                probe-chip-name: root.probe-chip-name;
+                probe-has-temp-probe: root.probe-has-temp-probe;
+                probe-temp-name: root.probe-temp-name;
+                probe-supports-rapid-scan: root.probe-supports-rapid-scan;
+                probe-supports-tap: root.probe-supports-tap;
+                probe-tap-cmd: root.probe-tap-cmd;
+                probe-triggered: root.probe-triggered;
+                probe-last-z-str: root.probe-last-z-str;
+                probe-coil-temp-str: root.probe-coil-temp-str;
+                probe-coil-temp: root.probe-coil-temp;
+                manual-probe-active: root.manual-probe-active;
+                manual-probe-z: root.manual-probe-z;
+                manual-probe-z-str: root.manual-probe-z-str;
+                manual-probe-bounds-str: root.manual-probe-bounds-str;
+                accuracy-samples: root.accuracy-samples;
+                accuracy-has-result: root.accuracy-has-result;
+                accuracy-range-str: root.accuracy-range-str;
+                accuracy-stddev-str: root.accuracy-stddev-str;
+                accuracy-avg-str: root.accuracy-avg-str;
+                accuracy-verdict: root.accuracy-verdict;
+                accuracy-tier: root.accuracy-tier;
+                cal-status-items: root.cal-status-items;
+                probe-log: root.probe-log;
                 screws-tilt: root.screws-tilt-items;
                 exclude-objects: root.exclude-objects;
                 exclude-map-image: root.exclude-map-image;
@@ -666,6 +719,7 @@ export component AppWindow inherits Window {
                 request-exclude-object(n) => { root.request-exclude-object(n); }
                 request-remove-mesh(p) => { root.request-remove-mesh(p); }
                 request-save-config => { root.request-save-config(); }
+                clear-probe-accuracy => { root.clear-probe-accuracy(); }
                 hm-set-mode(v) => { root.hm-set-mode(v); }
                 hm-preset-camera(p) => { root.hm-preset-camera(p); }
                 hm-toggle-wireframe => { root.hm-toggle-wireframe(); }

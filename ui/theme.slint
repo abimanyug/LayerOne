@@ -182,6 +182,21 @@ export struct ScrewTiltItem {
     amount: string,
 }
 
+export struct ProbeSampleItem {
+    idx: string,
+    z-str: string,
+    norm-h: float,
+    is-outlier: bool,
+}
+
+export struct CalStatusItem {
+    title: string,
+    value: string,
+    calibrated: bool,
+    target-mode: int,
+    target-step: int,
+}
+
 export struct OutputPinItem {
     key: string,
     name: string,

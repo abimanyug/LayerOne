@@ -797,7 +797,219 @@ impl Controller {
             .collect();
         set_model_if_changed(win.get_mmu_ttg_map(), ttg_items, |m| win.set_mmu_ttg_map(m));
 
-        // Bed Mesh / Heightmap
+        // Bed Mesh / Heightmap & Probe Info
+        win.set_probe_present(st.probe.present);
+        win.set_probe_label(st.probe.label.clone().into());
+        win.set_probe_kind(st.probe.kind.clone().into());
+        win.set_probe_chip_name(st.probe.chip_name.clone().into());
+        win.set_probe_has_temp_probe(st.probe.has_temp_probe);
+        win.set_probe_temp_name(st.probe.temp_probe_name.clone().into());
+        win.set_probe_supports_rapid_scan(st.probe.supports_rapid_scan);
+        win.set_probe_supports_tap(st.probe.supports_tap);
+        win.set_probe_tap_cmd(st.probe.tap_cmd.clone().into());
+        win.set_probe_triggered(st.probe_triggered);
+        win.set_probe_last_z_str(
+            st.probe_last_z
+                .map(|z| format!("{z:+.4} mm"))
+                .unwrap_or_else(|| "--".into())
+                .into(),
+        );
+        win.set_probe_coil_temp(st.probe_coil_temp.unwrap_or(0.0));
+        win.set_probe_coil_temp_str(
+            st.probe_coil_temp
+                .map(|t| format!("{t:.1}°C"))
+                .unwrap_or_default()
+                .into(),
+        );
+        win.set_manual_probe_active(st.manual_probe_active);
+        win.set_manual_probe_z(st.manual_probe_z);
+        win.set_manual_probe_z_str(format!("{:+.3} mm", st.manual_probe_z).into());
+        let bounds_str = match (st.manual_probe_lower, st.manual_probe_upper) {
+            (Some(lo), Some(hi)) => format!("Bounds: [{lo:+.3}, {hi:+.3}]"),
+            (Some(lo), None) => format!("Lower: {lo:+.3}"),
+            (None, Some(hi)) => format!("Upper: {hi:+.3}"),
+            (None, None) => String::new(),
+        };
+        win.set_manual_probe_bounds_str(bounds_str.into());
+
+        // Live Probe Accuracy Sample Bars & Verdict
+        let acc = &st.probe_accuracy;
+        let sample_items: Vec<ProbeSampleItem> = if acc.samples.is_empty() {
+            Vec::new()
+        } else {
+            let smin = acc.samples.iter().copied().fold(f32::INFINITY, f32::min);
+            let smax = acc.samples.iter().copied().fold(f32::NEG_INFINITY, f32::max);
+            let span = (smax - smin).max(0.002);
+            let avg = acc.samples.iter().sum::<f32>() / acc.samples.len() as f32;
+            acc.samples
+                .iter()
+                .enumerate()
+                .map(|(i, &z)| {
+                    let norm = ((z - smin) / span).clamp(0.12, 1.0);
+                    let is_outlier = (z - avg).abs() > 0.015;
+                    ProbeSampleItem {
+                        idx: (i + 1).to_string().into(),
+                        z_str: format!("{z:+.4}").into(),
+                        norm_h: norm,
+                        is_outlier,
+                    }
+                })
+                .collect()
+        };
+        set_model_if_changed(win.get_accuracy_samples(), sample_items, |m| {
+            win.set_accuracy_samples(m)
+        });
+        win.set_accuracy_has_result(acc.has_result);
+        win.set_accuracy_range_str(
+            if acc.has_result {
+                format!("{:.4} mm", acc.range)
+            } else {
+                "--".into()
+            }
+            .into(),
+        );
+        win.set_accuracy_stddev_str(
+            if acc.has_result {
+                format!("{:.4} mm", acc.std_dev)
+            } else {
+                "--".into()
+            }
+            .into(),
+        );
+        win.set_accuracy_avg_str(
+            if acc.has_result {
+                format!("{:+.4} mm", acc.avg)
+            } else {
+                "--".into()
+            }
+            .into(),
+        );
+        let (verdict, tier) = if !acc.has_result {
+            ("", 0)
+        } else if acc.std_dev <= 0.005 {
+            ("EXCELLENT", 0)
+        } else if acc.std_dev <= 0.015 {
+            ("GOOD", 1)
+        } else {
+            ("CHECK MECHANICS", 2)
+        };
+        win.set_accuracy_verdict(verdict.into());
+        win.set_accuracy_tier(tier);
+
+        let plog: Vec<SharedString> = st.probe_log.iter().map(|s| s.clone().into()).collect();
+        set_model_if_changed(win.get_probe_log(), plog, |m| win.set_probe_log(m));
+
+        // Calibration Status Strip (shows what's already calibrated vs pending)
+        let mut cal_items: Vec<CalStatusItem> = Vec::new();
+        let cs = &st.cal_status;
+        if st.probe.kind == "eddy" || st.probe.kind == "eddy_ng" {
+            cal_items.push(CalStatusItem {
+                title: "DRIVE CURRENT".into(),
+                value: cs
+                    .eddy_drive_current
+                    .map(|d| format!("Drive {d}"))
+                    .unwrap_or_else(|| "Not Calibrated".into())
+                    .into(),
+                calibrated: cs.eddy_drive_current.is_some(),
+                target_mode: 2,
+                target_step: 0,
+            });
+            cal_items.push(CalStatusItem {
+                title: "HEIGHT CURVE".into(),
+                value: if cs.eddy_cal_points > 0 {
+                    format!("{} pts", cs.eddy_cal_points).into()
+                } else {
+                    "Not Calibrated".into()
+                },
+                calibrated: cs.eddy_cal_points > 0,
+                target_mode: 2,
+                target_step: 1,
+            });
+            if st.probe.has_temp_probe {
+                cal_items.push(CalStatusItem {
+                    title: "THERMAL DRIFT".into(),
+                    value: if cs.eddy_drift_curves > 0 {
+                        if let Some(ct) = cs.eddy_cal_temp {
+                            format!("{} curves · {:.1}°C", cs.eddy_drift_curves, ct).into()
+                        } else {
+                            format!("{} curves", cs.eddy_drift_curves).into()
+                        }
+                    } else {
+                        "Not Calibrated".into()
+                    },
+                    calibrated: cs.eddy_drift_curves > 0,
+                    target_mode: 2,
+                    target_step: 2,
+                });
+            }
+            if st.probe.supports_tap {
+                cal_items.push(CalStatusItem {
+                    title: "TAP CALIBRATION".into(),
+                    value: cs
+                        .tap_threshold
+                        .map(|t| format!("Thresh {:.0}", t))
+                        .unwrap_or_else(|| "Not Calibrated".into())
+                        .into(),
+                    calibrated: cs.tap_threshold.is_some(),
+                    target_mode: 3,
+                    target_step: 0,
+                });
+            }
+        } else if st.probe.present {
+            cal_items.push(CalStatusItem {
+                title: "PROBE Z-OFFSET".into(),
+                value: cs
+                    .probe_z_offset
+                    .map(|z| format!("{z:+.3} mm"))
+                    .unwrap_or_else(|| "Not Calibrated".into())
+                    .into(),
+                calibrated: cs.probe_z_offset.is_some(),
+                target_mode: 0,
+                target_step: 0,
+            });
+            if st.probe.supports_tap {
+                cal_items.push(CalStatusItem {
+                    title: "TAP CALIBRATION".into(),
+                    value: cs
+                        .probe_z_offset
+                        .map(|z| format!("{z:+.3} mm"))
+                        .unwrap_or_else(|| "Ready to Run".into())
+                        .into(),
+                    calibrated: cs.probe_z_offset.is_some(),
+                    target_mode: 3,
+                    target_step: 0,
+                });
+            }
+        }
+        cal_items.push(CalStatusItem {
+            title: "BED MESH".into(),
+            value: if !st.bed_mesh.profiles.is_empty() {
+                format!("{} profile(s)", st.bed_mesh.profiles.len()).into()
+            } else {
+                "No Profile".into()
+            },
+            calibrated: !st.bed_mesh.profiles.is_empty(),
+            target_mode: -1,
+            target_step: 0,
+        });
+        if !cs.shaper_x.is_empty() || !cs.shaper_y.is_empty() || st.has_shaketune {
+            let calibrated = !cs.shaper_x.is_empty() && !cs.shaper_y.is_empty();
+            cal_items.push(CalStatusItem {
+                title: "INPUT SHAPER".into(),
+                value: if calibrated {
+                    format!("X:{} Y:{}", cs.shaper_x, cs.shaper_y).into()
+                } else {
+                    "Not Calibrated".into()
+                },
+                calibrated,
+                target_mode: -1,
+                target_step: 0,
+            });
+        }
+        set_model_if_changed(win.get_cal_status_items(), cal_items, |m| {
+            win.set_cal_status_items(m)
+        });
+
         let has_mesh = !st.bed_mesh.matrix.is_empty();
         let has_interp = !st.bed_mesh.mesh_matrix.is_empty() && !st.bed_mesh.probed_matrix.is_empty();
         win.set_has_mesh(has_mesh);
@@ -1150,6 +1362,7 @@ impl Controller {
                             self.state.screws_tilt.push(entry);
                         }
                     }
+                    parse_probe_console_line(&mut self.state, &text);
                     self.state.push_console(kind, text);
                     win.set_console_scroll_seq(win.get_console_scroll_seq().wrapping_add(1));
                 }
@@ -1223,6 +1436,9 @@ impl Controller {
                     };
                     win.set_config_status_str(msg.clone().into());
                     self.toast(win, msg);
+                }
+                MoonrakerEvent::ProbeInfoDetected(info) => {
+                    self.state.probe = info;
                 }
                 MoonrakerEvent::MacrosUpdated(macros) => {
                     self.state.mmu.has_blobifier = macros.iter().any(|m| {
@@ -1462,6 +1678,39 @@ impl Controller {
             }
         }
 
+        if let Some(pr) = status.get("probe") {
+            if let Some(lq) = pr.get("last_query").and_then(|v| v.as_bool()) {
+                self.state.probe_triggered = lq;
+            }
+            if let Some(lz) = pr.get("last_z_result").and_then(|v| v.as_f64()) {
+                if lz.abs() > 0.00001 || self.state.probe_last_z.is_some() {
+                    self.state.probe_last_z = Some(lz as f32);
+                }
+            }
+        }
+        if self.state.probe.has_temp_probe && !self.state.probe.temp_probe_name.is_empty() {
+            let key = format!("temperature_probe {}", self.state.probe.temp_probe_name);
+            if let Some(tp) = status.get(&key) {
+                if let Some(t) = tp.get("temperature").and_then(|v| v.as_f64()) {
+                    self.state.probe_coil_temp = Some(t as f32);
+                }
+            }
+        }
+        if let Some(mp) = status.get("manual_probe") {
+            if let Some(active) = mp.get("is_active").and_then(|v| v.as_bool()) {
+                self.state.manual_probe_active = active;
+            }
+            if let Some(z) = mp.get("z_position").and_then(|v| v.as_f64()) {
+                self.state.manual_probe_z = z as f32;
+            }
+            if let Some(lo) = mp.get("z_position_lower") {
+                self.state.manual_probe_lower = lo.as_f64().map(|v| v as f32);
+            }
+            if let Some(hi) = mp.get("z_position_upper") {
+                self.state.manual_probe_upper = hi.as_f64().map(|v| v as f32);
+            }
+        }
+
         if let Some(bm) = status.get("bed_mesh") {
             let bx = if self.state.has_axis_bounds {
                 (self.state.axis_max[0] - self.state.axis_min[0]).max(10.0)
@@ -1539,6 +1788,92 @@ impl Controller {
                     }
                     if let Some(v) = bed_cfg.get("max_temp").and_then(|v| v.as_f64()) {
                         self.state.bed_max_temp = v as f32;
+                    }
+                }
+                // Detect Nozzle / Voron Tap + saved calibration statuses from configfile.settings
+                if let Some(probe_cfg) = settings.get("probe") {
+                    if let Some(zo) = probe_cfg.get("z_offset").and_then(|v| v.as_f64()) {
+                        self.state.cal_status.probe_z_offset = Some(zo as f32);
+                    }
+                    let xo = probe_cfg
+                        .get("x_offset")
+                        .and_then(|v| v.as_f64())
+                        .unwrap_or(1.0);
+                    let yo = probe_cfg
+                        .get("y_offset")
+                        .and_then(|v| v.as_f64())
+                        .unwrap_or(1.0);
+                    if xo.abs() < 0.01 && yo.abs() < 0.01 && self.state.probe.kind == "probe" {
+                        self.state.probe.label = "Nozzle Tap Probe".into();
+                        self.state.probe.supports_tap = true;
+                        self.state.probe.tap_cmd = "PROBE_CALIBRATE".into();
+                    }
+                }
+                if let Some(blt_cfg) = settings.get("bltouch") {
+                    if let Some(zo) = blt_cfg.get("z_offset").and_then(|v| v.as_f64()) {
+                        self.state.cal_status.probe_z_offset = Some(zo as f32);
+                    }
+                }
+                if let Some(shaper) = settings.get("input_shaper") {
+                    let fx = shaper
+                        .get("shaper_freq_x")
+                        .and_then(|v| v.as_f64())
+                        .unwrap_or(0.0);
+                    let fy = shaper
+                        .get("shaper_freq_y")
+                        .and_then(|v| v.as_f64())
+                        .unwrap_or(0.0);
+                    let tx = shaper
+                        .get("shaper_type_x")
+                        .or_else(|| shaper.get("shaper_type"))
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("")
+                        .to_uppercase();
+                    let ty = shaper
+                        .get("shaper_type_y")
+                        .or_else(|| shaper.get("shaper_type"))
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("")
+                        .to_uppercase();
+                    if fx > 0.1 {
+                        self.state.cal_status.shaper_x = format!("{tx} {fx:.0}Hz");
+                    }
+                    if fy > 0.1 {
+                        self.state.cal_status.shaper_y = format!("{ty} {fy:.0}Hz");
+                    }
+                }
+                for (sk, sv) in settings {
+                    if sk.starts_with("probe_eddy_current ") || sk.starts_with("probe_eddy_ng ") {
+                        if let Some(dc) = sv.get("reg_drive_current").and_then(|v| v.as_i64()) {
+                            if dc > 0 {
+                                self.state.cal_status.eddy_drive_current = Some(dc as i32);
+                            }
+                        }
+                        if let Some(cal) = sv.get("calibrate").and_then(|v| v.as_str()) {
+                            let pts = cal
+                                .split(',')
+                                .filter(|p| p.contains(':'))
+                                .count();
+                            self.state.cal_status.eddy_cal_points = pts;
+                        }
+                        if let Some(tt) = sv.get("tap_threshold").and_then(|v| v.as_f64()) {
+                            if tt > 0.0 {
+                                self.state.cal_status.tap_threshold = Some(tt as f32);
+                                self.state.probe.supports_tap = true;
+                                if self.state.probe.tap_cmd.is_empty() {
+                                    self.state.probe.tap_cmd = "PROBE_CALIBRATE".into();
+                                }
+                            }
+                        }
+                    } else if sk.starts_with("temperature_probe ") {
+                        if let Some(arr) = sv.get("drift_calibration").and_then(|v| v.as_array()) {
+                            self.state.cal_status.eddy_drift_curves = arr.len();
+                        }
+                        if let Some(ct) = sv.get("calibration_temp").and_then(|v| v.as_f64()) {
+                            if ct > 0.0 {
+                                self.state.cal_status.eddy_cal_temp = Some(ct as f32);
+                            }
+                        }
                     }
                 }
                 // Screws tilt friendly names (screw1_name, screw2_name, ...)
@@ -2866,6 +3201,14 @@ pub fn run(setup_flag: bool, url_override: Option<String>) -> Result<(), slint::
             let _ = ctrl
                 .cmd_tx
                 .send(MoonrakerCommand::RestartService(svc.to_string()));
+        });
+    }
+    {
+        let c = Rc::clone(&ctrl);
+        win.on_clear_probe_accuracy(move || {
+            let mut ctrl = c.borrow_mut();
+            ctrl.state.probe_accuracy = crate::state::ProbeAccuracyState::default();
+            ctrl.ui_dirty = true;
         });
     }
     {
@@ -4334,6 +4677,79 @@ fn parse_color_string(raw: &str) -> Option<[f32; 3]> {
         return Some([r, g, b]);
     }
     None
+}
+
+/// Parses Klipper probe console output into live Accuracy bars & the Guided Studio feedback log.
+fn parse_probe_console_line(state: &mut PrinterState, raw: &str) {
+    let clean = raw.trim().trim_start_matches("//").trim();
+    if clean.is_empty() {
+        return;
+    }
+    let lower = clean.to_lowercase();
+
+    // Individual PROBE_ACCURACY sample: "probe at 117.500,117.500 is z=0.012500"
+    if lower.starts_with("probe at ") {
+        if let Some(idx) = lower.find("is z=") {
+            let num_str = clean[idx + 5..]
+                .split_whitespace()
+                .next()
+                .unwrap_or("");
+            if let Ok(z) = num_str.parse::<f32>() {
+                if state.probe_accuracy.has_result {
+                    state.probe_accuracy = crate::state::ProbeAccuracyState::default();
+                }
+                state.probe_accuracy.samples.push(z);
+                if state.probe_accuracy.samples.len() > 20 {
+                    state.probe_accuracy.samples.remove(0);
+                }
+                state.probe_last_z = Some(z);
+            }
+        }
+    }
+
+    // PROBE_ACCURACY summary:
+    // "probe accuracy results: maximum 0.015, minimum 0.010, range 0.005, average 0.012, median 0.012, standard deviation 0.001"
+    if lower.starts_with("probe accuracy results:") {
+        let extract = |key: &str| -> Option<f32> {
+            let pos = lower.find(key)?;
+            let rest = clean[pos + key.len()..].trim_start();
+            let tok = rest.split([',', ' ']).next()?;
+            tok.parse::<f32>().ok()
+        };
+        if let (Some(max), Some(min), Some(range), Some(avg), Some(std_dev)) = (
+            extract("maximum"),
+            extract("minimum"),
+            extract("range"),
+            extract("average"),
+            extract("standard deviation"),
+        ) {
+            state.probe_accuracy.max = max;
+            state.probe_accuracy.min = min;
+            state.probe_accuracy.range = range;
+            state.probe_accuracy.avg = avg;
+            state.probe_accuracy.std_dev = std_dev;
+            state.probe_accuracy.has_result = true;
+        }
+    }
+
+    // Capture probe/calibration responses for the Studio's live feedback log
+    if lower.contains("probe")
+        || lower.contains("eddy")
+        || lower.contains("bltouch")
+        || lower.contains("beacon")
+        || lower.contains("cartographer")
+        || lower.contains("manual probe")
+        || lower.contains("z_offset")
+        || lower.contains("z position")
+        || lower.contains("tap")
+        || lower.contains("drive_current")
+        || lower.contains("temperature_probe")
+    {
+        if state.probe_log.len() >= 4 {
+            state.probe_log.pop_front();
+        }
+        state.probe_log.push_back(clean.to_string());
+    }
 }
 
 /// Replaces a Slint `ModelRc` only when its items actually changed, preventing 100ms

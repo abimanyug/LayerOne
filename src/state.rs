@@ -94,6 +94,42 @@ pub struct QueuedJob {
 }
 
 #[derive(Debug, Clone, Default)]
+pub struct CalibrationStatus {
+    pub eddy_drive_current: Option<i32>,
+    pub eddy_cal_points: usize,
+    pub eddy_drift_curves: usize,
+    pub eddy_cal_temp: Option<f32>,
+    pub tap_threshold: Option<f32>,
+    pub probe_z_offset: Option<f32>,
+    pub shaper_x: String,
+    pub shaper_y: String,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct ProbeAccuracyState {
+    pub samples: Vec<f32>,
+    pub min: f32,
+    pub max: f32,
+    pub range: f32,
+    pub avg: f32,
+    pub std_dev: f32,
+    pub has_result: bool,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct ProbeInfo {
+    pub present: bool,
+    pub label: String,
+    pub kind: String, // "eddy" | "eddy_ng" | "bltouch" | "beacon" | "cartographer" | "load_cell" | "dockable" | "smart_effector" | "probe"
+    pub chip_name: String,
+    pub has_temp_probe: bool,
+    pub temp_probe_name: String,
+    pub supports_rapid_scan: bool,
+    pub supports_tap: bool,
+    pub tap_cmd: String,
+}
+
+#[derive(Debug, Clone, Default)]
 pub struct BedMeshState {
     pub profile_name: String,
     pub is_preview_only: bool,
@@ -514,6 +550,17 @@ pub struct PrinterState {
     pub retract_speed: f32,
 
     // Calibration & Active Print Tools
+    pub probe: ProbeInfo,
+    pub cal_status: CalibrationStatus,
+    pub probe_triggered: bool,
+    pub probe_last_z: Option<f32>,
+    pub probe_coil_temp: Option<f32>,
+    pub probe_accuracy: ProbeAccuracyState,
+    pub probe_log: VecDeque<String>,
+    pub manual_probe_active: bool,
+    pub manual_probe_z: f32,
+    pub manual_probe_lower: Option<f32>,
+    pub manual_probe_upper: Option<f32>,
     pub bed_mesh: BedMeshState,
     pub exclude_object: ExcludeObjectState,
     pub screws_tilt: Vec<ScrewTiltEntry>,
@@ -625,6 +672,17 @@ impl Default for PrinterState {
             pressure_advance: 0.04,
             retract_length: 0.6,
             retract_speed: 40.0,
+            probe: ProbeInfo::default(),
+            cal_status: CalibrationStatus::default(),
+            probe_triggered: false,
+            probe_last_z: None,
+            probe_coil_temp: None,
+            probe_accuracy: ProbeAccuracyState::default(),
+            probe_log: VecDeque::new(),
+            manual_probe_active: false,
+            manual_probe_z: 0.0,
+            manual_probe_lower: None,
+            manual_probe_upper: None,
             bed_mesh: BedMeshState::default(),
             exclude_object: ExcludeObjectState::default(),
             screws_tilt: Vec::new(),
@@ -665,6 +723,17 @@ impl PrinterState {
         self.filament_sensors.clear();
         self.screws_tilt.clear();
         self.screws_tilt_error = false;
+        self.probe = ProbeInfo::default();
+        self.cal_status = CalibrationStatus::default();
+        self.probe_triggered = false;
+        self.probe_last_z = None;
+        self.probe_coil_temp = None;
+        self.probe_accuracy = ProbeAccuracyState::default();
+        self.probe_log.clear();
+        self.manual_probe_active = false;
+        self.manual_probe_z = 0.0;
+        self.manual_probe_lower = None;
+        self.manual_probe_upper = None;
         self.bed_mesh = BedMeshState::default();
         self.exclude_object = ExcludeObjectState::default();
         self.mmu = MmuState::default();

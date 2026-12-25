@@ -1,0 +1,1053 @@
+import { Theme, ProbeSampleItem, CalStatusItem } from "theme.slint";
+import {
+    SurfaceCard, Well, SegmentedTrack, SegBtn, ModernButton, StatusPill, SectionTitle
+} from "components.slint";
+
+component StepDot inherits Rectangle {
+    in property <int> num: 1;
+    in property <string> title: "Step";
+    in property <bool> active: false;
+    in property <bool> done: false;
+    callback clicked();
+
+    horizontal-stretch: 1;
+    min-width: 0px;
+    preferred-width: 0px;
+    height: 36px;
+    border-radius: 9px;
+    background: active
+        ? Theme.accent.with-alpha(0.18)
+        : done ? Theme.positive.with-alpha(0.10)
+        : Theme.well;
+    border-width: active ? 1.5px : 1px;
+    border-color: active ? Theme.accent.with-alpha(0.70)
+        : done ? Theme.positive.with-alpha(0.40)
+        : Theme.border;
+    animate background, border-color { duration: 180ms; }
+
+    HorizontalLayout {
+        padding-left: 8px;
+        padding-right: 8px;
+        spacing: 7px;
+        alignment: start;
+
+        Rectangle {
+            width: 20px;
+            height: 20px;
+            border-radius: 10px;
+            y: (parent.height - self.height) / 2;
+            background: done ? Theme.positive
+                : active ? Theme.accent
+                : Theme.card-elevated;
+            Text {
+                text: done ? "✓" : (num + "");
+                font-size: 10.5px;
+                font-weight: 800;
+                color: (done || active) ? #ffffff : Theme.text-muted;
+                horizontal-alignment: center;
+                vertical-alignment: center;
+            }
+        }
+        Text {
+            horizontal-stretch: 1;
+            min-width: 0px;
+            text: root.title;
+            font-size: 11px;
+            font-weight: active ? 700 : 500;
+            color: active ? Theme.text : (done ? Theme.positive : Theme.text-muted);
+            vertical-alignment: center;
+            overflow: elide;
+        }
+    }
+
+    TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+}
+
+export component ProbeCalibrationStudio inherits SurfaceCard {
+    // Detected Probe Metadata
+    in property <string> probe-label: "Probe";
+    in property <string> probe-kind: "probe"; // eddy | eddy_ng | bltouch | beacon | cartographer | load_cell | probe
+    in property <string> probe-chip-name: "";
+    in property <bool> probe-has-temp-probe: false;
+    in property <string> probe-temp-name: "";
+    in property <bool> probe-supports-rapid-scan: false;
+    in property <bool> probe-supports-tap: false;
+    in property <string> probe-tap-cmd: "";
+    in property <bool> is-printing: false;
+
+    // Live Probe Telemetry
+    in property <bool> probe-triggered: false;
+    in property <string> probe-last-z-str: "--";
+    in property <string> probe-coil-temp-str: "";
+    in property <float> probe-coil-temp: 0.0;
+    in property <bool> manual-probe-active: false;
+    in property <float> manual-probe-z: 0.0;
+    in property <string> manual-probe-z-str: "+0.000 mm";
+    in property <string> manual-probe-bounds-str: "";
+
+    // Probe Accuracy Live Results
+    in property <[ProbeSampleItem]> accuracy-samples: [];
+    in property <bool> accuracy-has-result: false;
+    in property <string> accuracy-range-str: "--";
+    in property <string> accuracy-stddev-str: "--";
+    in property <string> accuracy-avg-str: "--";
+    in property <string> accuracy-verdict: "";
+    in property <int> accuracy-tier: 0; // 0=excellent, 1=good, 2=warn
+
+    // Live Calibration Status Chips (what's already calibrated vs pending)
+    in property <[CalStatusItem]> cal-status-items: [];
+
+    // Live Probe Console Log (latest 4 lines)
+    in property <[string]> probe-log: [];
+
+    // Wizard State
+    // 0=Z-Offset/Paper, 1=Accuracy Test, 2=Eddy Wizard, 3=Tap Wizard, 4=BLTouch
+    in-out property <int> mode: 0;
+    in-out property <int> step: 0; // 0..=3
+    in-out property <bool> bltouch-pin-down: false;
+    in-out property <int> pulse-seq: 0;
+
+    callback send-gcode(string);
+    callback request-save-config();
+    callback clear-accuracy();
+
+    // Auto-jump to Paper Test step when Klipper activates manual_probe
+    changed manual-probe-active => {
+        if manual-probe-active {
+            if mode == 0 || mode == 2 || mode == 3 {
+                step = 2;
+            }
+        }
+    }
+
+    // Visual animation state for nozzle/probe height (0px = closest to bed, 42px = raised)
+    property <length> nozzle-offset-y: manual-probe-active
+        ? clamp(16px + (manual-probe-z * 8px), 4px, 44px)
+        : (mode == 1 && accuracy-samples.length > 0 ? 14px
+        : (step == 0 ? 38px : step == 1 ? 22px : step == 2 ? 8px : 32px));
+
+    property <bool> show-eddy-waves: (probe-kind == "eddy" || probe-kind == "eddy_ng")
+        && (manual-probe-active || mode == 2 || mode == 1);
+
+    VerticalLayout {
+        padding: 16px;
+        spacing: 12px;
+
+        // =================================================================
+        // HEADER: Title + Detected Probe Badges + Guided Mode Selector
+        // =================================================================
+        HorizontalLayout {
+            spacing: 8px;
+            SectionTitle { text: "GUIDED PROBE CALIBRATION STUDIO"; vertical-alignment: center; }
+            StatusPill {
+                horizontal-stretch: 0;
+                height: 22px;
+                label: probe-label;
+                tint: Theme.accent;
+                show-dot: true;
+                y: (parent.height - self.height) / 2;
+            }
+            if probe-supports-rapid-scan: StatusPill {
+                horizontal-stretch: 0;
+                height: 22px;
+                label: "RAPID SCAN";
+                tint: Theme.positive;
+                y: (parent.height - self.height) / 2;
+            }
+            if probe-supports-tap: StatusPill {
+                horizontal-stretch: 0;
+                height: 22px;
+                label: "TAP READY";
+                tint: Theme.warning;
+                y: (parent.height - self.height) / 2;
+            }
+            Rectangle { horizontal-stretch: 1; }
+
+            SegmentedTrack {
+                height: 30px;
+                HorizontalLayout {
+                    padding: 3px;
+                    spacing: 2px;
+                    SegBtn {
+                        label: "Z-Offset";
+                        active: root.mode == 0;
+                        pad-x: 9px; pad-y: 2px; font-sz: 11px;
+                        clicked => { root.mode = 0; root.step = 0; }
+                    }
+                    SegBtn {
+                        label: "Accuracy";
+                        active: root.mode == 1;
+                        pad-x: 9px; pad-y: 2px; font-sz: 11px;
+                        clicked => { root.mode = 1; root.step = 0; }
+                    }
+                    if probe-kind == "eddy" || probe-kind == "eddy_ng": SegBtn {
+                        label: "Eddy Wizard";
+                        active: root.mode == 2;
+                        pad-x: 9px; pad-y: 2px; font-sz: 11px;
+                        clicked => { root.mode = 2; root.step = 0; }
+                    }
+                    if probe-supports-tap: SegBtn {
+                        label: "Tap Wizard";
+                        active: root.mode == 3;
+                        pad-x: 9px; pad-y: 2px; font-sz: 11px;
+                        clicked => { root.mode = 3; root.step = 0; }
+                    }
+                    if probe-kind == "bltouch": SegBtn {
+                        label: "BLTouch";
+                        active: root.mode == 4;
+                        pad-x: 9px; pad-y: 2px; font-sz: 11px;
+                        clicked => { root.mode = 4; root.step = 0; }
+                    }
+                }
+            }
+        }
+
+        // =================================================================
+        // CALIBRATION STATUS STRIP: What's already calibrated vs pending
+        // (Click any card to jump directly to that calibration wizard step)
+        // =================================================================
+        if cal-status-items.length > 0: HorizontalLayout {
+            spacing: 7px;
+            for item in cal-status-items: Rectangle {
+                horizontal-stretch: 1;
+                min-width: 0px;
+                preferred-width: 0px;
+                height: 46px;
+                border-radius: 9px;
+                background: item.calibrated
+                    ? (cta.has-hover ? Theme.positive.with-alpha(0.16) : Theme.positive.with-alpha(0.08))
+                    : (cta.has-hover ? Theme.warning.with-alpha(0.16) : Theme.well);
+                border-width: 1px;
+                border-color: item.calibrated
+                    ? Theme.positive.with-alpha(0.38)
+                    : Theme.warning.with-alpha(0.40);
+                animate background { duration: 110ms; }
+
+                VerticalLayout {
+                    padding-left: 9px;
+                    padding-right: 9px;
+                    alignment: center;
+                    spacing: 2px;
+
+                    HorizontalLayout {
+                        spacing: 5px;
+                        Rectangle {
+                            width: 7px; height: 7px; border-radius: 3.5px;
+                            y: (parent.height - self.height) / 2;
+                            background: item.calibrated ? Theme.positive : Theme.warning;
+                        }
+                        Text {
+                            horizontal-stretch: 1;
+                            min-width: 0px;
+                            text: item.title;
+                            font-size: 9.5px;
+                            font-weight: 700;
+                            letter-spacing: 0.5px;
+                            color: Theme.text-muted;
+                            vertical-alignment: center;
+                            overflow: elide;
+                        }
+                        Text {
+                            text: item.calibrated ? "✓" : "○";
+                            font-size: 10px;
+                            font-weight: 800;
+                            color: item.calibrated ? Theme.positive : Theme.warning;
+                            vertical-alignment: center;
+                        }
+                    }
+
+                    Text {
+                        text: item.value;
+                        font-size: 11px;
+                        font-weight: 700;
+                        font-family: "monospace";
+                        color: item.calibrated ? Theme.text : Theme.warning;
+                        overflow: elide;
+                    }
+                }
+
+                cta := TouchArea {
+                    mouse-cursor: pointer;
+                    clicked => {
+                        if item.target-mode >= 0 {
+                            root.mode = item.target-mode;
+                            root.step = item.target-step;
+                        }
+                    }
+                }
+            }
+        }
+
+        // =================================================================
+        // MAIN 2-COLUMN STUDIO: Animated Hardware Stage | Guided Wizard
+        // =================================================================
+        HorizontalLayout {
+            spacing: 14px;
+
+            // LEFT: Animated Nozzle / Probe <-> Bed Schematic + Live Readouts
+            Well {
+                width: 268px;
+                height: 274px;
+                clip: true;
+
+                // Subtle blueprint background grid
+                for i in [1, 2, 3, 4, 5, 6]: Rectangle {
+                    x: 0px; y: i * 40px; width: parent.width; height: 1px;
+                    background: Theme.text.with-alpha(0.04);
+                }
+                for i in [1, 2, 3, 4, 5]: Rectangle {
+                    x: i * 45px; y: 0px; width: 1px; height: parent.height;
+                    background: Theme.text.with-alpha(0.04);
+                }
+
+                // Top-left Live Probe State Pill
+                Rectangle {
+                    x: 10px; y: 10px;
+                    width: state-row.preferred-width + 16px;
+                    height: 22px;
+                    border-radius: 11px;
+                    background: Theme.card.with-alpha(0.88);
+                    border-width: 1px;
+                    border-color: manual-probe-active ? Theme.warning.with-alpha(0.75)
+                        : probe-triggered ? Theme.positive.with-alpha(0.6)
+                        : Theme.border;
+                    state-row := HorizontalLayout {
+                        padding-left: 8px; padding-right: 8px; spacing: 5px;
+                        Rectangle {
+                            width: 7px; height: 7px; border-radius: 3.5px;
+                            y: (parent.height - self.height) / 2;
+                            background: manual-probe-active ? Theme.warning
+                                : probe-triggered ? Theme.positive
+                                : Theme.accent;
+                        }
+                        Text {
+                            text: manual-probe-active ? "PAPER TEST ACTIVE"
+                                : ((probe-kind == "eddy" || probe-kind == "eddy_ng")
+                                    ? "EDDY READY"
+                                    : (probe-triggered ? "TRIGGERED" : "OPEN"));
+                            font-size: 9.5px;
+                            font-weight: 700;
+                            font-family: "monospace";
+                            color: manual-probe-active ? Theme.warning
+                                : probe-triggered ? Theme.positive
+                                : Theme.text;
+                            vertical-alignment: center;
+                        }
+                    }
+                }
+
+                // Top-right Coil Temp Pill (when Eddy temperature_probe is present)
+                if probe-has-temp-probe && probe-coil-temp-str != "": Rectangle {
+                    x: parent.width - self.width - 10px;
+                    y: 10px;
+                    width: coil-lbl.preferred-width + 14px;
+                    height: 22px;
+                    border-radius: 11px;
+                    background: Theme.card.with-alpha(0.88);
+                    border-width: 1px;
+                    border-color: Theme.border;
+                    coil-lbl := Text {
+                        x: 7px;
+                        height: parent.height;
+                        text: "COIL " + probe-coil-temp-str;
+                        font-size: 9.5px;
+                        font-weight: 700;
+                        font-family: "monospace";
+                        color: Theme.extruder;
+                        vertical-alignment: center;
+                    }
+                }
+
+                // Animated Toolhead Carriage Assembly (smooth vertical motion!)
+                Rectangle {
+                    x: (parent.width - 116px) / 2;
+                    y: 44px + (44px - root.nozzle-offset-y);
+                    width: 116px;
+                    height: 92px;
+                    background: transparent;
+                    animate y { duration: 280ms; easing: ease-out; }
+
+                    // Toolhead body
+                    Rectangle {
+                        x: 18px; y: 0px;
+                        width: 80px; height: 48px;
+                        border-radius: 10px;
+                        background: @linear-gradient(180deg, Theme.card-elevated 0%, Theme.card 100%);
+                        border-width: 1.5px;
+                        border-color: manual-probe-active ? Theme.warning.with-alpha(0.7) : Theme.border-strong;
+                        Text {
+                            text: probe-kind == "eddy" || probe-kind == "eddy_ng" ? "EDDY"
+                                : probe-kind == "bltouch" ? "BLT"
+                                : probe-kind == "beacon" ? "BEACON"
+                                : probe-kind == "cartographer" ? "CARTO"
+                                : "TOOLHEAD";
+                            font-size: 9px;
+                            font-weight: 800;
+                            letter-spacing: 0.7px;
+                            color: Theme.text-muted;
+                            horizontal-alignment: center;
+                            vertical-alignment: center;
+                        }
+                    }
+
+                    // Hotend heatblock + brass nozzle tip
+                    Rectangle {
+                        x: 44px; y: 48px;
+                        width: 28px; height: 14px;
+                        border-radius: 3px;
+                        background: Theme.extruder.with-alpha(0.85);
+                    }
+                    Rectangle {
+                        x: 53px; y: 62px;
+                        width: 10px; height: 12px;
+                        border-radius: 2px;
+                        background: #eab308;
+                    }
+
+                    // Side Eddy / Beacon / Cartographer Sensor Coil
+                    if probe-kind == "eddy" || probe-kind == "eddy_ng" || probe-kind == "beacon" || probe-kind == "cartographer": Rectangle {
+                        x: 82px; y: 48px;
+                        width: 24px; height: 22px;
+                        border-radius: 5px;
+                        background: Theme.accent.with-alpha(0.24);
+                        border-width: 1.5px;
+                        border-color: Theme.accent;
+                        // Coil copper trace
+                        Rectangle {
+                            x: 4px; y: 15px; width: 16px; height: 3px; border-radius: 1.5px;
+                            background: Theme.accent;
+                        }
+                    }
+
+                    // Animated Eddy Electromagnetic Field Rings
+                    if show-eddy-waves: Rectangle {
+                        x: 74px; y: 72px;
+                        width: 40px; height: 12px;
+                        border-radius: 6px;
+                        background: Theme.accent.with-alpha(0.18);
+                        border-width: 1px;
+                        border-color: Theme.accent.with-alpha(0.65);
+                    }
+                    if show-eddy-waves: Rectangle {
+                        x: 68px; y: 80px;
+                        width: 52px; height: 10px;
+                        border-radius: 5px;
+                        background: Theme.accent.with-alpha(0.10);
+                        border-width: 1px;
+                        border-color: Theme.accent.with-alpha(0.35);
+                    }
+
+                    // Animated BLTouch Retractable Pin
+                    if probe-kind == "bltouch": Rectangle {
+                        x: 88px; y: 48px;
+                        width: 14px; height: 20px;
+                        border-radius: 3px;
+                        background: Theme.danger.with-alpha(0.28);
+                        border-width: 1px;
+                        border-color: Theme.danger;
+                    }
+                    if probe-kind == "bltouch": Rectangle {
+                        x: 93px;
+                        y: root.bltouch-pin-down ? 68px : 60px;
+                        width: 4px;
+                        height: root.bltouch-pin-down ? 16px : 6px;
+                        border-radius: 2px;
+                        background: #f8fafc;
+                        animate y, height { duration: 180ms; easing: ease-out; }
+                    }
+                }
+
+                // Paper-test sheet indicator (appears during manual_probe!)
+                if manual-probe-active: Rectangle {
+                    x: 42px;
+                    y: 196px;
+                    width: parent.width - 84px;
+                    height: 5px;
+                    border-radius: 2.5px;
+                    background: #f8fafc;
+                    drop-shadow-blur: 6px;
+                    drop-shadow-color: Theme.warning.with-alpha(0.55);
+                }
+
+                // Heated Print Bed Surface
+                Rectangle {
+                    x: 18px;
+                    y: 204px;
+                    width: parent.width - 36px;
+                    height: 16px;
+                    border-radius: 5px;
+                    background: @linear-gradient(90deg, Theme.bed.with-alpha(0.35) 0%, Theme.bed.with-alpha(0.65) 50%, Theme.bed.with-alpha(0.35) 100%);
+                    border-width: 1px;
+                    border-color: Theme.bed.with-alpha(0.75);
+                    Text {
+                        text: manual-probe-active ? "A4 PAPER TEST · FEEL SLIGHT FRICTION" : "HEATED PRINT BED";
+                        font-size: 8.5px;
+                        font-weight: 700;
+                        letter-spacing: 0.6px;
+                        color: #ffffff;
+                        horizontal-alignment: center;
+                        vertical-alignment: center;
+                    }
+                }
+
+                // Bottom Telemetry Strip inside Visualizer
+                HorizontalLayout {
+                    x: 10px;
+                    y: parent.height - 38px;
+                    width: parent.width - 20px;
+                    height: 28px;
+                    spacing: 6px;
+
+                    Rectangle {
+                        horizontal-stretch: 1;
+                        border-radius: 7px;
+                        background: Theme.card.with-alpha(0.85);
+                        border-width: 1px;
+                        border-color: Theme.border;
+                        HorizontalLayout {
+                            padding-left: 8px; padding-right: 8px;
+                            alignment: space-between;
+                            Text { text: manual-probe-active ? "Z POS" : "LAST Z"; font-size: 9px; font-weight: 700; color: Theme.text-muted; vertical-alignment: center; }
+                            Text {
+                                text: manual-probe-active ? manual-probe-z-str : probe-last-z-str;
+                                font-size: 11px; font-weight: 700; font-family: "monospace";
+                                color: manual-probe-active ? Theme.warning : Theme.text;
+                                vertical-alignment: center;
+                            }
+                        }
+                    }
+
+                    if manual-probe-active: ModernButton {
+                        horizontal-stretch: 0;
+                        height: 28px;
+                        label: "Abort";
+                        variant: "danger";
+                        pad-x: 9px; pad-y: 0px; font-sz: 10.5px;
+                        clicked => { root.send-gcode("ABORT"); }
+                    }
+
+                    if !manual-probe-active && probe-kind != "eddy" && probe-kind != "eddy_ng": ModernButton {
+                        horizontal-stretch: 0;
+                        height: 28px;
+                        label: "Query";
+                        variant: "secondary";
+                        enabled: !root.is-printing;
+                        pad-x: 9px; pad-y: 0px; font-sz: 10.5px;
+                        clicked => { root.send-gcode("QUERY_PROBE"); }
+                    }
+                }
+            }
+
+            // RIGHT: Guided Stepper, Live Actions, Accuracy Chart & Console Log
+            VerticalLayout {
+                horizontal-stretch: 1;
+                min-width: 0px;
+                preferred-width: 0px;
+                spacing: 10px;
+
+                // =========================================================
+                // MODE 0: GUIDED Z-OFFSET / PAPER TEST WIZARD
+                // =========================================================
+                if mode == 0: VerticalLayout {
+                    spacing: 10px;
+
+                    HorizontalLayout {
+                        spacing: 6px;
+                        StepDot { num: 1; title: "Home"; active: root.step == 0; done: root.step > 0; clicked => { root.step = 0; } }
+                        StepDot { num: 2; title: "Start Cal."; active: root.step == 1; done: root.step > 1; clicked => { root.step = 1; } }
+                        StepDot { num: 3; title: "Paper Test"; active: root.step == 2; done: root.step > 2; clicked => { root.step = 2; } }
+                        StepDot { num: 4; title: "Save"; active: root.step == 3; done: false; clicked => { root.step = 3; } }
+                    }
+
+                    Well {
+                        VerticalLayout {
+                            padding: 12px;
+                            spacing: 9px;
+
+                            if step == 0: VerticalLayout {
+                                spacing: 8px;
+                                Text { text: "Step 1 · Home & Prepare the Nozzle"; font-size: 13.5px; font-weight: 700; color: Theme.text; }
+                                Text {
+                                    text: "Ensure the nozzle tip is clean and free of oozed filament. Home all axes before starting Z-offset calibration.";
+                                    font-size: 11.5px; color: Theme.text-muted; wrap: word-wrap;
+                                }
+                                HorizontalLayout {
+                                    spacing: 8px;
+                                    ModernButton { label: "Home All (G28)"; variant: "primary"; enabled: !root.is-printing; pad-x: 14px; pad-y: 6px; clicked => { root.send-gcode("G28"); root.step = 1; } }
+                                    ModernButton { label: "Skip to Step 2 ›"; variant: "secondary"; pad-x: 12px; pad-y: 6px; clicked => { root.step = 1; } }
+                                    Rectangle { horizontal-stretch: 1; }
+                                }
+                            }
+
+                            if step == 1: VerticalLayout {
+                                spacing: 8px;
+                                Text { text: "Step 2 · Start Klipper Probe Calibration"; font-size: 13.5px; font-weight: 700; color: Theme.text; }
+                                Text {
+                                    text: "Klipper will probe the bed, move the nozzle to the probed spot, and enter Manual Probe mode. Have a sheet of standard A4 paper ready.";
+                                    font-size: 11.5px; color: Theme.text-muted; wrap: word-wrap;
+                                }
+                                HorizontalLayout {
+                                    spacing: 8px;
+                                    ModernButton { label: "Run PROBE_CALIBRATE"; variant: "primary"; enabled: !root.is-printing; pad-x: 14px; pad-y: 6px; clicked => { root.send-gcode("PROBE_CALIBRATE"); root.step = 2; } }
+                                    ModernButton { label: "‹ Back"; variant: "secondary"; pad-x: 10px; pad-y: 6px; clicked => { root.step = 0; } }
+                                    Rectangle { horizontal-stretch: 1; }
+                                }
+                            }
+
+                            if step == 2: VerticalLayout {
+                                spacing: 8px;
+                                HorizontalLayout {
+                                    spacing: 8px;
+                                    Text { text: "Step 3 · Paper Test Adjustment"; font-size: 13.5px; font-weight: 700; color: Theme.text; vertical-alignment: center; }
+                                    if manual-probe-bounds-str != "": Text {
+                                        text: manual-probe-bounds-str;
+                                        font-size: 11px; font-family: "monospace"; color: Theme.accent; vertical-alignment: center;
+                                    }
+                                    Rectangle { horizontal-stretch: 1; }
+                                }
+                                Text {
+                                    text: "Lower the nozzle until the A4 paper feels light friction under the tip. Use Bisect (− / +) or exact mm steps, then click Accept.";
+                                    font-size: 11.5px; color: Theme.text-muted; wrap: word-wrap;
+                                }
+                                HorizontalLayout {
+                                    spacing: 6px;
+                                    SegmentedTrack {
+                                        height: 29px;
+                                        HorizontalLayout {
+                                            padding: 2px; spacing: 2px;
+                                            SegBtn { label: "-1.0"; pad-x: 6px; pad-y: 2px; font-sz: 10.5px; clicked => { root.send-gcode("TESTZ Z=-1.0"); } }
+                                            SegBtn { label: "-0.1"; pad-x: 6px; pad-y: 2px; font-sz: 10.5px; clicked => { root.send-gcode("TESTZ Z=-0.1"); } }
+                                            SegBtn { label: "-0.05"; pad-x: 6px; pad-y: 2px; font-sz: 10.5px; clicked => { root.send-gcode("TESTZ Z=-0.05"); } }
+                                            SegBtn { label: "-0.01"; pad-x: 6px; pad-y: 2px; font-sz: 10.5px; clicked => { root.send-gcode("TESTZ Z=-0.01"); } }
+                                            SegBtn { label: "Bisect −"; pad-x: 7px; pad-y: 2px; font-sz: 10.5px; clicked => { root.send-gcode("TESTZ Z=-"); } }
+                                            SegBtn { label: "Bisect +"; pad-x: 7px; pad-y: 2px; font-sz: 10.5px; clicked => { root.send-gcode("TESTZ Z=+"); } }
+                                            SegBtn { label: "+0.01"; pad-x: 6px; pad-y: 2px; font-sz: 10.5px; clicked => { root.send-gcode("TESTZ Z=+0.01"); } }
+                                            SegBtn { label: "+0.05"; pad-x: 6px; pad-y: 2px; font-sz: 10.5px; clicked => { root.send-gcode("TESTZ Z=+0.05"); } }
+                                            SegBtn { label: "+0.1"; pad-x: 6px; pad-y: 2px; font-sz: 10.5px; clicked => { root.send-gcode("TESTZ Z=+0.1"); } }
+                                        }
+                                    }
+                                    Rectangle { horizontal-stretch: 1; }
+                                }
+                                HorizontalLayout {
+                                    spacing: 8px;
+                                    ModernButton { label: "Accept Offset"; variant: "primary"; enabled: !root.is-printing; pad-x: 14px; pad-y: 6px; clicked => { root.send-gcode("ACCEPT"); root.step = 3; } }
+                                    ModernButton { label: "Abort"; variant: "danger"; pad-x: 12px; pad-y: 6px; clicked => { root.send-gcode("ABORT"); root.step = 0; } }
+                                    Rectangle { horizontal-stretch: 1; }
+                                }
+                            }
+
+                            if step == 3: VerticalLayout {
+                                spacing: 8px;
+                                Text { text: "Step 4 · Save New Z-Offset to printer.cfg"; font-size: 13.5px; font-weight: 700; color: Theme.positive; }
+                                Text {
+                                    text: "Your calibrated Z-offset is stored in Klipper's pending buffer. Click Save Config to write it permanently and restart firmware.";
+                                    font-size: 11.5px; color: Theme.text-muted; wrap: word-wrap;
+                                }
+                                HorizontalLayout {
+                                    spacing: 8px;
+                                    ModernButton { label: "Save Config & Restart"; variant: "primary"; enabled: !root.is-printing; pad-x: 14px; pad-y: 6px; clicked => { root.request-save-config(); } }
+                                    ModernButton { label: "Restart Wizard"; variant: "secondary"; pad-x: 12px; pad-y: 6px; clicked => { root.step = 0; } }
+                                    Rectangle { horizontal-stretch: 1; }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // =========================================================
+                // MODE 1: LIVE PROBE ACCURACY ANALYZER
+                // =========================================================
+                if mode == 1: Well {
+                    VerticalLayout {
+                        padding: 12px;
+                        spacing: 10px;
+
+                        HorizontalLayout {
+                            spacing: 8px;
+                            Text { text: "Probe Repeatability Test (10 Samples)"; font-size: 13.5px; font-weight: 700; color: Theme.text; vertical-alignment: center; }
+                            if accuracy-has-result && accuracy-verdict != "": StatusPill {
+                                horizontal-stretch: 0;
+                                height: 22px;
+                                label: accuracy-verdict;
+                                tint: accuracy-tier == 0 ? Theme.positive : (accuracy-tier == 1 ? Theme.accent : Theme.warning);
+                                y: (parent.height - self.height) / 2;
+                            }
+                            Rectangle { horizontal-stretch: 1; }
+                            ModernButton {
+                                label: "Run 10× Test";
+                                variant: "primary";
+                                enabled: !root.is-printing;
+                                pad-x: 12px; pad-y: 5px; font-sz: 11px;
+                                clicked => { root.clear-accuracy(); root.send-gcode("PROBE_ACCURACY SAMPLES=10"); }
+                            }
+                        }
+
+                        // Live animated sample bars
+                        if accuracy-samples.length > 0: HorizontalLayout {
+                            height: 62px;
+                            spacing: 6px;
+                            for s in accuracy-samples: VerticalLayout {
+                                horizontal-stretch: 1;
+                                min-width: 0px;
+                                preferred-width: 0px;
+                                alignment: end;
+                                spacing: 2px;
+                                Rectangle {
+                                    height: max(8px, 42px * s.norm-h);
+                                    border-radius: 4px;
+                                    background: s.is-outlier ? Theme.warning : Theme.accent;
+                                    animate height { duration: 220ms; easing: ease-out; }
+                                }
+                                Text {
+                                    text: "#" + s.idx;
+                                    font-size: 9px;
+                                    font-family: "monospace";
+                                    color: Theme.text-dim;
+                                    horizontal-alignment: center;
+                                }
+                            }
+                        }
+
+                        if accuracy-samples.length == 0: Text {
+                            text: "Click 'Run 10× Test' to measure your probe's repeatability. Each sample will animate live and compute Range & Standard Deviation.";
+                            font-size: 11.5px; color: Theme.text-muted; wrap: word-wrap;
+                        }
+
+                        HorizontalLayout {
+                            spacing: 8px;
+                            for st in [
+                                { k: "RANGE", v: root.accuracy-range-str, c: Theme.accent },
+                                { k: "STD DEV (σ)", v: root.accuracy-stddev-str, c: Theme.positive },
+                                { k: "AVERAGE", v: root.accuracy-avg-str, c: Theme.text },
+                            ]: Rectangle {
+                                horizontal-stretch: 1;
+                                min-width: 0px;
+                                preferred-width: 0px;
+                                height: 38px;
+                                border-radius: 8px;
+                                background: Theme.card-elevated;
+                                border-width: 1px;
+                                border-color: Theme.border;
+                                VerticalLayout {
+                                    padding-left: 8px; padding-right: 8px;
+                                    alignment: center;
+                                    Text { text: st.k; font-size: 8.5px; font-weight: 700; color: Theme.text-muted; horizontal-alignment: center; }
+                                    Text { text: st.v; font-size: 11.5px; font-weight: 700; font-family: "monospace"; color: st.c; horizontal-alignment: center; }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // =========================================================
+                // MODE 2: EDDY CURRENT / EDDY-NG GUIDED WIZARD
+                // =========================================================
+                if mode == 2: VerticalLayout {
+                    spacing: 10px;
+
+                    HorizontalLayout {
+                        spacing: 6px;
+                        StepDot { num: 1; title: "Drive Current"; active: root.step == 0; done: root.step > 0; clicked => { root.step = 0; } }
+                        StepDot { num: 2; title: "Height Map"; active: root.step == 1; done: root.step > 1; clicked => { root.step = 1; } }
+                        StepDot { num: 3; title: "Paper / Drift"; active: root.step == 2; done: root.step > 2; clicked => { root.step = 2; } }
+                        StepDot { num: 4; title: "Save"; active: root.step == 3; done: false; clicked => { root.step = 3; } }
+                    }
+
+                    Well {
+                        VerticalLayout {
+                            padding: 12px;
+                            spacing: 9px;
+
+                            if step == 0: VerticalLayout {
+                                spacing: 8px;
+                                Text { text: "Step 1 · Calibrate Eddy Drive Current"; font-size: 13.5px; font-weight: 700; color: Theme.text; }
+                                Text {
+                                    text: "Position the Eddy coil ~20 mm above the bed center (away from magnets), then calibrate its optimal LDC drive current.";
+                                    font-size: 11.5px; color: Theme.text-muted; wrap: word-wrap;
+                                }
+                                HorizontalLayout {
+                                    spacing: 8px;
+                                    if probe-kind == "eddy": ModernButton {
+                                        label: "Calibrate Drive Current";
+                                        variant: "primary";
+                                        enabled: !root.is-printing;
+                                        pad-x: 13px; pad-y: 6px;
+                                        clicked => { root.send-gcode("LDC_CALIBRATE_DRIVE_CURRENT CHIP=" + root.probe-chip-name); root.step = 1; }
+                                    }
+                                    if probe-kind == "eddy_ng": ModernButton {
+                                        label: "Run Eddy-NG Setup";
+                                        variant: "primary";
+                                        enabled: !root.is-printing;
+                                        pad-x: 13px; pad-y: 6px;
+                                        clicked => { root.send-gcode("PROBE_EDDY_NG_SETUP"); root.step = 1; }
+                                    }
+                                    ModernButton { label: "Skip to Step 2 ›"; variant: "secondary"; pad-x: 11px; pad-y: 6px; clicked => { root.step = 1; } }
+                                    Rectangle { horizontal-stretch: 1; }
+                                }
+                            }
+
+                            if step == 1: VerticalLayout {
+                                spacing: 8px;
+                                Text { text: "Step 2 · Calibrate Eddy Z-Frequency Curve"; font-size: 13.5px; font-weight: 700; color: Theme.text; }
+                                Text {
+                                    text: "Maps coil frequency to exact nozzle-to-bed height. Klipper will enter Manual Probe mode for the A4 paper test, then sweep Z automatically.";
+                                    font-size: 11.5px; color: Theme.text-muted; wrap: word-wrap;
+                                }
+                                HorizontalLayout {
+                                    spacing: 8px;
+                                    if probe-kind == "eddy": ModernButton {
+                                        label: "Start Eddy Calibrate";
+                                        variant: "primary";
+                                        enabled: !root.is-printing;
+                                        pad-x: 13px; pad-y: 6px;
+                                        clicked => { root.send-gcode("PROBE_EDDY_CURRENT_CALIBRATE CHIP=" + root.probe-chip-name); root.step = 2; }
+                                    }
+                                    if probe-kind == "eddy_ng": ModernButton {
+                                        label: "Start Eddy-NG Calibrate";
+                                        variant: "primary";
+                                        enabled: !root.is-printing;
+                                        pad-x: 13px; pad-y: 6px;
+                                        clicked => { root.send-gcode("PROBE_EDDY_NG_CALIBRATE"); root.step = 2; }
+                                    }
+                                    ModernButton { label: "‹ Back"; variant: "secondary"; pad-x: 10px; pad-y: 6px; clicked => { root.step = 0; } }
+                                    ModernButton { label: "Thermal Drift ›"; variant: "secondary"; pad-x: 10px; pad-y: 6px; clicked => { root.step = 2; } }
+                                    Rectangle { horizontal-stretch: 1; }
+                                }
+                            }
+
+                            if step == 2: VerticalLayout {
+                                spacing: 8px;
+                                Text {
+                                    text: manual-probe-active ? "Step 3 · Complete Paper Test & Accept" : "Step 3 · Thermal Drift Calibration (Optional)";
+                                    font-size: 13.5px; font-weight: 700; color: Theme.text;
+                                }
+                                if manual-probe-active: HorizontalLayout {
+                                    spacing: 6px;
+                                    SegmentedTrack {
+                                        height: 28px;
+                                        HorizontalLayout {
+                                            padding: 2px; spacing: 2px;
+                                            SegBtn { label: "-0.1"; pad-x: 6px; pad-y: 2px; font-sz: 10.5px; clicked => { root.send-gcode("TESTZ Z=-0.1"); } }
+                                            SegBtn { label: "-0.05"; pad-x: 6px; pad-y: 2px; font-sz: 10.5px; clicked => { root.send-gcode("TESTZ Z=-0.05"); } }
+                                            SegBtn { label: "-0.01"; pad-x: 6px; pad-y: 2px; font-sz: 10.5px; clicked => { root.send-gcode("TESTZ Z=-0.01"); } }
+                                            SegBtn { label: "+0.01"; pad-x: 6px; pad-y: 2px; font-sz: 10.5px; clicked => { root.send-gcode("TESTZ Z=+0.01"); } }
+                                            SegBtn { label: "+0.05"; pad-x: 6px; pad-y: 2px; font-sz: 10.5px; clicked => { root.send-gcode("TESTZ Z=+0.05"); } }
+                                            SegBtn { label: "+0.1"; pad-x: 6px; pad-y: 2px; font-sz: 10.5px; clicked => { root.send-gcode("TESTZ Z=+0.1"); } }
+                                        }
+                                    }
+                                    ModernButton { label: "Accept"; variant: "primary"; pad-x: 11px; pad-y: 5px; font-sz: 11px; clicked => { root.send-gcode("ACCEPT"); } }
+                                    ModernButton { label: "Abort"; variant: "danger"; pad-x: 10px; pad-y: 5px; font-sz: 11px; clicked => { root.send-gcode("ABORT"); } }
+                                }
+                                if !manual-probe-active && probe-has-temp-probe: Text {
+                                    text: "Compensate coil drift across bed temperatures. Start drift calibration cold, then heat the bed to 100°C as Klipper samples every 4°C up to 56°C coil temp.";
+                                    font-size: 11.5px; color: Theme.text-muted; wrap: word-wrap;
+                                }
+                                if !manual-probe-active && probe-has-temp-probe: HorizontalLayout {
+                                    spacing: 7px;
+                                    ModernButton {
+                                        label: "Start Drift Cal (56°C)";
+                                        variant: "primary";
+                                        enabled: !root.is-printing;
+                                        pad-x: 11px; pad-y: 5px; font-sz: 11px;
+                                        clicked => { root.send-gcode("TEMPERATURE_PROBE_CALIBRATE PROBE=" + root.probe-temp-name + " TARGET=56 STEP=4"); }
+                                    }
+                                    ModernButton {
+                                        label: "Next Sample";
+                                        variant: "secondary";
+                                        enabled: !root.is-printing;
+                                        pad-x: 10px; pad-y: 5px; font-sz: 11px;
+                                        clicked => { root.send-gcode("TEMPERATURE_PROBE_NEXT"); }
+                                    }
+                                    ModernButton {
+                                        label: "Complete";
+                                        variant: "tinted";
+                                        tint: Theme.positive;
+                                        enabled: !root.is-printing;
+                                        pad-x: 10px; pad-y: 5px; font-sz: 11px;
+                                        clicked => { root.send-gcode("TEMPERATURE_PROBE_COMPLETE"); root.step = 3; }
+                                    }
+                                    ModernButton { label: "Skip ›"; variant: "secondary"; pad-x: 9px; pad-y: 5px; font-sz: 11px; clicked => { root.step = 3; } }
+                                    Rectangle { horizontal-stretch: 1; }
+                                }
+                            }
+
+                            if step == 3: VerticalLayout {
+                                spacing: 8px;
+                                Text { text: "Step 4 · Save Eddy Calibration to printer.cfg"; font-size: 13.5px; font-weight: 700; color: Theme.positive; }
+                                Text {
+                                    text: "Save your calibrated drive current, height curve, and thermal drift coefficients to printer.cfg and restart Klipper.";
+                                    font-size: 11.5px; color: Theme.text-muted; wrap: word-wrap;
+                                }
+                                HorizontalLayout {
+                                    spacing: 8px;
+                                    ModernButton { label: "Save Config & Restart"; variant: "primary"; enabled: !root.is-printing; pad-x: 14px; pad-y: 6px; clicked => { root.request-save-config(); } }
+                                    ModernButton { label: "Restart Wizard"; variant: "secondary"; pad-x: 12px; pad-y: 6px; clicked => { root.step = 0; } }
+                                    Rectangle { horizontal-stretch: 1; }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // =========================================================
+                // MODE 3: KLIPPER TAP CALIBRATION WIZARD
+                // =========================================================
+                if mode == 3: VerticalLayout {
+                    spacing: 10px;
+
+                    HorizontalLayout {
+                        spacing: 6px;
+                        StepDot { num: 1; title: "Preheat 150°"; active: root.step == 0; done: root.step > 0; clicked => { root.step = 0; } }
+                        StepDot { num: 2; title: "Run Tap"; active: root.step == 1; done: root.step > 1; clicked => { root.step = 1; } }
+                        StepDot { num: 3; title: "Verify Z"; active: root.step == 2; done: root.step > 2; clicked => { root.step = 2; } }
+                        StepDot { num: 4; title: "Save"; active: root.step == 3; done: false; clicked => { root.step = 3; } }
+                    }
+
+                    Well {
+                        VerticalLayout {
+                            padding: 12px;
+                            spacing: 9px;
+
+                            if step == 0: VerticalLayout {
+                                spacing: 8px;
+                                Text { text: "Step 1 · Safe Tap Preheat & Clean Nozzle"; font-size: 13.5px; font-weight: 700; color: Theme.text; }
+                                Text {
+                                    text: "Tap calibration touches the nozzle directly to the build plate. Preheat to 150°C (softens residue without oozing or damaging PEI) and wipe the tip clean.";
+                                    font-size: 11.5px; color: Theme.text-muted; wrap: word-wrap;
+                                }
+                                HorizontalLayout {
+                                    spacing: 8px;
+                                    ModernButton { label: "Preheat Nozzle 150°C"; variant: "tinted"; tint: Theme.warning; enabled: !root.is-printing; pad-x: 12px; pad-y: 6px; clicked => { root.send-gcode("M104 S150"); } }
+                                    ModernButton { label: "Home All (G28)"; variant: "secondary"; enabled: !root.is-printing; pad-x: 12px; pad-y: 6px; clicked => { root.send-gcode("G28"); root.step = 1; } }
+                                    ModernButton { label: "Next ›"; variant: "primary"; pad-x: 12px; pad-y: 6px; clicked => { root.step = 1; } }
+                                    Rectangle { horizontal-stretch: 1; }
+                                }
+                            }
+
+                            if step == 1: VerticalLayout {
+                                spacing: 8px;
+                                Text { text: "Step 2 · Run Nozzle Tap Calibration"; font-size: 13.5px; font-weight: 700; color: Theme.text; }
+                                Text {
+                                    text: "Runs your probe's native tap calibration command (" + probe-tap-cmd + ") to measure true nozzle-to-bed contact.";
+                                    font-size: 11.5px; color: Theme.text-muted; wrap: word-wrap;
+                                }
+                                HorizontalLayout {
+                                    spacing: 8px;
+                                    ModernButton {
+                                        label: "Run " + probe-tap-cmd;
+                                        variant: "primary";
+                                        enabled: !root.is-printing && root.probe-tap-cmd != "";
+                                        pad-x: 14px; pad-y: 6px;
+                                        clicked => { root.send-gcode(root.probe-tap-cmd); root.step = 2; }
+                                    }
+                                    ModernButton { label: "‹ Back"; variant: "secondary"; pad-x: 10px; pad-y: 6px; clicked => { root.step = 0; } }
+                                    Rectangle { horizontal-stretch: 1; }
+                                }
+                            }
+
+                            if step == 2: VerticalLayout {
+                                spacing: 8px;
+                                Text { text: "Step 3 · Verify & Fine-Tune Tap Z"; font-size: 13.5px; font-weight: 700; color: Theme.text; }
+                                if manual-probe-active: HorizontalLayout {
+                                    spacing: 6px;
+                                    SegmentedTrack {
+                                        height: 28px;
+                                        HorizontalLayout {
+                                            padding: 2px; spacing: 2px;
+                                            SegBtn { label: "-0.05"; pad-x: 7px; pad-y: 2px; font-sz: 10.5px; clicked => { root.send-gcode("TESTZ Z=-0.05"); } }
+                                            SegBtn { label: "-0.01"; pad-x: 7px; pad-y: 2px; font-sz: 10.5px; clicked => { root.send-gcode("TESTZ Z=-0.01"); } }
+                                            SegBtn { label: "+0.01"; pad-x: 7px; pad-y: 2px; font-sz: 10.5px; clicked => { root.send-gcode("TESTZ Z=+0.01"); } }
+                                            SegBtn { label: "+0.05"; pad-x: 7px; pad-y: 2px; font-sz: 10.5px; clicked => { root.send-gcode("TESTZ Z=+0.05"); } }
+                                        }
+                                    }
+                                    ModernButton { label: "Accept"; variant: "primary"; pad-x: 12px; pad-y: 5px; font-sz: 11px; clicked => { root.send-gcode("ACCEPT"); root.step = 3; } }
+                                    ModernButton { label: "Abort"; variant: "danger"; pad-x: 10px; pad-y: 5px; font-sz: 11px; clicked => { root.send-gcode("ABORT"); root.step = 0; } }
+                                }
+                                if !manual-probe-active: HorizontalLayout {
+                                    spacing: 8px;
+                                    ModernButton { label: "Verify Repeatability"; variant: "secondary"; enabled: !root.is-printing; pad-x: 12px; pad-y: 6px; clicked => { root.mode = 1; root.clear-accuracy(); root.send-gcode("PROBE_ACCURACY SAMPLES=5"); } }
+                                    ModernButton { label: "Continue to Save ›"; variant: "primary"; pad-x: 12px; pad-y: 6px; clicked => { root.step = 3; } }
+                                    Rectangle { horizontal-stretch: 1; }
+                                }
+                            }
+
+                            if step == 3: VerticalLayout {
+                                spacing: 8px;
+                                Text { text: "Step 4 · Save Tap Calibration"; font-size: 13.5px; font-weight: 700; color: Theme.positive; }
+                                Text {
+                                    text: "Persist your new Tap offset to printer.cfg and restart Klipper firmware.";
+                                    font-size: 11.5px; color: Theme.text-muted; wrap: word-wrap;
+                                }
+                                HorizontalLayout {
+                                    spacing: 8px;
+                                    ModernButton { label: "Save Config & Restart"; variant: "primary"; enabled: !root.is-printing; pad-x: 14px; pad-y: 6px; clicked => { root.request-save-config(); } }
+                                    ModernButton { label: "Restart Wizard"; variant: "secondary"; pad-x: 12px; pad-y: 6px; clicked => { root.step = 0; } }
+                                    Rectangle { horizontal-stretch: 1; }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // =========================================================
+                // MODE 4: BLTOUCH INTERACTIVE DIAGNOSTICS
+                // =========================================================
+                if mode == 4: Well {
+                    VerticalLayout {
+                        padding: 12px;
+                        spacing: 10px;
+                        Text { text: "BLTouch / CR-Touch Pin Diagnostics"; font-size: 13.5px; font-weight: 700; color: Theme.text; }
+                        Text {
+                            text: "Test pin deployment, retraction, and self-test cycle. Watch the animated pin indicator on the left and check the live log below.";
+                            font-size: 11.5px; color: Theme.text-muted; wrap: word-wrap;
+                        }
+                        HorizontalLayout {
+                            spacing: 7px;
+                            ModernButton { label: "Pin Down"; variant: "primary"; enabled: !root.is-printing; pad-x: 12px; pad-y: 6px; clicked => { root.bltouch-pin-down = true; root.send-gcode("BLTOUCH_DEBUG COMMAND=pin_down"); } }
+                            ModernButton { label: "Pin Up"; variant: "secondary"; enabled: !root.is-printing; pad-x: 12px; pad-y: 6px; clicked => { root.bltouch-pin-down = false; root.send-gcode("BLTOUCH_DEBUG COMMAND=pin_up"); } }
+                            ModernButton { label: "Self Test"; variant: "tinted"; tint: Theme.accent; enabled: !root.is-printing; pad-x: 12px; pad-y: 6px; clicked => { root.send-gcode("BLTOUCH_DEBUG COMMAND=self_test"); } }
+                            ModernButton { label: "Reset Alarm"; variant: "secondary"; enabled: !root.is-printing; pad-x: 12px; pad-y: 6px; clicked => { root.bltouch-pin-down = false; root.send-gcode("BLTOUCH_DEBUG COMMAND=reset"); } }
+                            Rectangle { horizontal-stretch: 1; }
+                        }
+                    }
+                }
+
+                // =========================================================
+                // LIVE CALIBRATION FEEDBACK LOG (Always visible at bottom!)
+                // =========================================================
+                Well {
+                    vertical-stretch: 1;
+                    min-height: 76px;
+                    VerticalLayout {
+                        padding: 9px;
+                        spacing: 3px;
+                        alignment: start;
+                        Text {
+                            text: "LIVE PROBE OUTPUT";
+                            font-size: 9px;
+                            font-weight: 700;
+                            letter-spacing: 0.7px;
+                            color: Theme.text-dim;
+                        }
+                        if probe-log.length == 0: Text {
+                            text: "Klipper probe & calibration responses will appear here in real time.";
+                            font-size: 11px;
+                            font-family: "monospace";
+                            color: Theme.text-dim;
+                        }
+                        for line in probe-log: Text {
+                            text: line;
+                            font-size: 11px;
+                            font-family: "monospace";
+                            color: Theme.text;
+                            overflow: elide;
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

@@ -1,6 +1,7 @@
 import { ScrollView } from "std-widgets.slint";
-import { Theme, ExcludeObjectItem, ScrewTiltItem } from "theme.slint";
+import { Theme, ExcludeObjectItem, ScrewTiltItem, ProbeSampleItem, CalStatusItem } from "theme.slint";
 import { SurfaceCard, Well, SegmentedTrack, SegBtn, ModernButton, ModernInput, StatusPill, SectionTitle } from "components.slint";
+import { ProbeCalibrationStudio } from "probe_wizard.slint";
 
 component MeshDiagTile inherits Rectangle {
     in property <string> label;
@@ -96,6 +97,34 @@ export component CalibrationPageView inherits ScrollView {
     in property <string> hm-z-scale-str: "1.0×";
     in-out property <string> mesh-name-input: "";
 
+    // Probe & Manual Probe Calibration
+    in property <bool> probe-present: false;
+    in property <string> probe-label: "";
+    in property <string> probe-kind: "";
+    in property <string> probe-chip-name: "";
+    in property <bool> probe-has-temp-probe: false;
+    in property <string> probe-temp-name: "";
+    in property <bool> probe-supports-rapid-scan: false;
+    in property <bool> probe-supports-tap: false;
+    in property <string> probe-tap-cmd: "";
+    in property <bool> probe-triggered: false;
+    in property <string> probe-last-z-str: "--";
+    in property <string> probe-coil-temp-str: "";
+    in property <float> probe-coil-temp: 0.0;
+    in property <bool> manual-probe-active: false;
+    in property <float> manual-probe-z: 0.0;
+    in property <string> manual-probe-z-str: "+0.000 mm";
+    in property <string> manual-probe-bounds-str: "";
+    in property <[ProbeSampleItem]> accuracy-samples: [];
+    in property <bool> accuracy-has-result: false;
+    in property <string> accuracy-range-str: "--";
+    in property <string> accuracy-stddev-str: "--";
+    in property <string> accuracy-avg-str: "--";
+    in property <string> accuracy-verdict: "";
+    in property <int> accuracy-tier: 0;
+    in property <[CalStatusItem]> cal-status-items: [];
+    in property <[string]> probe-log: [];
+
     // Z-Tilt, QGL & Shake&Tune
     in property <bool> has-z-tilt: false;
     in property <bool> z-tilt-applied: false;
@@ -116,6 +145,7 @@ export component CalibrationPageView inherits ScrollView {
     callback request-exclude-object(string);
     callback request-remove-mesh(string);
     callback request-save-config();
+    callback clear-probe-accuracy();
     callback hm-set-mode(bool);           // true = 3D, false = 2D
     callback hm-preset-camera(string);    // "iso" | "front" | "side"
     callback hm-toggle-wireframe();
@@ -439,16 +469,35 @@ export component CalibrationPageView inherits ScrollView {
                             placeholder: "Profile name (optional)";
                             font-sz: 11px;
                         }
-                        ModernButton {
-                            label: mesh-name-input != "" ? ("Calibrate: " + mesh-name-input) : "Calibrate Mesh";
-                            variant: "primary";
-                            enabled: !root.is-printing;
-                            pad-y: 7px;
-                            clicked => {
-                                if root.mesh-name-input != "" {
-                                    root.send-gcode("BED_MESH_CALIBRATE PROFILE=" + root.mesh-name-input);
-                                } else {
-                                    root.send-gcode("BED_MESH_CALIBRATE");
+                        HorizontalLayout {
+                            spacing: 6px;
+                            ModernButton {
+                                horizontal-stretch: 1;
+                                label: mesh-name-input != "" ? ("Calibrate: " + mesh-name-input) : "Calibrate Mesh";
+                                variant: "primary";
+                                enabled: !root.is-printing;
+                                pad-y: 7px;
+                                clicked => {
+                                    if root.mesh-name-input != "" {
+                                        root.send-gcode("BED_MESH_CALIBRATE PROFILE=" + root.mesh-name-input);
+                                    } else {
+                                        root.send-gcode("BED_MESH_CALIBRATE");
+                                    }
+                                }
+                            }
+                            if probe-supports-rapid-scan: ModernButton {
+                                horizontal-stretch: 0;
+                                label: "Rapid Scan";
+                                variant: "tinted";
+                                tint: Theme.accent;
+                                enabled: !root.is-printing;
+                                pad-x: 9px; pad-y: 7px; font-sz: 11px;
+                                clicked => {
+                                    if root.mesh-name-input != "" {
+                                        root.send-gcode("BED_MESH_CALIBRATE METHOD=rapid_scan PROFILE=" + root.mesh-name-input);
+                                    } else {
+                                        root.send-gcode("BED_MESH_CALIBRATE METHOD=rapid_scan");
+                                    }
                                 }
                             }
                         }
@@ -755,7 +804,40 @@ export component CalibrationPageView inherits ScrollView {
                 }
             }
         }
-        // 3. Shake&Tune / Input Shaper (when installed)
+        // 3. Guided Interactive Probe & Tap Calibration Studio
+        if probe-present: ProbeCalibrationStudio {
+            probe-label: root.probe-label;
+            probe-kind: root.probe-kind;
+            probe-chip-name: root.probe-chip-name;
+            probe-has-temp-probe: root.probe-has-temp-probe;
+            probe-temp-name: root.probe-temp-name;
+            probe-supports-rapid-scan: root.probe-supports-rapid-scan;
+            probe-supports-tap: root.probe-supports-tap;
+            probe-tap-cmd: root.probe-tap-cmd;
+            is-printing: root.is-printing;
+            probe-triggered: root.probe-triggered;
+            probe-last-z-str: root.probe-last-z-str;
+            probe-coil-temp-str: root.probe-coil-temp-str;
+            probe-coil-temp: root.probe-coil-temp;
+            manual-probe-active: root.manual-probe-active;
+            manual-probe-z: root.manual-probe-z;
+            manual-probe-z-str: root.manual-probe-z-str;
+            manual-probe-bounds-str: root.manual-probe-bounds-str;
+            accuracy-samples: root.accuracy-samples;
+            accuracy-has-result: root.accuracy-has-result;
+            accuracy-range-str: root.accuracy-range-str;
+            accuracy-stddev-str: root.accuracy-stddev-str;
+            accuracy-avg-str: root.accuracy-avg-str;
+            accuracy-verdict: root.accuracy-verdict;
+            accuracy-tier: root.accuracy-tier;
+            cal-status-items: root.cal-status-items;
+            probe-log: root.probe-log;
+            send-gcode(s) => { root.send-gcode(s); }
+            request-save-config => { root.request-save-config(); }
+            clear-accuracy => { root.clear-probe-accuracy(); }
+        }
+
+        // 4. Shake&Tune / Input Shaper (when installed)
         if has-shaketune: SurfaceCard {
             HorizontalLayout {
                 padding: 14px;
