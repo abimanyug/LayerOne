@@ -747,38 +747,45 @@ export component CockpitView inherits Rectangle {
                                 }
                                 VerticalLayout {
                                     padding: 9px;
-                                    spacing: 3px;
+                                    spacing: 4px;
                                     alignment: start;
-                                    for line in console-lines: HorizontalLayout {
-                                        spacing: 7px;
+                                    for line in console-lines: VerticalLayout {
+                                        spacing: 4px;
+                                        HorizontalLayout {
+                                            spacing: 7px;
+                                            Rectangle {
+                                                width: 2.5px;
+                                                border-radius: 1.5px;
+                                                background: line.kind == 3 ? Theme.danger
+                                                    : line.kind == 4 ? Theme.warning
+                                                    : (line.kind == 1 || line.kind == 5) ? Theme.accent
+                                                    : line.kind == 2 ? Theme.positive
+                                                    : Theme.border;
+                                            }
+                                            Text {
+                                                text: line.time;
+                                                font-size: 11px;
+                                                font-family: "monospace";
+                                                color: Theme.text-dim;
+                                            }
+                                            Text {
+                                                text: (line.kind == 1 ? "› " : "") + line.text;
+                                                font-size: 12px;
+                                                font-weight: line.bold ? 700 : 400;
+                                                font-family: "monospace";
+                                                color: line.has-custom-color ? line.custom-color
+                                                    : (line.kind == 1 || line.kind == 5) ? Theme.accent
+                                                    : line.kind == 2 ? Theme.positive
+                                                    : line.kind == 3 ? Theme.danger
+                                                    : line.kind == 4 ? Theme.warning
+                                                    : Theme.text;
+                                                wrap: word-wrap;
+                                                horizontal-stretch: 1;
+                                            }
+                                        }
                                         Rectangle {
-                                            width: 2.5px;
-                                            border-radius: 1.5px;
-                                            background: line.kind == 3 ? Theme.danger
-                                                : line.kind == 4 ? Theme.warning
-                                                : (line.kind == 1 || line.kind == 5) ? Theme.accent
-                                                : line.kind == 2 ? Theme.positive
-                                                : Theme.border;
-                                        }
-                                        Text {
-                                            text: line.time;
-                                            font-size: 11px;
-                                            font-family: "monospace";
-                                            color: Theme.text-dim;
-                                        }
-                                        Text {
-                                            text: (line.kind == 1 ? "› " : "") + line.text;
-                                            font-size: 12px;
-                                            font-weight: line.bold ? 700 : 400;
-                                            font-family: "monospace";
-                                            color: line.has-custom-color ? line.custom-color
-                                                : (line.kind == 1 || line.kind == 5) ? Theme.accent
-                                                : line.kind == 2 ? Theme.positive
-                                                : line.kind == 3 ? Theme.danger
-                                                : line.kind == 4 ? Theme.warning
-                                                : Theme.text;
-                                            wrap: word-wrap;
-                                            horizontal-stretch: 1;
+                                            height: 1px;
+                                            background: Theme.text.with-alpha(0.06);
                                         }
                                     }
                                 }
