@@ -70,6 +70,8 @@ pub enum MoonrakerEvent {
     ConnectionChanged(ConnectionState),
     KlippyReset,
     StatusPatch(Value),
+    EventTime(f64),
+    ActionPromptLine(String),
     KlippyInfo {
         state: String,
         message: String,
@@ -89,7 +91,7 @@ pub enum MoonrakerEvent {
         ok: bool,
         error: Option<String>,
     },
-    GcodeStoreLoaded(Vec<(String, ConsoleKind, String)>),
+    GcodeStoreLoaded(Vec<(f64, String, ConsoleKind, String)>),
     FilesUpdated(Vec<GcodeFile>),
     MacrosUpdated(Vec<String>),
     ProbeInfoDetected(ProbeInfo),
@@ -241,6 +243,12 @@ async fn run_supervisor(
             }
         }
     }
+    if let Some(t) = active_task.take() {
+        t.abort();
+    }
+    if let Some(f) = active_fwd.take() {
+        f.abort();
+    }
 }
 
 fn build_ws_url(base_url: &str) -> Result<String, String> {
@@ -322,14 +330,22 @@ async fn run_moonraker_loop(
                 });
 
                 let (mut ws_write, mut ws_read) = ws_stream.split();
+                // Drain any stale commands queued while offline so they never burst-replay on reconnect
+                while cmd_rx.try_recv().is_ok() {}
                 let mut rpc_id: u64 = 1;
                 let mut pending: HashMap<u64, String> = HashMap::new();
                 let mut last_filename = String::new();
                 let mut klippy_ready = false;
                 let mut last_ws_activity = tokio::time::Instant::now();
-                let mut ping_interval = tokio::time::interval(Duration::from_secs(15));
+                let mut ping_interval = tokio::time::interval_at(
+                    tokio::time::Instant::now() + Duration::from_secs(15),
+                    Duration::from_secs(15),
+                );
                 ping_interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
-                let mut klippy_poll = tokio::time::interval(Duration::from_secs(2));
+                let mut klippy_poll = tokio::time::interval_at(
+                    tokio::time::Instant::now() + Duration::from_secs(2),
+                    Duration::from_secs(2),
+                );
                 klippy_poll.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
 
                 let _ = evt_tx.send(MoonrakerEvent::KlippyReset);
@@ -381,6 +397,9 @@ async fn run_moonraker_loop(
                                 });
                                 break;
                             }
+                            if pending.len() > 256 {
+                                pending.clear();
+                            }
                             if ws_write.send(WsMessage::Ping(vec![])).await.is_err() {
                                 break;
                             }
@@ -390,7 +409,9 @@ async fn run_moonraker_loop(
                             rpc_id += 1;
                             pending.insert(id, "printer.info".into());
                             let msg = json!({"jsonrpc": "2.0", "method": "printer.info", "id": id});
-                            let _ = ws_write.send(WsMessage::Text(msg.to_string())).await;
+                            if ws_write.send(WsMessage::Text(msg.to_string())).await.is_err() {
+                                break;
+                            }
                         }
                         Some(msg_res) = ws_read.next() => {
                             last_ws_activity = tokio::time::Instant::now();
@@ -775,7 +796,10 @@ async fn run_moonraker_loop(
                                 _ => {}
                             }
                         }
-                        else => break,
+                        else => {
+                            // Command channel closed: exit cleanly instead of reconnecting forever
+                            return;
+                        }
                     }
                 }
 
@@ -797,7 +821,28 @@ async fn run_moonraker_loop(
 
         let delay = (2u64 * (1u64 << attempt.min(4))).min(30);
         attempt = attempt.saturating_add(1);
-        tokio::time::sleep(Duration::from_secs(delay)).await;
+        let sleep = tokio::time::sleep(Duration::from_secs(delay));
+        tokio::pin!(sleep);
+        loop {
+            tokio::select! {
+                _ = &mut sleep => break,
+                cmd_opt = cmd_rx.recv() => {
+                    match cmd_opt {
+                        None => return,
+                        Some(MoonrakerCommand::Reconnect) => break,
+                        Some(MoonrakerCommand::SendGcode(script)) => {
+                            let _ = evt_tx.send(MoonrakerEvent::GcodeFinished {
+                                script,
+                                ok: false,
+                                error: Some("Not connected to Moonraker".into()),
+                            });
+                            let _ = evt_tx.send(MoonrakerEvent::Toast("Not connected to Moonraker".into()));
+                        }
+                        Some(_) => {}
+                    }
+                }
+            }
+        }
     }
 }
 
@@ -821,22 +866,43 @@ async fn handle_ws_json<S>(
         let params = val.get("params").and_then(|v| v.as_array());
         match method {
             "notify_status_update" => {
+                if let Some(et) = params.and_then(|a| a.get(1)).and_then(|v| v.as_f64()) {
+                    let _ = evt_tx.send(MoonrakerEvent::EventTime(et));
+                }
                 if let Some(status) = params.and_then(|a| a.first()) {
                     maybe_fetch_metadata(status, last_filename, http, base_url, api_key, evt_tx);
                     let _ = evt_tx.send(MoonrakerEvent::StatusPatch(status.clone()));
                 }
             }
             "notify_gcode_response" => {
-                if let Some(line) = params.and_then(|a| a.first()).and_then(|v| v.as_str()) {
-                    let kind = if line.starts_with("!!") || line.starts_with("Error") {
-                        ConsoleKind::Error
-                    } else {
-                        ConsoleKind::Recv
-                    };
-                    let _ = evt_tx.send(MoonrakerEvent::ConsoleLine {
-                        kind,
-                        text: line.to_string(),
-                    });
+                if let Some(payload) = params.and_then(|a| a.first()).and_then(|v| v.as_str()) {
+                    let mut normal_lines: Vec<&str> = Vec::new();
+                    for sub in payload.split('\n') {
+                        let trimmed = sub.trim();
+                        let stripped = trimmed
+                            .strip_prefix("//")
+                            .map(str::trim)
+                            .unwrap_or(trimmed);
+                        if stripped.starts_with("action:prompt_") {
+                            let _ = evt_tx.send(MoonrakerEvent::ActionPromptLine(sub.to_string()));
+                        } else {
+                            normal_lines.push(sub);
+                        }
+                    }
+                    if !normal_lines.is_empty() {
+                        let joined = normal_lines.join("\n");
+                        if !joined.trim().is_empty() {
+                            let kind = if joined.starts_with("!!") || joined.starts_with("Error") {
+                                ConsoleKind::Error
+                            } else {
+                                ConsoleKind::Recv
+                            };
+                            let _ = evt_tx.send(MoonrakerEvent::ConsoleLine {
+                                kind,
+                                text: joined,
+                            });
+                        }
+                    }
                 }
             }
             "notify_klippy_ready" => {
@@ -883,22 +949,35 @@ async fn handle_ws_json<S>(
                 });
             }
             "notify_filelist_changed" => {
-                let is_config_root = params
+                let root = params
                     .and_then(|a| a.first())
-                    .and_then(|p| p.get("item").and_then(|i| i.get("root")).or_else(|| p.get("root")))
-                    .and_then(|v| v.as_str())
-                    == Some("config");
-                let h = http.clone();
-                let b = base_url.to_string();
-                let k = api_key.to_string();
-                let tx = evt_tx.clone();
-                tokio::spawn(async move {
-                    if is_config_root {
-                        fetch_config_files(&h, &b, &k, &tx).await;
-                    } else {
-                        fetch_files(&h, &b, &k, &tx).await;
+                    .and_then(|p| {
+                        p.get("item")
+                            .and_then(|i| i.get("root"))
+                            .or_else(|| p.get("root"))
+                    })
+                    .and_then(|v| v.as_str());
+                match root {
+                    Some("config") => {
+                        let h = http.clone();
+                        let b = base_url.to_string();
+                        let k = api_key.to_string();
+                        let tx = evt_tx.clone();
+                        tokio::spawn(async move {
+                            fetch_config_files(&h, &b, &k, &tx).await;
+                        });
                     }
-                });
+                    Some("gcodes") => {
+                        let h = http.clone();
+                        let b = base_url.to_string();
+                        let k = api_key.to_string();
+                        let tx = evt_tx.clone();
+                        tokio::spawn(async move {
+                            fetch_files(&h, &b, &k, &tx).await;
+                        });
+                    }
+                    _ => {}
+                }
             }
             "notify_power_changed" => {
                 if let Some(dev) = params.and_then(|a| a.first()) {
@@ -1024,6 +1103,9 @@ async fn handle_ws_json<S>(
             kind: ConsoleKind::Error,
             text: format!("RPC {method}: {msg}"),
         });
+        if method == "printer.objects.list" || method == "printer.objects.subscribe" {
+            *klippy_ready = false;
+        }
         if let Some(script) = method.strip_prefix("printer.gcode.script:") {
             let _ = evt_tx.send(MoonrakerEvent::GcodeFinished {
                 script: script.to_string(),
@@ -1158,8 +1240,11 @@ async fn handle_ws_json<S>(
                         || o.starts_with("neopixel ")
                         || o.starts_with("led ")
                         || o.starts_with("dotstar ")
-                        || o.starts_with("mmu_unit ")
-                        || o.starts_with("mmu_gate ")
+                        || o.starts_with("mmu_encoder ")
+                        || o.starts_with("mmu_buffer ")
+                        || o.starts_with("mmu_extruder ")
+                        || o.starts_with("mmu_toolhead ")
+                        || o.starts_with("mmu_espooler ")
                     {
                         sub.insert(o.to_string(), Value::Null);
                     } else if let Some(m) = o.strip_prefix("gcode_macro ") {
@@ -1185,6 +1270,9 @@ async fn handle_ws_json<S>(
             }
         }
         "printer.objects.subscribe" => {
+            if let Some(et) = result.get("eventtime").and_then(|v| v.as_f64()) {
+                let _ = evt_tx.send(MoonrakerEvent::EventTime(et));
+            }
             if let Some(status) = result.get("status") {
                 maybe_fetch_metadata(status, last_filename, http, base_url, api_key, evt_tx);
                 let _ = evt_tx.send(MoonrakerEvent::StatusPatch(status.clone()));
@@ -1366,6 +1454,14 @@ async fn fetch_gcode_store(
         let Some(msg) = item.get("message").and_then(|v| v.as_str()) else {
             continue;
         };
+        let stripped = msg
+            .trim()
+            .strip_prefix("//")
+            .map(str::trim)
+            .unwrap_or(msg.trim());
+        if stripped.starts_with("action:prompt_") {
+            continue;
+        }
         let ts = item.get("time").and_then(|v| v.as_f64()).unwrap_or(0.0);
         let time_str = chrono::Local
             .timestamp_opt(ts as i64, 0)
@@ -1380,7 +1476,7 @@ async fn fetch_gcode_store(
         } else {
             ConsoleKind::Recv
         };
-        entries.push((time_str, kind, msg.to_string()));
+        entries.push((ts, time_str, kind, msg.to_string()));
     }
     if !entries.is_empty() {
         let _ = evt_tx.send(MoonrakerEvent::GcodeStoreLoaded(entries));
@@ -1607,40 +1703,46 @@ async fn read_config_file(
                     return;
                 }
             }
-            match resp.bytes().await {
-                Ok(bytes) => {
-                    if bytes.len() > limit {
+            let mut stream = resp.bytes_stream();
+            let mut bytes = Vec::new();
+            while let Some(chunk_res) = stream.next().await {
+                match chunk_res {
+                    Ok(chunk) => {
+                        if bytes.len().saturating_add(chunk.len()) > limit {
+                            let _ = evt_tx.send(MoonrakerEvent::ConfigOpFailed(format!(
+                                "{path} exceeds maximum allowed size ({:.1} MB)",
+                                limit as f64 / (1024.0 * 1024.0)
+                            )));
+                            return;
+                        }
+                        bytes.extend_from_slice(&chunk);
+                    }
+                    Err(e) => {
                         let _ = evt_tx.send(MoonrakerEvent::ConfigOpFailed(format!(
-                            "{path} is too large to open in editor ({:.1} MB)",
-                            bytes.len() as f64 / (1024.0 * 1024.0)
+                            "Failed to read {path}: {e}"
                         )));
                         return;
                     }
-                    if is_img {
-                        let _ = evt_tx.send(MoonrakerEvent::ConfigImageLoaded {
-                            path: path.to_string(),
-                            bytes: bytes.to_vec(),
-                        });
-                    } else {
-                        match String::from_utf8(bytes.to_vec()) {
-                            Ok(content) => {
-                                let _ = evt_tx.send(MoonrakerEvent::ConfigFileLoaded {
-                                    path: path.to_string(),
-                                    content,
-                                });
-                            }
-                            Err(_) => {
-                                let _ = evt_tx.send(MoonrakerEvent::ConfigOpFailed(format!(
-                                    "{path} is a binary file (not UTF-8 text)"
-                                )));
-                            }
-                        }
-                    }
                 }
-                Err(e) => {
-                    let _ = evt_tx.send(MoonrakerEvent::ConfigOpFailed(format!(
-                        "Failed to read {path}: {e}"
-                    )));
+            }
+            if is_img {
+                let _ = evt_tx.send(MoonrakerEvent::ConfigImageLoaded {
+                    path: path.to_string(),
+                    bytes,
+                });
+            } else {
+                match String::from_utf8(bytes) {
+                    Ok(content) => {
+                        let _ = evt_tx.send(MoonrakerEvent::ConfigFileLoaded {
+                            path: path.to_string(),
+                            content,
+                        });
+                    }
+                    Err(_) => {
+                        let _ = evt_tx.send(MoonrakerEvent::ConfigOpFailed(format!(
+                            "{path} is a binary file (not UTF-8 text)"
+                        )));
+                    }
                 }
             }
         }
@@ -1915,14 +2017,15 @@ async fn fetch_webcams(
     evt_tx: &mpsc::UnboundedSender<MoonrakerEvent>,
 ) {
     if !custom_webcam_url.is_empty() {
-        let snap = if custom_webcam_url.contains("action=stream") {
-            custom_webcam_url.replace("action=stream", "action=snapshot")
+        let resolved = resolve_cam_url(base_url, custom_webcam_url);
+        let snap = if resolved.contains("action=stream") {
+            resolved.replace("action=stream", "action=snapshot")
         } else {
             String::new()
         };
         let _ = evt_tx.send(MoonrakerEvent::WebcamDiscovered {
             name: "Custom Camera".into(),
-            stream_url: custom_webcam_url.to_string(),
+            stream_url: resolved,
             snapshot_url: snap,
             flip_h: false,
             flip_v: false,

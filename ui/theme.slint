@@ -72,14 +72,17 @@ export global Theme {
         ? (scheme == 1 ? #705c61 : scheme == 2 ? #66758c : scheme == 3 ? #6e6456 : scheme == 4 ? #547065 : #59667b)
         : #8896aa;
 
-    // Instrument semantic colors
-    out property <color> extruder: scheme == 1 ? #ff5a36 : scheme == 2 ? #d08770 : scheme == 3 ? #fb923c : scheme == 4 ? #fb7185 : #ff6b4a;
-    out property <color> extruder-hi: scheme == 2 ? #ebcb8b : #ff9a62;
-    out property <color> bed: scheme == 2 ? #81a1c1 : scheme == 3 ? #2dd4bf : scheme == 4 ? #22d3ee : #38bdf8;
-    out property <color> bed-hi: scheme == 2 ? #88c0d0 : #7dd3fc;
-    out property <color> positive: scheme == 2 ? #a3be8c : #34d399;
-    out property <color> warning: #fbbf24;
-    out property <color> danger: #f43f5e;
+    // Instrument semantic colors (tuned for contrast in both dark and light modes)
+    out property <color> extruder: dark-mode
+        ? (scheme == 1 ? #ff5a36 : scheme == 2 ? #d08770 : scheme == 3 ? #fb923c : scheme == 4 ? #fb7185 : #ff6b4a)
+        : #c2410c;
+    out property <color> bed: dark-mode
+        ? (scheme == 2 ? #81a1c1 : scheme == 3 ? #2dd4bf : scheme == 4 ? #22d3ee : #38bdf8)
+        : #0284c7;
+    out property <color> bed-hi: dark-mode ? (scheme == 2 ? #88c0d0 : #7dd3fc) : #0369a1;
+    out property <color> positive: dark-mode ? (scheme == 2 ? #a3be8c : #34d399) : #059669;
+    out property <color> warning: dark-mode ? #fbbf24 : #b45309;
+    out property <color> danger: dark-mode ? #f43f5e : #e11d48;
 }
 
 export struct ExtraSensorItem {
@@ -114,11 +117,19 @@ export struct MmuGateItem {
     temp: int,
     endless-group: int,
     first-tool: int,
+    espooler: string,
 }
 
 export struct MmuSensorItem {
     name: string,
     triggered: bool,
+    enabled: bool,
+}
+
+export struct ActionPromptBtn {
+    label: string,
+    gcode: string,
+    color: string,
 }
 
 export struct GcodeFileItem {

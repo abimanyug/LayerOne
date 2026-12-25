@@ -36,6 +36,8 @@ pub fn detect_kde_theme() -> KdeThemeInfo {
 
     let mut section = String::new();
     let mut has_explicit_accent = false;
+    let mut has_window_bg = false;
+    let mut color_scheme_name = String::new();
     for raw_line in content.lines() {
         let line = raw_line.trim();
         if line.starts_with('[') && line.ends_with(']') {
@@ -53,6 +55,8 @@ pub fn detect_kde_theme() -> KdeThemeInfo {
                 info.accent_rgb = c;
                 has_explicit_accent = true;
             }
+        } else if section == "General" && key == "ColorScheme" {
+            color_scheme_name = val.to_string();
         } else if section == "Colors:Selection" && key == "BackgroundNormal" {
             if !has_explicit_accent {
                 if let Some(c) = parse_rgb_triplet(val) {
@@ -65,7 +69,16 @@ pub fn detect_kde_theme() -> KdeThemeInfo {
                     + 0.7152 * (g as f32 / 255.0)
                     + 0.0722 * (b as f32 / 255.0);
                 info.is_dark = lum < 0.5;
+                has_window_bg = true;
             }
+        }
+    }
+    if !has_window_bg && !color_scheme_name.is_empty() {
+        let lower = color_scheme_name.to_lowercase();
+        if lower.contains("light") {
+            info.is_dark = false;
+        } else if lower.contains("dark") {
+            info.is_dark = true;
         }
     }
 
@@ -83,23 +96,30 @@ fn parse_rgb_triplet(s: &str) -> Option<[u8; 3]> {
     Some([r, g, b])
 }
 
-/// Sends a native KDE Plasma notification over org.freedesktop.Notifications.
+/// Sends a native KDE Plasma notification over org.freedesktop.Notifications
+/// using a single bounded worker thread so rapid alerts never spawn unbounded OS threads.
 pub fn send_notification(title: &str, body: &str, icon: &str, critical: bool) {
-    let title = title.to_string();
-    let body = body.to_string();
-    let icon = icon.to_string();
-    std::thread::spawn(move || {
-        let mut n = notify_rust::Notification::new();
-        n.appname("LayerOne")
-            .summary(&title)
-            .body(&body)
-            .icon(&icon)
-            .hint(notify_rust::Hint::DesktopEntry("org.kde.layerone".into()));
-        if critical {
-            n.urgency(notify_rust::Urgency::Critical);
-        }
-        let _ = n.show();
+    static TX: std::sync::OnceLock<std::sync::mpsc::SyncSender<(String, String, String, bool)>> =
+        std::sync::OnceLock::new();
+    let tx = TX.get_or_init(|| {
+        let (tx, rx) = std::sync::mpsc::sync_channel::<(String, String, String, bool)>(16);
+        std::thread::spawn(move || {
+            while let Ok((title, body, icon, critical)) = rx.recv() {
+                let mut n = notify_rust::Notification::new();
+                n.appname("LayerOne")
+                    .summary(&title)
+                    .body(&body)
+                    .icon(&icon)
+                    .hint(notify_rust::Hint::DesktopEntry("org.kde.layerone".into()));
+                if critical {
+                    n.urgency(notify_rust::Urgency::Critical);
+                }
+                let _ = n.show();
+            }
+        });
+        tx
     });
+    let _ = tx.try_send((title.to_string(), body.to_string(), icon.to_string(), critical));
 }
 
 #[derive(Debug, Clone)]
@@ -205,7 +225,9 @@ impl ksni::Tray for KlipperTray {
             StandardItem {
                 label: "Quit LayerOne".into(),
                 icon_name: "application-exit".into(),
-                activate: Box::new(|_| std::process::exit(0)),
+                activate: Box::new(|_| {
+                    let _ = slint::quit_event_loop();
+                }),
                 ..Default::default()
             }
             .into(),

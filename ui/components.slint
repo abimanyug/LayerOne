@@ -680,11 +680,12 @@ export component CircularJogDial inherits Rectangle {
             drop-shadow-color: homed-xy ? Theme.positive.with-alpha(0.30) : Theme.accent.with-alpha(0.30);
             animate background { duration: 120ms; }
 
+            property <bool> accent-is-light: (Theme.accent.red * 299 + Theme.accent.green * 587 + Theme.accent.blue * 114) > 165000;
             Text {
                 text: "XY";
                 font-size: 12px;
                 font-weight: 700;
-                color: ta-home.has-hover ? #ffffff : (homed-xy ? Theme.positive : Theme.accent);
+                color: ta-home.has-hover ? (accent-is-light ? #0b1018 : #ffffff) : (homed-xy ? Theme.positive : Theme.accent);
                 horizontal-alignment: center;
                 vertical-alignment: center;
             }
@@ -907,6 +908,8 @@ export component MmuSpoolCard inherits Rectangle {
     in property <color> legible-color: Theme.accent;
     in property <bool> active: false;
     in property <bool> loaded: false;
+    in property <int> filament-pos: 0;
+    in property <string> espooler: "";
     in property <int> temp: 200;
     in property <int> endless-group: 0;
     in property <bool> endless-spool-enabled: false;
@@ -958,6 +961,23 @@ export component MmuSpoolCard inherits Rectangle {
                 font-weight: 800;
                 color: Theme.text;
                 vertical-alignment: center;
+            }
+            if root.espooler != "" && root.espooler != "stopped": Rectangle {
+                horizontal-stretch: 0;
+                height: 18px;
+                border-radius: 999px;
+                y: (parent.height - self.height) / 2;
+                background: Theme.accent.with-alpha(0.18);
+                HorizontalLayout {
+                    padding-left: 6px; padding-right: 6px;
+                    Text {
+                        text: root.espooler == "assist" ? "ASSIST" : "REWIND";
+                        font-size: 8.5px;
+                        font-weight: 700;
+                        color: Theme.accent;
+                        vertical-alignment: center;
+                    }
+                }
             }
             Rectangle { horizontal-stretch: 1; }
             Rectangle {
@@ -1123,14 +1143,14 @@ export component MmuSpoolCard inherits Rectangle {
         VerticalLayout {
             spacing: 5px;
             ModernButton {
-                label: (root.active && root.loaded) ? ("Unload " + root.label) : ("Load " + root.label);
-                variant: (root.active && !root.loaded) ? "primary" : "tinted";
+                label: (root.active && root.filament-pos > 0) ? ("Unload " + root.label) : ("Load " + root.label);
+                variant: (root.active && root.filament-pos == 0) ? "primary" : "tinted";
                 tint: root.legible-color;
                 enabled: root.can-send;
                 pad-y: 6px;
                 font-sz: 11.5px;
                 clicked => {
-                    if (root.active && root.loaded) {
+                    if (root.active && root.filament-pos > 0) {
                         root.unload-gate();
                     } else {
                         root.load-gate();
@@ -1143,7 +1163,7 @@ export component MmuSpoolCard inherits Rectangle {
                     horizontal-stretch: 1;
                     label: "Select";
                     variant: "secondary";
-                    enabled: root.can-send;
+                    enabled: root.can-send && !root.active && !root.loaded;
                     pad-x: 5px; pad-y: 5px; font-sz: 10.5px;
                     clicked => { root.select-gate(); }
                 }

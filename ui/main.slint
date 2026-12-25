@@ -1,5 +1,6 @@
+import { ScrollView } from "std-widgets.slint";
 import {
-    Theme, ExtraSensorItem, ConsoleLineItem, MmuGateItem, MmuSensorItem,
+    Theme, ExtraSensorItem, ConsoleLineItem, MmuGateItem, MmuSensorItem, ActionPromptBtn,
     GcodeFileItem, ConfigTreeItem, ConfigCodeLine, PowerDeviceItem, ProfileItem,
     TtgMapItem, ExcludeObjectItem, ScrewTiltItem, ProbeSampleItem, CalStatusItem, OutputPinItem,
     ExtraFanItem, HistoryJobItem, UpdateItem, FilamentSensorItem, QueuedJobItem
@@ -12,7 +13,7 @@ import { MachinePageView } from "machine.slint";
 import { MmuPageView, MacrosPageView, FilesPageView, SettingsPageView } from "views.slint";
 
 export {
-    Theme, ExtraSensorItem, ConsoleLineItem, MmuGateItem, MmuSensorItem,
+    Theme, ExtraSensorItem, ConsoleLineItem, MmuGateItem, MmuSensorItem, ActionPromptBtn,
     GcodeFileItem, ConfigTreeItem, ConfigCodeLine, PowerDeviceItem, ProfileItem,
     TtgMapItem, ExcludeObjectItem, ScrewTiltItem, ProbeSampleItem, CalStatusItem, OutputPinItem,
     ExtraFanItem, HistoryJobItem, UpdateItem, FilamentSensorItem, QueuedJobItem
@@ -56,6 +57,7 @@ export component AppWindow inherits Window {
     in property <image> job-thumbnail;
     in property <string> print-state: "STANDBY";
     property <bool> is-printing: root.print-state == "PRINTING";
+    property <bool> print-active: root.print-state == "PRINTING" || root.print-state == "PAUSED";
     in property <color> state-color: Theme.text-muted;
     in property <float> progress: 0.0;
     in property <string> progress-pct: "0%";
@@ -101,12 +103,23 @@ export component AppWindow inherits Window {
     in property <bool> mmu-paused: false;
     in property <bool> mmu-locked: false;
     in property <bool> mmu-loaded: false;
+    in property <bool> mmu-sync-drive: false;
     in property <bool> mmu-busy: false;
     in property <string> mmu-activity-str: "";
     in property <string> mmu-pause-reason: "";
     in property <string> mmu-pause-hint: "";
+    in property <string> mmu-pause-countdown: "";
     in property <string> mmu-feedback-str: "";
     in property <int> mmu-feedback-kind: 0;
+
+    // Interactive Klipper action:prompt_* dialog
+    in-out property <bool> prompt-visible: false;
+    in property <string> prompt-title: "";
+    in property <string> prompt-body: "";
+    in property <[ActionPromptBtn]> prompt-buttons: [];
+    in property <[ActionPromptBtn]> prompt-footer-buttons: [];
+    callback prompt-action(string);
+    callback prompt-dismiss();
     in property <string> mmu-unit-name: "Happy Hare v4 MMU";
     in property <string> mmu-tool-badge: "NONE";
     in property <color> mmu-active-color: Theme.accent;
@@ -430,11 +443,16 @@ export component AppWindow inherits Window {
             overlay-keys.focus();
         }
     }
+    changed prompt-visible => {
+        if prompt-visible {
+            overlay-keys.focus();
+        }
+    }
 
-    // Persistent top-level Escape key handler for all modal overlays & fullscreen camera
+    // Top-level Escape key handler wrapping the entire window so Escape bubbles from focused modal inputs
     overlay-keys := FocusScope {
-        width: 0px;
-        height: 0px;
+        width: parent.width;
+        height: parent.height;
         key-pressed(ev) => {
             if ev.text == Key.Escape {
                 if root.modal-visible {
@@ -453,10 +471,13 @@ export component AppWindow inherits Window {
                     root.mmu-fix-modal-visible = false;
                     return accept;
                 }
+                if root.prompt-visible {
+                    root.prompt-dismiss();
+                    return accept;
+                }
             }
             return reject;
         }
-    }
 
     if show-setup: SetupScreen {
         width: parent.width;
@@ -543,18 +564,19 @@ export component AppWindow inherits Window {
                 HorizontalLayout {
                     spacing: 6px;
                     if save-config-pending: ModernButton {
+                        horizontal-stretch: 0;
                         height: 28px;
                         label: "Save Config";
                         variant: "tinted";
                         tint: Theme.warning;
-                        enabled: !root.is-printing;
+                        enabled: !root.print-active;
                         pad-x: 11px; pad-y: 0px;
                         y: (parent.height - self.height) / 2;
                         clicked => { root.request-save-config(); }
                     }
-                    ModernButton { height: 28px; label: "Cooldown"; variant: "secondary"; enabled: !root.is-printing; pad-y: 0px; y: (parent.height - self.height) / 2; clicked => { root.cooldown(); } }
-                    ModernButton { height: 28px; label: "Restart FW"; variant: "secondary"; enabled: !root.is-printing; pad-y: 0px; y: (parent.height - self.height) / 2; clicked => { root.firmware-restart(); } }
-                    ModernButton { height: 28px; label: "E-STOP"; variant: "danger-solid"; pad-x: 14px; pad-y: 0px; y: (parent.height - self.height) / 2; clicked => { root.request-estop(); } }
+                    ModernButton { horizontal-stretch: 0; height: 28px; label: "Cooldown"; variant: "secondary"; enabled: !root.print-active; pad-y: 0px; y: (parent.height - self.height) / 2; clicked => { root.cooldown(); } }
+                    ModernButton { horizontal-stretch: 0; height: 28px; label: "Restart FW"; variant: "secondary"; enabled: !root.print-active; pad-y: 0px; y: (parent.height - self.height) / 2; clicked => { root.firmware-restart(); } }
+                    ModernButton { horizontal-stretch: 0; height: 28px; label: "E-STOP"; variant: "danger-solid"; pad-x: 14px; pad-y: 0px; y: (parent.height - self.height) / 2; clicked => { root.request-estop(); } }
                 }
             }
         }
@@ -598,6 +620,7 @@ export component AppWindow inherits Window {
                 qgl-applied: root.qgl-applied;
                 has-shaketune: root.has-shaketune;
                 is-printing: root.is-printing;
+                print-active: root.print-active;
                 mmu-can-send: root.mmu-can-send;
                 z-offset-str: root.z-offset-str;
                 fan-pct <=> root.fan-pct;
@@ -617,6 +640,7 @@ export component AppWindow inherits Window {
                 mmu-busy: root.mmu-busy;
                 mmu-activity-str: root.mmu-activity-str;
                 mmu-pause-reason: root.mmu-pause-reason;
+                mmu-pause-countdown: root.mmu-pause-countdown;
                 mmu-tool-badge: root.mmu-tool-badge;
                 mmu-active-color: root.mmu-active-color;
                 mmu-swatch-color: root.mmu-swatch-color;
@@ -697,6 +721,7 @@ export component AppWindow inherits Window {
                 paused: root.mmu-paused;
                 locked: root.mmu-locked;
                 loaded: root.mmu-loaded;
+                sync-drive: root.mmu-sync-drive;
                 busy: root.mmu-busy;
                 activity-str: root.mmu-activity-str;
                 print-state: root.print-state;
@@ -704,6 +729,7 @@ export component AppWindow inherits Window {
                 can-extrude: root.can-extrude;
                 pause-reason: root.mmu-pause-reason;
                 pause-hint: root.mmu-pause-hint;
+                pause-countdown: root.mmu-pause-countdown;
                 feedback-str: root.mmu-feedback-str;
                 feedback-kind: root.mmu-feedback-kind;
                 endless-spool <=> root.mmu-endless-spool;
@@ -765,7 +791,7 @@ export component AppWindow inherits Window {
                 has-qgl: root.has-qgl;
                 qgl-applied: root.qgl-applied;
                 has-shaketune: root.has-shaketune;
-                is-printing: root.is-printing;
+                is-printing: root.print-active;
                 probe-present: root.probe-present;
                 probe-label: root.probe-label;
                 probe-kind: root.probe-kind;
@@ -878,7 +904,7 @@ export component AppWindow inherits Window {
                 height: parent.height;
                 sub-tab <=> root.machine-sub-tab;
                 cpu-pct: root.cpu-pct;
-                is-printing: root.is-printing;
+                is-printing: root.print-active;
                 cpu-str: root.cpu-str;
                 mem-frac: root.mem-frac;
                 mem-str: root.mem-str;
@@ -954,6 +980,91 @@ export component AppWindow inherits Window {
         }
     }
 
+    // Klipper Interactive Action Prompt Modal (// action:prompt_*)
+    if prompt-visible: Rectangle {
+        width: parent.width;
+        height: parent.height;
+        background: #00000090;
+        TouchArea {
+            clicked => { root.prompt-dismiss(); }
+        }
+
+        SurfaceCard {
+            width: 480px;
+            height: min(parent.height - 48px, pcol.preferred-height);
+            x: (parent.width - self.width) / 2;
+            y: (parent.height - self.height) / 2;
+            TouchArea {}
+
+            pcol := VerticalLayout {
+                padding: 22px;
+                spacing: 14px;
+
+                HorizontalLayout {
+                    spacing: 10px;
+                    Text {
+                        horizontal-stretch: 1;
+                        text: root.prompt-title != "" ? root.prompt-title : "Klipper Prompt";
+                        font-size: 16.5px;
+                        font-weight: 700;
+                        color: Theme.text;
+                        vertical-alignment: center;
+                        wrap: word-wrap;
+                    }
+                    ModernButton {
+                        horizontal-stretch: 0;
+                        label: "✕";
+                        variant: "secondary";
+                        pad-x: 9px; pad-y: 4px; font-sz: 12px;
+                        clicked => { root.prompt-dismiss(); }
+                    }
+                }
+
+                ScrollView {
+                    vertical-stretch: 1;
+                    VerticalLayout {
+                        spacing: 10px;
+                        alignment: start;
+                        if root.prompt-body != "": Text {
+                            text: root.prompt-body;
+                            font-size: 13px;
+                            color: Theme.text-muted;
+                            wrap: word-wrap;
+                        }
+                        if root.prompt-buttons.length > 0: VerticalLayout {
+                            spacing: 7px;
+                            for btn in root.prompt-buttons: ModernButton {
+                                label: btn.label;
+                                variant: btn.color == "primary" ? "primary"
+                                    : btn.color == "error" ? "danger-solid"
+                                    : (btn.color == "warning" || btn.color == "info") ? "tinted"
+                                    : "secondary";
+                                tint: btn.color == "warning" ? Theme.warning : Theme.accent;
+                                pad-y: 8px;
+                                clicked => { root.prompt-action(btn.gcode); }
+                            }
+                        }
+                    }
+                }
+
+                if root.prompt-footer-buttons.length > 0: HorizontalLayout {
+                    spacing: 8px;
+                    alignment: end;
+                    for btn in root.prompt-footer-buttons: ModernButton {
+                        label: btn.label;
+                        variant: btn.color == "primary" ? "primary"
+                            : btn.color == "error" ? "danger-solid"
+                            : (btn.color == "warning" || btn.color == "info") ? "tinted"
+                            : "secondary";
+                        tint: btn.color == "warning" ? Theme.warning : Theme.accent;
+                        pad-x: 14px; pad-y: 7px;
+                        clicked => { root.prompt-action(btn.gcode); }
+                    }
+                }
+            }
+        }
+    }
+
     // Happy Hare v4 Fix MMU State Modal (sync Happy Hare with physical filament state)
     if mmu-fix-modal-visible: Rectangle {
         width: parent.width;
@@ -1000,7 +1111,7 @@ export component AppWindow inherits Window {
                 VerticalLayout {
                     spacing: 6px;
                     Text { text: "1. SELECT GATE"; font-size: 10px; font-weight: 700; letter-spacing: 0.7px; color: Theme.text-muted; }
-                    HorizontalLayout {
+                    if root.mmu-gates.length <= 5: HorizontalLayout {
                         spacing: 6px;
                         for g in root.mmu-gates: ModernButton {
                             horizontal-stretch: 1;
@@ -1011,6 +1122,23 @@ export component AppWindow inherits Window {
                             pad-y: 7px;
                             font-sz: 12px;
                             clicked => { root.mmu-fix-gate = g.index; }
+                        }
+                    }
+                    if root.mmu-gates.length > 5: ScrollView {
+                        height: 40px;
+                        HorizontalLayout {
+                            spacing: 6px;
+                            alignment: start;
+                            for g in root.mmu-gates: ModernButton {
+                                width: 64px;
+                                label: g.label;
+                                variant: root.mmu-fix-gate == g.index ? "primary" : "tinted";
+                                tint: g.legible-color;
+                                pad-x: 6px;
+                                pad-y: 7px;
+                                font-sz: 12px;
+                                clicked => { root.mmu-fix-gate = g.index; }
+                            }
                         }
                     }
                 }
@@ -1027,6 +1155,7 @@ export component AppWindow inherits Window {
                             label: "Mark Unloaded";
                             variant: "tinted";
                             tint: Theme.warning;
+                            enabled: root.mmu-can-send && !root.mmu-busy;
                             pad-y: 9px;
                             clicked => {
                                 root.send-gcode("MMU_RECOVER LOADED=0 GATE=" + root.mmu-fix-gate);
@@ -1038,6 +1167,7 @@ export component AppWindow inherits Window {
                             label: "Mark Loaded (G" + root.mmu-fix-gate + ")";
                             variant: "tinted";
                             tint: Theme.positive;
+                            enabled: root.mmu-can-send && !root.mmu-busy;
                             pad-y: 9px;
                             clicked => {
                                 root.send-gcode("MMU_RECOVER LOADED=1 GATE=" + root.mmu-fix-gate);
@@ -1049,6 +1179,7 @@ export component AppWindow inherits Window {
                     ModernButton {
                         label: "Auto-Detect State via Sensors (MMU_RECOVER)";
                         variant: "secondary";
+                        enabled: root.mmu-can-send && !root.mmu-busy;
                         pad-y: 8px;
                         clicked => {
                             root.send-gcode("MMU_RECOVER");
@@ -1067,25 +1198,37 @@ export component AppWindow inherits Window {
                             horizontal-stretch: 1;
                             label: "MMU Motors Off";
                             variant: "secondary";
+                            enabled: root.mmu-can-send && !root.mmu-busy;
                             pad-y: 6px;
                             font-sz: 11.5px;
                             clicked => { root.send-gcode("MMU_MOTORS_OFF"); }
                         }
                         ModernButton {
                             horizontal-stretch: 1;
-                            label: "Check Gate " + root.mmu-fix-gate;
+                            label: "Preload G" + root.mmu-fix-gate;
                             variant: "secondary";
+                            enabled: root.mmu-can-send && !root.mmu-busy;
                             pad-y: 6px;
                             font-sz: 11.5px;
-                            clicked => { root.send-gcode("MMU_CHECK_GATE GATE=" + root.mmu-fix-gate); }
+                            clicked => { root.send-gcode("MMU_PRELOAD GATE=" + root.mmu-fix-gate); }
                         }
                         ModernButton {
                             horizontal-stretch: 1;
-                            label: "Home MMU";
+                            label: "Eject G" + root.mmu-fix-gate;
                             variant: "secondary";
+                            enabled: root.mmu-can-send && !root.mmu-busy;
                             pad-y: 6px;
                             font-sz: 11.5px;
-                            clicked => { root.send-gcode("MMU_HOME"); }
+                            clicked => { root.send-gcode("MMU_EJECT GATE=" + root.mmu-fix-gate); }
+                        }
+                        ModernButton {
+                            horizontal-stretch: 1;
+                            label: "Check G" + root.mmu-fix-gate;
+                            variant: "secondary";
+                            enabled: root.mmu-can-send && !root.mmu-busy;
+                            pad-y: 6px;
+                            font-sz: 11.5px;
+                            clicked => { root.send-gcode("MMU_CHECK_GATE GATE=" + root.mmu-fix-gate); }
                         }
                     }
                 }
@@ -1231,7 +1374,7 @@ export component AppWindow inherits Window {
                             width: 26px; height: 26px; border-radius: 13px;
                             background: sw.col;
                             border-width: root.gate-edit-color-hex == sw.hex ? 2.5px : 1px;
-                            border-color: root.gate-edit-color-hex == sw.hex ? Theme.accent : #ffffff44;
+                            border-color: root.gate-edit-color-hex == sw.hex ? Theme.accent : Theme.border-strong;
                             TouchArea {
                                 mouse-cursor: pointer;
                                 clicked => {
@@ -1265,7 +1408,7 @@ export component AppWindow inherits Window {
                             width: 26px; height: 26px; border-radius: 13px;
                             background: sw.col;
                             border-width: root.gate-edit-color-hex == sw.hex ? 2.5px : 1px;
-                            border-color: root.gate-edit-color-hex == sw.hex ? Theme.accent : #ffffff44;
+                            border-color: root.gate-edit-color-hex == sw.hex ? Theme.accent : Theme.border-strong;
                             TouchArea {
                                 mouse-cursor: pointer;
                                 clicked => {
@@ -1296,50 +1439,39 @@ export component AppWindow inherits Window {
         TouchArea {
             clicked => { root.cam-fullscreen = false; }
         }
-        FocusScope {
-            width: parent.width;
-            height: parent.height;
-            key-pressed(ev) => {
-                if ev.text == Key.Escape {
-                    root.cam-fullscreen = false;
-                    return accept;
-                }
-                return reject;
-            }
-            Image {
-                x: 24px;
-                y: 24px;
-                width: parent.width - 48px;
-                height: parent.height - 48px;
-                source: root.cam-image;
-                image-fit: contain;
-            }
-            HorizontalLayout {
-                x: 28px; y: 20px;
-                width: parent.width - 56px;
-                height: 30px;
-                spacing: 8px;
-                Rectangle {
-                    border-radius: 999px;
-                    background: #090c12dd;
-                    border-width: 1px;
-                    border-color: #ffffff28;
-                    HorizontalLayout {
-                        padding-left: 12px; padding-right: 12px;
-                        Text {
-                            text: root.cam-fps-str != "" ? (root.webcam-name + " · " + root.cam-fps-str) : root.webcam-name;
-                            font-size: 11.5px; font-weight: 700; color: #f1f5fb; vertical-alignment: center;
-                        }
+        Image {
+            x: 24px;
+            y: 24px;
+            width: parent.width - 48px;
+            height: parent.height - 48px;
+            source: root.cam-image;
+            image-fit: contain;
+        }
+        HorizontalLayout {
+            x: 28px; y: 20px;
+            width: parent.width - 56px;
+            height: 30px;
+            spacing: 8px;
+            Rectangle {
+                border-radius: 999px;
+                background: #090c12dd;
+                border-width: 1px;
+                border-color: #ffffff28;
+                HorizontalLayout {
+                    padding-left: 12px; padding-right: 12px;
+                    Text {
+                        text: root.cam-fps-str != "" ? (root.webcam-name + " · " + root.cam-fps-str) : root.webcam-name;
+                        font-size: 11.5px; font-weight: 700; color: #f1f5fb; vertical-alignment: center;
                     }
                 }
-                Rectangle { horizontal-stretch: 1; }
-                ModernButton {
-                    height: 30px;
-                    label: "✕ Close (Esc)";
-                    variant: "secondary";
-                    pad-x: 12px; pad-y: 0px; font-sz: 11.5px;
-                    clicked => { root.cam-fullscreen = false; }
-                }
+            }
+            Rectangle { horizontal-stretch: 1; }
+            ModernButton {
+                height: 30px;
+                label: "✕ Close (Esc)";
+                variant: "secondary";
+                pad-x: 12px; pad-y: 0px; font-sz: 11.5px;
+                clicked => { root.cam-fullscreen = false; }
             }
         }
     }
@@ -1351,17 +1483,6 @@ export component AppWindow inherits Window {
         background: #00000088;
         TouchArea {
             clicked => { root.modal-dismiss(); }
-        }
-        FocusScope {
-            width: parent.width;
-            height: parent.height;
-            key-pressed(ev) => {
-                if ev.text == Key.Escape {
-                    root.modal-dismiss();
-                    return accept;
-                }
-                return reject;
-            }
         }
 
         SurfaceCard {
@@ -1407,4 +1528,5 @@ export component AppWindow inherits Window {
             vertical-alignment: center;
         }
     }
+    } // overlay-keys
 }

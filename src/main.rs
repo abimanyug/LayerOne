@@ -29,7 +29,11 @@ struct Cli {
 
 fn main() -> Result<(), slint::PlatformError> {
     let cli = Cli::parse();
-    app::run(cli.setup, cli.url)
+    let url = cli
+        .url
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty());
+    app::run(cli.setup, url)
 }
 
 #[cfg(test)]
@@ -337,9 +341,74 @@ mod tests {
         assert_eq!(cur, 11);
 
         let mut mmu = state::MmuState::default();
+        mmu.filament_pos = 6;
+        assert_eq!(mmu.filament_pos_label(), "At Extruder Gear");
+        mmu.filament_pos = 7;
+        assert_eq!(mmu.filament_pos_label(), "Past Extruder Gear");
         mmu.filament_pos = 8;
         assert_eq!(mmu.filament_pos_label(), "Homed Toolhead");
         mmu.filament_pos = 10;
         assert_eq!(mmu.filament_pos_label(), "Loaded (Nozzle)");
+    }
+
+    #[test]
+    fn parses_klipper_action_prompt_lifecycle() {
+        let mut p = state::ActionPromptState::default();
+        assert!(!p.apply_line("// normal response"));
+        assert!(p.apply_line("// action:prompt_begin MMU Recovery"));
+        assert!(p.apply_line("// action:prompt_text Clear jam and choose an action"));
+        assert!(p.apply_line("// action:prompt_button Unlock|MMU_UNLOCK|primary"));
+        assert!(p.apply_line("// action:prompt_footer_button Resume|RESUME|info"));
+        assert!(!p.visible);
+        assert!(p.apply_line("// action:prompt_show"));
+        assert!(p.visible);
+        assert_eq!(p.title, "MMU Recovery");
+        assert_eq!(p.texts, vec!["Clear jam and choose an action"]);
+        assert_eq!(p.buttons.len(), 1);
+        assert_eq!(p.buttons[0].gcode, "MMU_UNLOCK");
+        assert_eq!(p.footer_buttons.len(), 1);
+        assert_eq!(p.footer_buttons[0].gcode, "RESUME");
+        assert!(p.apply_line("// action:prompt_end"));
+        assert!(!p.visible);
+    }
+
+    #[test]
+    fn handles_happy_hare_v4_print_state_disabled_sensors_and_multi_unit() {
+        let mut mmu = state::MmuState::default();
+        app::parse_mmu_machine_patch(
+            &mut mmu,
+            &serde_json::json!({
+                "happy_hare_version": "4.2.0",
+                "unit_0": { "display_name": "PicoMMU" },
+                "unit_1": { "display_name": "BoxTurtle" }
+            }),
+        );
+        app::parse_mmu_patch(
+            &mut mmu,
+            &serde_json::json!({
+                "enabled": true,
+                "unit": 1,
+                "print_state": "pause_locked",
+                "is_paused": false,
+                "is_locked": false,
+                "filament_position": -100.0,
+                "filament_position_live": -42.5,
+                "sync_mode": 1,
+                "espooler": ["assist", "stopped"],
+                "sensors": {
+                    "mmu_gate": true,
+                    "mmu_pre_gate": null
+                }
+            }),
+        );
+        assert_eq!(mmu.current_unit, "BoxTurtle");
+        assert!(mmu.is_effectively_paused());
+        assert!(mmu.is_effectively_locked());
+        assert!((mmu.effective_position_mm() - (-42.5)).abs() < 0.01);
+        assert!(mmu.sync_drive);
+        assert_eq!(mmu.espooler[0], "assist");
+        assert_eq!(mmu.sensors.len(), 2);
+        assert!(mmu.sensors.iter().any(|(n, s)| n == "mmu_gate" && *s == Some(true)));
+        assert!(mmu.sensors.iter().any(|(n, s)| n == "mmu_pre_gate" && s.is_none()));
     }
 }

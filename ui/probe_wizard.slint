@@ -36,14 +36,16 @@ component StepDot inherits Rectangle {
             height: 20px;
             border-radius: 10px;
             y: (parent.height - self.height) / 2;
-            background: done ? Theme.positive
+            property <color> dot-bg: done ? Theme.positive
                 : active ? Theme.accent
                 : Theme.card-elevated;
+            property <bool> dot-is-light: (dot-bg.red * 299 + dot-bg.green * 587 + dot-bg.blue * 114) > 165000;
+            background: dot-bg;
             Text {
                 text: done ? "✓" : (num + "");
                 font-size: 10.5px;
                 font-weight: 800;
-                color: (done || active) ? #ffffff : Theme.text-muted;
+                color: (done || active) ? (dot-is-light ? #0b1018 : #ffffff) : Theme.text-muted;
                 horizontal-alignment: center;
                 vertical-alignment: center;
             }
@@ -493,7 +495,7 @@ export component ProbeCalibrationStudio inherits SurfaceCard {
                         font-size: 8.5px;
                         font-weight: 700;
                         letter-spacing: 0.6px;
-                        color: #ffffff;
+                        color: Theme.dark-mode ? #ffffff : Theme.text;
                         horizontal-alignment: center;
                         vertical-alignment: center;
                     }

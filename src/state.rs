@@ -338,6 +338,113 @@ pub struct ConsoleLine {
     pub custom_rgb: Option<[u8; 3]>,
 }
 
+/// Interactive Klipper `// action:prompt_*` button.
+#[derive(Debug, Clone)]
+pub struct ActionPromptButton {
+    pub label: String,
+    pub gcode: String,
+    pub color: String, // "primary" | "secondary" | "info" | "warning" | "error" | ""
+}
+
+/// Interactive Klipper `// action:prompt_*` dialog state (used by Happy Hare v4 & macros).
+#[derive(Debug, Clone, Default)]
+pub struct ActionPromptState {
+    pub visible: bool,
+    pub title: String,
+    pub texts: Vec<String>,
+    pub buttons: Vec<ActionPromptButton>,
+    pub footer_buttons: Vec<ActionPromptButton>,
+}
+
+impl ActionPromptState {
+    pub fn clear(&mut self) {
+        self.visible = false;
+        self.title.clear();
+        self.texts.clear();
+        self.buttons.clear();
+        self.footer_buttons.clear();
+    }
+
+    /// Parses a Klipper `// action:prompt_*` line. Returns `true` if consumed.
+    pub fn apply_line(&mut self, raw: &str) -> bool {
+        let trimmed = raw.trim();
+        let rest = trimmed
+            .strip_prefix("//")
+            .map(str::trim)
+            .unwrap_or(trimmed);
+        let Some(action) = rest.strip_prefix("action:") else {
+            return false;
+        };
+        let action = action.trim();
+        if !action.starts_with("prompt_") {
+            return false;
+        }
+        if let Some(title) = action.strip_prefix("prompt_begin") {
+            self.clear();
+            self.title = title.trim().to_string();
+            return true;
+        }
+        if let Some(txt) = action.strip_prefix("prompt_text ") {
+            let t = txt.trim();
+            if !t.is_empty() {
+                self.texts.push(t.to_string());
+            }
+            return true;
+        }
+        if let Some(spec) = action.strip_prefix("prompt_footer_button ") {
+            if let Some(btn) = Self::parse_button(spec.trim()) {
+                self.footer_buttons.push(btn);
+            }
+            return true;
+        }
+        if action == "prompt_button_group_start" || action == "prompt_button_group_end" {
+            return true;
+        }
+        if let Some(spec) = action.strip_prefix("prompt_button ") {
+            if let Some(btn) = Self::parse_button(spec.trim()) {
+                self.buttons.push(btn);
+            }
+            return true;
+        }
+        if action == "prompt_show" {
+            self.visible = true;
+            return true;
+        }
+        if action == "prompt_end" {
+            self.clear();
+            return true;
+        }
+        true
+    }
+
+    fn parse_button(spec: &str) -> Option<ActionPromptButton> {
+        if spec.is_empty() {
+            return None;
+        }
+        let mut parts = spec.split('|');
+        let label = parts.next()?.trim().to_string();
+        if label.is_empty() {
+            return None;
+        }
+        let gcode = parts
+            .next()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string)
+            .unwrap_or_else(|| label.clone());
+        let color = parts
+            .next()
+            .map(str::trim)
+            .unwrap_or("")
+            .to_lowercase();
+        Some(ActionPromptButton {
+            label,
+            gcode,
+            color,
+        })
+    }
+}
+
 /// Slicer-provided tool metadata from Happy Hare `slicer_tool_map.tools`.
 #[derive(Debug, Clone, Default)]
 pub struct SlicerToolInfo {
@@ -384,6 +491,7 @@ pub struct MmuState {
     pub filament: String, // "Loaded" | "Unloaded" | "Unknown"
     pub filament_pos: i32, // Happy Hare state machine 0..=10
     pub filament_position_mm: f32,
+    pub filament_position_live_mm: Option<f32>,
     pub bowden_progress: i32, // -1 idle, 0..=100
     pub action: String,       // "Idle" | "Loading" | "Unloading" | "Forming Tip" | "Heating" | ...
     pub is_homed: bool,
@@ -392,10 +500,14 @@ pub struct MmuState {
     pub print_state: String,
     pub reason_for_pause: String,
     pub pause_hint: String,
+    pub hotend_off_time: Option<f64>,
+    pub idle_timeout_time: Option<f64>,
+    pub sync_drive: bool,
     pub endless_spool_enabled: bool,
     pub num_toolchanges: u32,
     pub active_unit: i32,
     pub current_unit: String,
+    pub units: std::collections::HashMap<i32, String>,
     pub happy_hare_version: String,
     pub selector_grip: String,
     pub last_toolchange: String,
@@ -403,23 +515,25 @@ pub struct MmuState {
     pub has_blobifier: bool,
     pub has_cutter: bool,
     pub gates: Vec<MmuGate>,
+    pub espooler: Vec<String>,
     pub slicer_tools: std::collections::HashMap<usize, SlicerToolInfo>,
     pub slicer_total_toolchanges: Option<u32>,
     pub ttg_map: Vec<i32>,
-    pub sensors: Vec<(String, bool)>,
+    pub sensors: Vec<(String, Option<bool>)>, // Some(true)=triggered, Some(false)=clear, None=disabled
 }
 
 impl Default for MmuState {
     fn default() -> Self {
         Self {
             present: false,
-            enabled: false,
+            enabled: true,
             num_gates: 0,
             active_gate: -1,
             active_tool: -1,
             filament: "Unknown".into(),
             filament_pos: 0,
             filament_position_mm: 0.0,
+            filament_position_live_mm: None,
             bowden_progress: -1,
             action: "Idle".into(),
             is_homed: false,
@@ -428,10 +542,14 @@ impl Default for MmuState {
             print_state: String::new(),
             reason_for_pause: String::new(),
             pause_hint: String::new(),
+            hotend_off_time: None,
+            idle_timeout_time: None,
+            sync_drive: false,
             endless_spool_enabled: false,
             num_toolchanges: 0,
             active_unit: 0,
             current_unit: String::new(),
+            units: std::collections::HashMap::new(),
             happy_hare_version: String::new(),
             selector_grip: String::new(),
             last_toolchange: String::new(),
@@ -439,6 +557,7 @@ impl Default for MmuState {
             has_blobifier: false,
             has_cutter: false,
             gates: Vec::new(),
+            espooler: Vec::new(),
             slicer_tools: std::collections::HashMap::new(),
             slicer_total_toolchanges: None,
             ttg_map: Vec::new(),
@@ -448,6 +567,21 @@ impl Default for MmuState {
 }
 
 impl MmuState {
+    pub fn is_effectively_paused(&self) -> bool {
+        self.is_paused
+            || self.print_state == "paused"
+            || self.print_state == "pause_locked"
+    }
+
+    pub fn is_effectively_locked(&self) -> bool {
+        self.is_locked || self.print_state == "pause_locked"
+    }
+
+    pub fn effective_position_mm(&self) -> f32 {
+        self.filament_position_live_mm
+            .unwrap_or(self.filament_position_mm)
+    }
+
     pub fn filament_pos_label(&self) -> &'static str {
         match self.filament_pos {
             -1 => "Unknown",
@@ -457,8 +591,8 @@ impl MmuState {
             3 => "In Bowden",
             4 => "End Bowden",
             5 => "Homed Entry",
-            6 => "Homed Extruder",
-            7 => "Extruder Entry",
+            6 => "At Extruder Gear",
+            7 => "Past Extruder Gear",
             8 => "Homed Toolhead",
             9 => "In Extruder",
             10.. => "Loaded (Nozzle)",
@@ -476,7 +610,13 @@ impl MmuState {
             .tools_for_gate(gate_idx)
             .into_iter()
             .find_map(|t| self.slicer_tools.get(&t))
-            .or_else(|| self.slicer_tools.get(&gate_idx));
+            .or_else(|| {
+                if self.ttg_map.is_empty() {
+                    self.slicer_tools.get(&gate_idx)
+                } else {
+                    None
+                }
+            });
 
         let (has_color, color_rgb) = if g.has_color {
             (true, g.color_rgb)
@@ -629,6 +769,9 @@ pub struct PrinterState {
 
     // Happy Hare v4 MMU
     pub mmu: MmuState,
+    pub action_prompt: ActionPromptState,
+    pub klippy_eventtime: Option<f64>,
+    pub klippy_eventtime_at: Option<std::time::Instant>,
 
     // Collections
     pub console: VecDeque<ConsoleLine>,
@@ -749,6 +892,9 @@ impl Default for PrinterState {
             screws_tilt: Vec::new(),
             screws_tilt_error: false,
             mmu: MmuState::default(),
+            action_prompt: ActionPromptState::default(),
+            klippy_eventtime: None,
+            klippy_eventtime_at: None,
             console: VecDeque::new(),
             files: Vec::new(),
             config_files: Vec::new(),
@@ -798,6 +944,9 @@ impl PrinterState {
         self.bed_mesh = BedMeshState::default();
         self.exclude_object = ExcludeObjectState::default();
         self.mmu = MmuState::default();
+        self.action_prompt.clear();
+        self.klippy_eventtime = None;
+        self.klippy_eventtime_at = None;
         self.pin_configs.clear();
         self.screw_names.clear();
         self.rename_existing_macros.clear();
@@ -820,11 +969,31 @@ impl PrinterState {
         self.bed_min_temp = 0.0;
         self.bed_max_temp = 120.0;
         self.print_state = "standby".to_string();
+        self.idle_timeout_state = "Ready".to_string();
         self.filename.clear();
         self.display_message.clear();
         self.progress = 0.0;
         self.display_progress = 0.0;
         self.file_position = 0;
+        self.current_layer = 0;
+        self.total_layers = 0;
+        self.print_duration = 0.0;
+        self.total_duration = 0.0;
+        self.estimated_time = 0.0;
+        self.filament_used_mm = 0.0;
+        self.filament_total_mm = 0.0;
+        self.gcode_start_byte = 0;
+        self.gcode_end_byte = 0;
+        self.object_height = 0.0;
+        self.first_layer_height = 0.0;
+        self.layer_height = 0.0;
+        self.extruder_target = 0.0;
+        self.extruder_power = 0.0;
+        self.bed_target = 0.0;
+        self.bed_power = 0.0;
+        self.fan_speed = 0.0;
+        self.live_velocity = 0.0;
+        self.live_extruder_velocity = 0.0;
         self.thumbnail_bytes = None;
     }
 

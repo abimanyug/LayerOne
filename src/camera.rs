@@ -50,12 +50,13 @@ where
 
         let (jpg_tx, mut jpg_rx) = watch::channel::<Option<(Vec<u8>, &'static str)>>(None);
         let alive = Arc::new(AtomicBool::new(true));
+        let is_streaming = Arc::new(AtomicBool::new(false));
         let alive_dec = Arc::clone(&alive);
+        let is_streaming_dec = Arc::clone(&is_streaming);
         let on_frame_dec = Arc::clone(&on_frame);
         let on_status_dec = Arc::clone(&on_status);
 
         let decoder_task = tokio::spawn(async move {
-            let mut streaming_sent = false;
             let mut frames_in_sec: u32 = 0;
             let mut last_fps_tick = Instant::now();
             let current_fps = Arc::new(AtomicU32::new(0));
@@ -80,9 +81,8 @@ where
                             frames_in_sec = 0;
                             last_fps_tick = Instant::now();
                         }
-                        if !streaming_sent {
+                        if !is_streaming_dec.swap(true, Ordering::AcqRel) {
                             on_status_dec(CameraStatus::Streaming);
-                            streaming_sent = true;
                         }
                         on_frame_dec(buf, current_fps.load(Ordering::Relaxed), mode);
                     }
@@ -102,7 +102,7 @@ where
         let mut mjpeg_candidates = Vec::new();
         if !stream_url.is_empty() && !stream_url.to_lowercase().contains("snapshot") {
             if stream_url.to_lowercase().contains("webrtc") {
-                if let Some((prefix, _)) = stream_url.rsplit_once('/') {
+                if let Some((prefix, _)) = stream_url.trim_end_matches('/').rsplit_once('/') {
                     mjpeg_candidates.push(format!("{prefix}/?action=stream"));
                 }
             } else {
@@ -120,6 +120,8 @@ where
             snapshot_url
         } else if !snapshot_url.is_empty() && !snapshot_url.to_lowercase().contains("stream") {
             snapshot_url
+        } else if !stream_url.is_empty() && stream_url.to_lowercase().contains("snapshot") {
+            stream_url
         } else {
             String::new()
         };
@@ -132,6 +134,7 @@ where
             }
 
             if snap.is_empty() {
+                is_streaming.store(false, Ordering::Release);
                 on_status(CameraStatus::Error("Camera stream unavailable — retrying…".into()));
                 tokio::time::sleep(Duration::from_secs(3)).await;
                 continue;
@@ -162,6 +165,7 @@ where
                             Ok(Err(e)) => {
                                 consecutive_errs = consecutive_errs.saturating_add(1);
                                 if consecutive_errs == 1 || consecutive_errs % 10 == 0 {
+                                    is_streaming.store(false, Ordering::Release);
                                     on_status(CameraStatus::Error(e.to_string()));
                                 }
                                 let backoff = (250u64 * (1u64 << consecutive_errs.min(4))).min(4000);
@@ -170,6 +174,7 @@ where
                             Err(_) => {
                                 consecutive_errs = consecutive_errs.saturating_add(1);
                                 if consecutive_errs == 1 || consecutive_errs % 10 == 0 {
+                                    is_streaming.store(false, Ordering::Release);
                                     on_status(CameraStatus::Error("Snapshot timed out".into()));
                                 }
                                 let backoff = (250u64 * (1u64 << consecutive_errs.min(4))).min(4000);
@@ -180,6 +185,7 @@ where
                     Ok(Ok(resp)) => {
                         consecutive_errs = consecutive_errs.saturating_add(1);
                         if consecutive_errs == 1 || consecutive_errs % 10 == 0 {
+                            is_streaming.store(false, Ordering::Release);
                             on_status(CameraStatus::Error(format!("HTTP {}", resp.status())));
                         }
                         let backoff = (250u64 * (1u64 << consecutive_errs.min(4))).min(4000);
@@ -188,6 +194,7 @@ where
                     Ok(Err(e)) => {
                         consecutive_errs = consecutive_errs.saturating_add(1);
                         if consecutive_errs == 1 || consecutive_errs % 10 == 0 {
+                            is_streaming.store(false, Ordering::Release);
                             on_status(CameraStatus::Error(e.to_string()));
                         }
                         let backoff = (250u64 * (1u64 << consecutive_errs.min(4))).min(4000);
@@ -196,6 +203,7 @@ where
                     Err(_) => {
                         consecutive_errs = consecutive_errs.saturating_add(1);
                         if consecutive_errs == 1 || consecutive_errs % 10 == 0 {
+                            is_streaming.store(false, Ordering::Release);
                             on_status(CameraStatus::Error("Snapshot timed out".into()));
                         }
                         let backoff = (250u64 * (1u64 << consecutive_errs.min(4))).min(4000);
@@ -238,7 +246,7 @@ async fn try_mjpeg(
         let mut consume_to = 0usize;
 
         while let Some(start) = find_marker(&buf, 0xFF, 0xD8, scan_pos) {
-            if let Some(end) = find_marker(&buf, 0xFF, 0xD9, start + 2) {
+            if let Some(end) = find_jpeg_eoi(&buf, start) {
                 latest_range = Some((start, end + 2));
                 consume_to = end + 2;
                 scan_pos = end + 2;
@@ -261,6 +269,46 @@ async fn try_mjpeg(
     }
 
     Err("MJPEG stream ended".into())
+}
+
+/// Walks JPEG segment headers from SOI (`FF D8`) until Start-of-Scan (`FF DA`)
+/// before scanning for EOI (`FF D9`), avoiding false matches inside EXIF thumbnails.
+fn find_jpeg_eoi(buf: &[u8], soi: usize) -> Option<usize> {
+    let mut pos = soi + 2;
+    while pos + 1 < buf.len() {
+        if buf[pos] != 0xFF {
+            // Unexpected byte before SOS; fall back to plain EOI scan
+            return find_marker(buf, 0xFF, 0xD9, soi + 2);
+        }
+        // Skip fill 0xFF bytes
+        while pos < buf.len() && buf[pos] == 0xFF {
+            pos += 1;
+        }
+        if pos >= buf.len() {
+            return None;
+        }
+        let marker = buf[pos];
+        pos += 1;
+        match marker {
+            0xD9 => return Some(pos - 2), // EOI
+            0xDA => {
+                // Start of Scan: entropy-coded data follows until FF D9
+                return find_marker(buf, 0xFF, 0xD9, pos);
+            }
+            0x00 | 0x01 | 0xD0..=0xD8 => continue, // Standalone markers
+            _ => {
+                if pos + 1 >= buf.len() {
+                    return None;
+                }
+                let seg_len = u16::from_be_bytes([buf[pos], buf[pos + 1]]) as usize;
+                if seg_len < 2 || pos + seg_len > buf.len() {
+                    return None;
+                }
+                pos += seg_len;
+            }
+        }
+    }
+    None
 }
 
 fn find_marker(buf: &[u8], b0: u8, b1: u8, from: usize) -> Option<usize> {

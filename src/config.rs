@@ -9,6 +9,8 @@ pub struct PrinterProfile {
     pub url: String,
     pub api_key: String,
     pub webcam_url: String,
+    #[serde(default)]
+    pub console_cleared_at: f64,
 }
 
 impl Default for PrinterProfile {
@@ -19,6 +21,7 @@ impl Default for PrinterProfile {
             url: "http://mainsailos.local".to_string(),
             api_key: String::new(),
             webcam_url: String::new(),
+            console_cleared_at: 0.0,
         }
     }
 }
@@ -131,10 +134,6 @@ impl AppConfig {
             .join("config.json")
     }
 
-    pub fn exists() -> bool {
-        Self::config_path().exists()
-    }
-
     pub fn load() -> Self {
         let path = Self::config_path();
         if let Ok(content) = fs::read_to_string(&path) {
@@ -157,7 +156,13 @@ impl AppConfig {
             let _ = fs::create_dir_all(parent);
         }
         if let Ok(json) = serde_json::to_string_pretty(self) {
-            let _ = fs::write(path, json);
+            let tmp = path.with_extension("json.tmp");
+            if fs::write(&tmp, &json).is_ok() {
+                if fs::rename(&tmp, &path).is_err() {
+                    let _ = fs::write(&path, json);
+                    let _ = fs::remove_file(&tmp);
+                }
+            }
         }
     }
 
@@ -166,7 +171,8 @@ impl AppConfig {
             .iter()
             .find(|p| p.id == self.active_profile_id)
             .cloned()
-            .unwrap_or_else(|| self.profiles[0].clone())
+            .or_else(|| self.profiles.first().cloned())
+            .unwrap_or_default()
     }
 
     pub fn normalize_url(raw: &str) -> String {
@@ -174,7 +180,8 @@ impl AppConfig {
         if trimmed.is_empty() {
             return "http://mainsailos.local".to_string();
         }
-        if trimmed.starts_with("http://") || trimmed.starts_with("https://") {
+        let lower = trimmed.to_ascii_lowercase();
+        if lower.starts_with("http://") || lower.starts_with("https://") {
             trimmed.to_string()
         } else {
             format!("http://{trimmed}")

@@ -72,6 +72,7 @@ struct Controller {
     console_history: Vec<String>,
     console_hist_idx: Option<usize>,
     hide_temp_spam: bool,
+    last_gcode_store_ts: f64,
     ttg_draft: Vec<i32>,
     mmu_busy_label: Option<String>,
     mmu_busy_cmd: Option<String>,
@@ -156,6 +157,7 @@ impl Controller {
         self.config_line_count = 0;
         self.config_dirty = false;
         self.ttg_draft.clear();
+        self.last_gcode_store_ts = 0.0;
         self.mmu_busy_label = None;
         self.mmu_busy_cmd = None;
         self.mmu_feedback_text.clear();
@@ -173,6 +175,10 @@ impl Controller {
         win.set_config_files(ModelRc::new(VecModel::from(Vec::new())));
         win.set_config_dirty(false);
         win.set_config_busy(false);
+        win.set_config_edit_mode(false);
+        win.set_mmu_fix_modal_visible(false);
+        win.set_mesh_hover_str("".into());
+        self.hm_opts.hover_uv = None;
         win.set_config_status_str("".into());
         win.set_files(ModelRc::new(VecModel::from(Vec::new())));
         win.set_cam_live(false);
@@ -373,7 +379,7 @@ impl Controller {
         // Top bar status dot
         let dot_col = match &st.connection {
             ConnectionState::Connected => {
-                if st.mmu.is_paused {
+                if st.mmu.is_effectively_paused() {
                     Color::from_rgb_u8(244, 63, 94)
                 } else if st.klippy_state == "ready" {
                     Color::from_rgb_u8(52, 211, 153)
@@ -494,11 +500,18 @@ impl Controller {
         win.set_is_homed(!st.homed_axes.is_empty());
         win.set_steppers_enabled(st.steppers_enabled);
         win.set_can_extrude(st.can_extrude);
-        let mmu_locked = st.mmu.is_locked || st.mmu.print_state == "pause_locked";
-        let mmu_paused_or_print_paused = st.print_state == "paused" || st.mmu.is_paused;
+        let mmu_locked = st.mmu.is_effectively_locked();
+        let mmu_paused_or_print_paused =
+            st.print_state == "paused" || st.mmu.is_effectively_paused();
+        let mmu_action_active =
+            !st.mmu.action.is_empty() && !st.mmu.action.eq_ignore_ascii_case("idle");
+        let mmu_busy_now = self.mmu_busy_label.is_some() || mmu_action_active;
         win.set_mmu_can_send(
-            st.klippy_state == "ready"
+            st.connection.is_connected()
+                && st.klippy_state == "ready"
+                && st.mmu.enabled
                 && !mmu_locked
+                && !mmu_busy_now
                 && (mmu_paused_or_print_paused
                     || (st.print_state != "printing" && st.idle_timeout_state != "Printing")),
         );
@@ -638,7 +651,8 @@ impl Controller {
         if !mmu.present && win.get_active_page() == 1 {
             win.set_active_page(0);
         }
-        let mmu_locked = mmu.is_locked || mmu.print_state == "pause_locked";
+        let mmu_locked = mmu.is_effectively_locked();
+        let mmu_paused = mmu.is_effectively_paused();
         let mmu_action_active = !mmu.action.is_empty() && !mmu.action.eq_ignore_ascii_case("idle");
         let mmu_busy = self.mmu_busy_label.is_some() || mmu_action_active;
         let mmu_activity_str = if mmu.action.eq_ignore_ascii_case("heating") {
@@ -653,18 +667,73 @@ impl Controller {
         } else {
             String::new()
         };
-        win.set_mmu_paused(mmu.is_paused);
+        win.set_mmu_paused(mmu_paused);
         win.set_mmu_locked(mmu_locked);
         win.set_mmu_loaded(mmu.filament.eq_ignore_ascii_case("loaded"));
+        win.set_mmu_sync_drive(mmu.sync_drive);
         win.set_mmu_busy(mmu_busy);
         win.set_mmu_activity_str(mmu_activity_str.into());
         win.set_mmu_pause_reason(mmu.reason_for_pause.clone().into());
         win.set_mmu_pause_hint(mmu.pause_hint.clone().into());
+
+        // Live pause heater-off & idle-timeout countdowns (from Klipper eventtime)
+        let now_et = match (st.klippy_eventtime, st.klippy_eventtime_at) {
+            (Some(et), Some(at)) => Some(et + at.elapsed().as_secs_f64()),
+            _ => None,
+        };
+        let mut cd_parts: Vec<String> = Vec::new();
+        if mmu_paused {
+            if let (Some(now), Some(off)) = (now_et, mmu.hotend_off_time) {
+                let rem = off - now;
+                if rem > 1.0 {
+                    cd_parts.push(format!("Heater off in {}", format_duration(rem)));
+                }
+            }
+            if let (Some(now), Some(idle)) = (now_et, mmu.idle_timeout_time) {
+                let rem = idle - now;
+                if rem > 1.0 {
+                    cd_parts.push(format!("Idle timeout in {}", format_duration(rem)));
+                }
+            }
+        }
+        win.set_mmu_pause_countdown(cd_parts.join("  ·  ").into());
+
         win.set_mmu_feedback_str(self.mmu_feedback_text.clone().into());
         win.set_mmu_feedback_kind(self.mmu_feedback_kind);
         if !win.get_mmu_fix_modal_visible() && mmu.active_gate >= 0 {
             win.set_mmu_fix_gate(mmu.active_gate);
         }
+
+        // Interactive Klipper action:prompt_* dialog
+        win.set_prompt_visible(st.action_prompt.visible);
+        win.set_prompt_title(st.action_prompt.title.clone().into());
+        win.set_prompt_body(st.action_prompt.texts.join("\n").into());
+        let p_btns: Vec<ActionPromptBtn> = st
+            .action_prompt
+            .buttons
+            .iter()
+            .map(|b| ActionPromptBtn {
+                label: b.label.clone().into(),
+                gcode: b.gcode.clone().into(),
+                color: b.color.clone().into(),
+            })
+            .collect();
+        set_model_if_changed(win.get_prompt_buttons(), p_btns, |m| {
+            win.set_prompt_buttons(m)
+        });
+        let pf_btns: Vec<ActionPromptBtn> = st
+            .action_prompt
+            .footer_buttons
+            .iter()
+            .map(|b| ActionPromptBtn {
+                label: b.label.clone().into(),
+                gcode: b.gcode.clone().into(),
+                color: b.color.clone().into(),
+            })
+            .collect();
+        set_model_if_changed(win.get_prompt_footer_buttons(), pf_btns, |m| {
+            win.set_prompt_footer_buttons(m)
+        });
         win.set_mmu_has_blobifier(mmu.has_blobifier);
         win.set_mmu_has_cutter(mmu.has_cutter);
         let unit_base = if mmu.current_unit.is_empty() {
@@ -701,7 +770,7 @@ impl Controller {
         win.set_mmu_active_color(leg_col);
         win.set_mmu_status_sub(format!("{} · {}", mmu.action, mmu.filament_pos_label()).into());
         let mut enc_parts = vec![
-            format!("Encoder: {:.1} mm", mmu.filament_position_mm),
+            format!("Pos: {:.1} mm", mmu.effective_position_mm()),
             if let Some(tot) = mmu.slicer_total_toolchanges {
                 format!("Swaps: {} / {tot}", mmu.num_toolchanges)
             } else {
@@ -725,9 +794,10 @@ impl Controller {
         let sensors: Vec<MmuSensorItem> = mmu
             .sensors
             .iter()
-            .map(|(n, trig)| MmuSensorItem {
+            .map(|(n, state)| MmuSensorItem {
                 name: n.clone().into(),
-                triggered: *trig,
+                triggered: state.unwrap_or(false),
+                enabled: state.is_some(),
             })
             .collect();
         set_model_if_changed(win.get_mmu_sensors(), sensors, |m| {
@@ -788,6 +858,12 @@ impl Controller {
                     temp: eff_temp,
                     endless_group: g.endless_spool_group,
                     first_tool,
+                    espooler: mmu
+                        .espooler
+                        .get(g.index)
+                        .cloned()
+                        .unwrap_or_default()
+                        .into(),
                 }
             })
             .collect();
@@ -1206,18 +1282,24 @@ impl Controller {
             win.set_heightmap_colorbar(render_colorbar(dark));
             self.colorbar_dark = Some(dark);
         }
-        if self.mesh_dirty && has_mesh {
-            self.hm_opts.dark_mode = dark;
-            self.hm_opts.bed_x = self.config.bed_size_x;
-            self.hm_opts.bed_y = self.config.bed_size_y;
-            let ha = st.homed_axes.to_lowercase();
-            self.hm_opts.toolhead_xy = if ha.contains('x') && ha.contains('y') {
-                Some([st.pos_x, st.pos_y])
+        if self.mesh_dirty {
+            if has_mesh {
+                self.hm_opts.dark_mode = dark;
+                self.hm_opts.bed_x = self.config.bed_size_x;
+                self.hm_opts.bed_y = self.config.bed_size_y;
+                let ha = st.homed_axes.to_lowercase();
+                self.hm_opts.toolhead_xy = if ha.contains('x') && ha.contains('y') {
+                    Some([st.pos_x, st.pos_y])
+                } else {
+                    None
+                };
+                let (img, _) = render_heightmap_interactive(&st.bed_mesh, &self.hm_opts);
+                win.set_heightmap_image(img);
             } else {
-                None
-            };
-            let (img, _) = render_heightmap_interactive(&st.bed_mesh, &self.hm_opts);
-            win.set_heightmap_image(img);
+                win.set_heightmap_image(Image::default());
+                win.set_mesh_hover_str("".into());
+                self.hm_opts.hover_uv = None;
+            }
             self.mesh_dirty = false;
         }
 
@@ -1399,6 +1481,9 @@ impl Controller {
                 MoonrakerEvent::ConnectionChanged(conn) => {
                     if !conn.is_connected() {
                         win.set_config_busy(false);
+                        self.state.action_prompt.clear();
+                        self.mmu_busy_label = None;
+                        self.mmu_busy_cmd = None;
                     }
                     self.state.connection = conn;
                 }
@@ -1408,6 +1493,9 @@ impl Controller {
                     self.mmu_busy_cmd = None;
                     self.mmu_feedback_text.clear();
                     self.mmu_feedback_kind = 0;
+                    self.ttg_draft.clear();
+        self.last_gcode_store_ts = 0.0;
+                    self.thumb_dirty = true;
                     self.mesh_dirty = true;
                     self.exclude_dirty = true;
                 }
@@ -1415,14 +1503,20 @@ impl Controller {
                     self.state.klippy_state = state;
                     self.state.klippy_message = message;
                 }
+                MoonrakerEvent::EventTime(et) => {
+                    self.state.klippy_eventtime = Some(et);
+                    self.state.klippy_eventtime_at = Some(std::time::Instant::now());
+                }
+                MoonrakerEvent::ActionPromptLine(line) => {
+                    self.state.action_prompt.apply_line(&line);
+                }
                 MoonrakerEvent::StatusPatch(patch) => {
-                    let was_locked =
-                        self.state.mmu.is_locked || self.state.mmu.print_state == "pause_locked";
-                    let was_paused = self.state.mmu.is_paused;
+                    let was_locked = self.state.mmu.is_effectively_locked();
+                    let was_paused = self.state.mmu.is_effectively_paused();
                     let was_filament = self.state.mmu.filament.clone();
                     self.apply_status_patch(&patch);
-                    let now_locked =
-                        self.state.mmu.is_locked || self.state.mmu.print_state == "pause_locked";
+                    let now_locked = self.state.mmu.is_effectively_locked();
+                    let now_paused = self.state.mmu.is_effectively_paused();
                     if was_locked && !now_locked {
                         self.mmu_busy_label = None;
                         self.mmu_busy_cmd = None;
@@ -1436,12 +1530,14 @@ impl Controller {
                         self.mmu_feedback_kind = 3;
                         self.toast(win, "MMU Locked — click Unlock MMU");
                     }
-                    if was_paused && !self.state.mmu.is_paused {
+                    if was_paused && !now_paused {
                         self.mmu_feedback_text = "MMU pause cleared".into();
                         self.mmu_feedback_kind = 1;
                         self.toast(win, "MMU pause cleared");
                     }
-                    if was_filament != self.state.mmu.filament && !self.state.mmu.filament.is_empty()
+                    if was_filament != "Unknown"
+                        && was_filament != self.state.mmu.filament
+                        && !self.state.mmu.filament.is_empty()
                     {
                         let msg = format!("MMU filament → {}", self.state.mmu.filament);
                         self.mmu_feedback_text = msg.clone();
@@ -1457,12 +1553,13 @@ impl Controller {
                     let trimmed = script.trim();
                     let upper = trimmed.to_uppercase();
                     if upper.starts_with("MMU_") {
-                        if self.mmu_busy_cmd.as_deref() == Some(trimmed) {
+                        let matched_busy = self.mmu_busy_cmd.as_deref() == Some(trimmed);
+                        if matched_busy {
                             self.mmu_busy_label = None;
                             self.mmu_busy_cmd = None;
                         }
                         if ok {
-                            if self.mmu_feedback_kind == 2 {
+                            if matched_busy && self.mmu_feedback_kind == 2 {
                                 self.mmu_feedback_text = format!("Done: {trimmed}");
                                 self.mmu_feedback_kind = 1;
                                 self.toast(win, format!("{trimmed} completed"));
@@ -1475,11 +1572,25 @@ impl Controller {
                     }
                 }
                 MoonrakerEvent::GcodeStoreLoaded(entries) => {
-                    if self.state.console.len() <= 2 {
-                        for (time_str, kind, text) in entries {
-                            self.state.push_console_at(time_str, kind, text);
+                    let cleared_at = self.config.active_profile().console_cleared_at;
+                    for &(ts, _, _, _) in &entries {
+                        if ts > self.last_gcode_store_ts {
+                            self.last_gcode_store_ts = ts;
                         }
-                        win.set_console_scroll_seq(win.get_console_scroll_seq().wrapping_add(1));
+                    }
+                    if self.state.console.len() <= 2 {
+                        let mut added = false;
+                        for (ts, time_str, kind, text) in entries {
+                            if ts > cleared_at {
+                                self.state.push_console_at(time_str, kind, text);
+                                added = true;
+                            }
+                        }
+                        if added {
+                            win.set_console_scroll_seq(
+                                win.get_console_scroll_seq().wrapping_add(1),
+                            );
+                        }
                     }
                 }
                 MoonrakerEvent::AvailableServicesUpdated(svcs) => {
@@ -1589,11 +1700,13 @@ impl Controller {
                     saved_content,
                     restarted,
                 } => {
-                    self.config_original_content = saved_content;
-                    let still_dirty =
-                        win.get_config_editor_text().as_str() != self.config_original_content;
-                    self.config_dirty = still_dirty;
-                    win.set_config_dirty(still_dirty);
+                    if path == self.config_active_path {
+                        self.config_original_content = saved_content;
+                        let still_dirty =
+                            win.get_config_editor_text().as_str() != self.config_original_content;
+                        self.config_dirty = still_dirty;
+                        win.set_config_dirty(still_dirty);
+                    }
                     win.set_config_busy(false);
                     let msg = if restarted {
                         format!("Saved {path} & triggered Firmware Restart")
@@ -2130,9 +2243,9 @@ impl Controller {
         }
 
         if let Some(mmu_val) = status.get("mmu") {
-            let was_paused = self.state.mmu.is_paused;
+            let was_paused = self.state.mmu.is_effectively_paused();
             parse_mmu_patch(&mut self.state.mmu, mmu_val);
-            if !was_paused && self.state.mmu.is_paused && self.config.notify_paused {
+            if !was_paused && self.state.mmu.is_effectively_paused() && self.config.notify_paused {
                 let reason = if self.state.mmu.reason_for_pause.is_empty() {
                     "MMU requires attention".to_string()
                 } else {
@@ -2389,10 +2502,8 @@ pub fn run(setup_flag: bool, url_override: Option<String>) -> Result<(), slint::
         .expect("Failed to create Tokio runtime");
     let _rt_guard = rt.enter();
 
-    let config_exists = AppConfig::exists();
     let config = AppConfig::load();
-    let show_setup =
-        setup_flag || (!config_exists && !config.setup_completed && url_override.is_none());
+    let show_setup = setup_flag || (!config.setup_completed && url_override.is_none());
 
     let kde_theme = detect_kde_theme();
     let tray = TrayHandle::spawn();
@@ -2447,6 +2558,7 @@ pub fn run(setup_flag: bool, url_override: Option<String>) -> Result<(), slint::
         console_history: Vec::new(),
         console_hist_idx: None,
         hide_temp_spam: true,
+        last_gcode_store_ts: 0.0,
         ttg_draft: Vec::new(),
         mmu_busy_label: None,
         mmu_busy_cmd: None,
@@ -2528,6 +2640,7 @@ pub fn run(setup_flag: bool, url_override: Option<String>) -> Result<(), slint::
                 url,
                 api_key,
                 webcam_url,
+                console_cleared_at: 0.0,
             };
             if let Some(first) = ctrl.config.profiles.first_mut() {
                 *first = prof;
@@ -2737,7 +2850,6 @@ pub fn run(setup_flag: bool, url_override: Option<String>) -> Result<(), slint::
                 win.set_modal_visible(true);
                 return;
             }
-            ctrl.config_active_path = p.clone();
             ctrl.config_selected_dir = p
                 .rsplit_once('/')
                 .map(|(d, _)| d.to_string())
@@ -2789,6 +2901,7 @@ pub fn run(setup_flag: bool, url_override: Option<String>) -> Result<(), slint::
             let orig = ctrl.config_original_content.clone();
             let highlighted = tokenize_klipper_config(&orig);
             let line_nums = build_line_numbers(&orig);
+            ctrl.config_line_count = orig.split('\n').count().max(1);
             ctrl.config_dirty = false;
             win.set_config_editor_text(orig.into());
             win.set_config_line_numbers(line_nums.into());
@@ -2806,10 +2919,14 @@ pub fn run(setup_flag: bool, url_override: Option<String>) -> Result<(), slint::
             if ctrl.config_active_path.is_empty() {
                 return;
             }
-            if restart_firmware && ctrl.state.print_state == "printing" {
+            if restart_firmware
+                && matches!(ctrl.state.print_state.as_str(), "printing" | "paused")
+            {
                 drop(ctrl);
-                c.borrow_mut()
-                    .toast(&win, "Save & Restart disabled while printing (use Save instead)");
+                c.borrow_mut().toast(
+                    &win,
+                    "Save & Restart disabled during active print (use Save instead)",
+                );
                 return;
             }
             let path = ctrl.config_active_path.clone();
@@ -2900,6 +3017,10 @@ pub fn run(setup_flag: bool, url_override: Option<String>) -> Result<(), slint::
         win.on_request_start_print(move |path| {
             let Some(win) = w.upgrade() else { return };
             let mut ctrl = c.borrow_mut();
+            if matches!(ctrl.state.print_state.as_str(), "printing" | "paused") {
+                ctrl.toast(&win, "Cannot start a new print while a job is active");
+                return;
+            }
             let p_str = path.to_string();
             ctrl.pending_modal = Some(ConfirmAction::StartPrint(p_str.clone()));
             win.set_modal_title("Start Print?".into());
@@ -2929,6 +3050,32 @@ pub fn run(setup_flag: bool, url_override: Option<String>) -> Result<(), slint::
             c.borrow_mut().pending_modal = None;
             if let Some(win) = w.upgrade() {
                 win.set_modal_visible(false);
+            }
+        });
+    }
+    {
+        let c = Rc::clone(&ctrl);
+        let w = win.as_weak();
+        win.on_prompt_dismiss(move || {
+            let mut ctrl = c.borrow_mut();
+            ctrl.state.action_prompt.clear();
+            let _ = ctrl.cmd_tx.send(MoonrakerCommand::SendGcode(
+                "RESPOND TYPE=command MSG=\"action:prompt_end\"".into(),
+            ));
+            if let Some(win) = w.upgrade() {
+                win.set_prompt_visible(false);
+            }
+        });
+    }
+    {
+        let c = Rc::clone(&ctrl);
+        win.on_prompt_action(move |gcode| {
+            let s = gcode.trim();
+            if !s.is_empty() {
+                let _ = c
+                    .borrow()
+                    .cmd_tx
+                    .send(MoonrakerCommand::SendGcode(s.to_string()));
             }
         });
     }
@@ -2992,7 +3139,6 @@ pub fn run(setup_flag: bool, url_override: Option<String>) -> Result<(), slint::
                     }
                     ConfirmAction::DiscardConfigAndOpen(p) => {
                         ctrl.config_dirty = false;
-                        ctrl.config_active_path = p.clone();
                         ctrl.config_selected_dir = p
                             .rsplit_once('/')
                             .map(|(d, _)| d.to_string())
@@ -3008,8 +3154,8 @@ pub fn run(setup_flag: bool, url_override: Option<String>) -> Result<(), slint::
                         ctrl.toast(&win, format!("Running macro {mac}"));
                     }
                     ConfirmAction::SaveConfig => {
-                        if ctrl.state.print_state == "printing" {
-                            ctrl.toast(&win, "Save Config disabled while printing");
+                        if matches!(ctrl.state.print_state.as_str(), "printing" | "paused") {
+                            ctrl.toast(&win, "Save Config disabled during active print");
                             return;
                         }
                         let _ = ctrl
@@ -3035,8 +3181,8 @@ pub fn run(setup_flag: bool, url_override: Option<String>) -> Result<(), slint::
         win.on_request_save_config(move || {
             let Some(win) = w.upgrade() else { return };
             let mut ctrl = c.borrow_mut();
-            if ctrl.state.print_state == "printing" {
-                ctrl.toast(&win, "Save Config disabled while printing");
+            if matches!(ctrl.state.print_state.as_str(), "printing" | "paused") {
+                ctrl.toast(&win, "Save Config disabled during active print");
                 return;
             }
             ctrl.pending_modal = Some(ConfirmAction::SaveConfig);
@@ -3091,7 +3237,14 @@ pub fn run(setup_flag: bool, url_override: Option<String>) -> Result<(), slint::
         win.on_request_delete_file(move |path| {
             let Some(win) = w.upgrade() else { return };
             let p_str = path.to_string();
-            c.borrow_mut().pending_modal = Some(ConfirmAction::DeleteFile(p_str.clone()));
+            let mut ctrl = c.borrow_mut();
+            if p_str == ctrl.state.filename
+                && matches!(ctrl.state.print_state.as_str(), "printing" | "paused")
+            {
+                ctrl.toast(&win, "Cannot delete the active print file");
+                return;
+            }
+            ctrl.pending_modal = Some(ConfirmAction::DeleteFile(p_str.clone()));
             win.set_modal_title("Delete G-Code File?".into());
             win.set_modal_body(format!("Permanently delete \"{p_str}\" from the printer?").into());
             win.set_modal_confirm_label("Delete File".into());
@@ -3283,9 +3436,11 @@ pub fn run(setup_flag: bool, url_override: Option<String>) -> Result<(), slint::
                     .map(|g| g.to_string())
                     .collect::<Vec<_>>()
                     .join(",");
-                let _ = ctrl
-                    .cmd_tx
-                    .send(MoonrakerCommand::SendGcode(format!("MMU_TTG_MAP MAP={s}")));
+                ctrl.ttg_draft.clear();
+                ctrl.ui_dirty = true;
+                let _ = ctrl.cmd_tx.send(MoonrakerCommand::SendGcode(format!(
+                    "MMU_TTG_MAP MAP={s} QUIET=1"
+                )));
                 ctrl.toast(&win, format!("Applied TTG Map: {s}"));
             }
         });
@@ -3296,26 +3451,12 @@ pub fn run(setup_flag: bool, url_override: Option<String>) -> Result<(), slint::
         win.on_reset_ttg(move || {
             let Some(win) = w.upgrade() else { return };
             let mut ctrl = c.borrow_mut();
-            let n = ctrl
-                .state
-                .mmu
-                .ttg_map
-                .len()
-                .max(ctrl.state.mmu.gates.len());
-            if n > 0 {
-                let map: Vec<i32> = (0..n as i32).collect();
-                let s = map
-                    .iter()
-                    .map(|g| g.to_string())
-                    .collect::<Vec<_>>()
-                    .join(",");
-                ctrl.ttg_draft = map;
-                ctrl.ui_dirty = true;
-                let _ = ctrl
-                    .cmd_tx
-                    .send(MoonrakerCommand::SendGcode(format!("MMU_TTG_MAP MAP={s}")));
-                ctrl.toast(&win, format!("Reset TTG Map 1:1 ({s})"));
-            }
+            ctrl.ttg_draft.clear();
+            ctrl.ui_dirty = true;
+            let _ = ctrl.cmd_tx.send(MoonrakerCommand::SendGcode(
+                "MMU_TTG_MAP RESET=1 QUIET=1".into(),
+            ));
+            ctrl.toast(&win, "Reset TTG Map to defaults");
         });
     }
     {
@@ -3458,9 +3599,9 @@ pub fn run(setup_flag: bool, url_override: Option<String>) -> Result<(), slint::
         let w = win.as_weak();
         win.on_trigger_update(move |name| {
             let mut ctrl = c.borrow_mut();
-            if ctrl.state.print_state == "printing" {
+            if matches!(ctrl.state.print_state.as_str(), "printing" | "paused") {
                 if let Some(win) = w.upgrade() {
-                    ctrl.toast(&win, "Updates disabled while printing");
+                    ctrl.toast(&win, "Updates disabled during active print");
                 }
                 return;
             }
@@ -3474,9 +3615,9 @@ pub fn run(setup_flag: bool, url_override: Option<String>) -> Result<(), slint::
         let w = win.as_weak();
         win.on_restart_service(move |svc| {
             let mut ctrl = c.borrow_mut();
-            if ctrl.state.print_state == "printing" {
+            if matches!(ctrl.state.print_state.as_str(), "printing" | "paused") {
                 if let Some(win) = w.upgrade() {
-                    ctrl.toast(&win, "Cannot restart services while printing");
+                    ctrl.toast(&win, "Cannot restart services during active print");
                 }
                 return;
             }
@@ -3515,8 +3656,8 @@ pub fn run(setup_flag: bool, url_override: Option<String>) -> Result<(), slint::
         win.on_cooldown(move || {
             let Some(win) = w.upgrade() else { return };
             let mut ctrl = c.borrow_mut();
-            if ctrl.state.print_state == "printing" {
-                ctrl.toast(&win, "Cooldown disabled while printing");
+            if matches!(ctrl.state.print_state.as_str(), "printing" | "paused") {
+                ctrl.toast(&win, "Cooldown disabled during active print");
                 return;
             }
             let _ = ctrl
@@ -3530,9 +3671,9 @@ pub fn run(setup_flag: bool, url_override: Option<String>) -> Result<(), slint::
         let w = win.as_weak();
         win.on_firmware_restart(move || {
             let mut ctrl = c.borrow_mut();
-            if ctrl.state.print_state == "printing" {
+            if matches!(ctrl.state.print_state.as_str(), "printing" | "paused") {
                 if let Some(win) = w.upgrade() {
-                    ctrl.toast(&win, "Firmware restart disabled while printing");
+                    ctrl.toast(&win, "Firmware restart disabled during active print");
                 }
                 return;
             }
@@ -3544,9 +3685,9 @@ pub fn run(setup_flag: bool, url_override: Option<String>) -> Result<(), slint::
         let w = win.as_weak();
         win.on_home_axes(move |axes| {
             let mut ctrl = c.borrow_mut();
-            if ctrl.state.print_state == "printing" {
+            if matches!(ctrl.state.print_state.as_str(), "printing" | "paused") {
                 if let Some(win) = w.upgrade() {
-                    ctrl.toast(&win, "Homing disabled while printing");
+                    ctrl.toast(&win, "Homing disabled during active print");
                 }
                 return;
             }
@@ -3631,8 +3772,8 @@ pub fn run(setup_flag: bool, url_override: Option<String>) -> Result<(), slint::
         win.on_disable_steppers(move || {
             let Some(win) = w.upgrade() else { return };
             let mut ctrl = c.borrow_mut();
-            if ctrl.state.print_state == "printing" {
-                ctrl.toast(&win, "Motors Off disabled while printing");
+            if matches!(ctrl.state.print_state.as_str(), "printing" | "paused") {
+                ctrl.toast(&win, "Motors Off disabled during active print");
                 return;
             }
             let _ = ctrl.cmd_tx.send(MoonrakerCommand::SendGcode("M84".into()));
@@ -3645,8 +3786,8 @@ pub fn run(setup_flag: bool, url_override: Option<String>) -> Result<(), slint::
         win.on_screws_tilt(move || {
             let Some(win) = w.upgrade() else { return };
             let mut ctrl = c.borrow_mut();
-            if ctrl.state.print_state == "printing" {
-                ctrl.toast(&win, "Screws Tilt disabled while printing");
+            if matches!(ctrl.state.print_state.as_str(), "printing" | "paused") {
+                ctrl.toast(&win, "Screws Tilt disabled during active print");
                 return;
             }
             let _ = ctrl
@@ -3774,6 +3915,7 @@ pub fn run(setup_flag: bool, url_override: Option<String>) -> Result<(), slint::
             let mut ctrl = c.borrow_mut();
             ctrl.hm_opts.use_mesh_matrix = !ctrl.hm_opts.use_mesh_matrix;
             win.set_hm_use_interpolated(ctrl.hm_opts.use_mesh_matrix);
+            ctrl.ui_dirty = true;
             ctrl.render_heightmap_now(&win);
         });
     }
@@ -3949,6 +4091,12 @@ pub fn run(setup_flag: bool, url_override: Option<String>) -> Result<(), slint::
                 {
                     ctrl.state.bed_mesh.user_cleared = false;
                 } else if upper.starts_with("MMU_") {
+                    if !ctrl.state.connection.is_connected() {
+                        if let Some(win) = w.upgrade() {
+                            ctrl.toast(&win, "Not connected to Moonraker");
+                        }
+                        return;
+                    }
                     let lbl = mmu_command_label(&upper, s);
                     ctrl.mmu_busy_label = Some(lbl.clone());
                     ctrl.mmu_busy_cmd = Some(s.to_string());
@@ -4003,10 +4151,21 @@ pub fn run(setup_flag: bool, url_override: Option<String>) -> Result<(), slint::
     }
     {
         let c = Rc::clone(&ctrl);
+        let w = win.as_weak();
         win.on_clear_console(move || {
             let mut ctrl = c.borrow_mut();
+            let now_ts = chrono::Utc::now().timestamp_millis() as f64 / 1000.0;
+            let clear_ts = now_ts.max(ctrl.last_gcode_store_ts);
+            let active_id = ctrl.config.active_profile_id.clone();
+            if let Some(p) = ctrl.config.profiles.iter_mut().find(|p| p.id == active_id) {
+                p.console_cleared_at = clear_ts;
+            }
+            ctrl.config.save();
             ctrl.state.console.clear();
             ctrl.ui_dirty = true;
+            if let Some(win) = w.upgrade() {
+                ctrl.sync_ui(&win);
+            }
         });
     }
     {
@@ -4224,6 +4383,7 @@ pub fn run(setup_flag: bool, url_override: Option<String>) -> Result<(), slint::
             if ctrl.config.profiles.len() > 1 {
                 ctrl.config.profiles.retain(|p| p.id != id.as_str());
                 if ctrl.config.active_profile_id == id.as_str() {
+                    ctrl.url_override = None;
                     ctrl.config.active_profile_id = ctrl.config.profiles[0].id.clone();
                     ctrl.apply_active_profile(&win);
                 }
@@ -4254,6 +4414,7 @@ pub fn run(setup_flag: bool, url_override: Option<String>) -> Result<(), slint::
                     p.webcam_url = webcam_url;
                 }
                 if ctrl.config.active_profile_id == eid {
+                    ctrl.url_override = None;
                     ctrl.apply_active_profile(&win);
                 }
             } else {
@@ -4264,7 +4425,9 @@ pub fn run(setup_flag: bool, url_override: Option<String>) -> Result<(), slint::
                     url,
                     api_key,
                     webcam_url,
+                    console_cleared_at: 0.0,
                 });
+                ctrl.url_override = None;
                 ctrl.config.active_profile_id = new_id;
                 ctrl.apply_active_profile(&win);
             }
@@ -4378,6 +4541,8 @@ pub fn run(setup_flag: bool, url_override: Option<String>) -> Result<(), slint::
             if ctrl.toast_ttl == 0 {
                 win.set_toast_text("".into());
             }
+        } else if !win.get_toast_text().is_empty() {
+            ctrl.toast_ttl = 30;
         }
 
         if ctrl.ui_dirty {
@@ -4773,17 +4938,29 @@ pub fn parse_mmu_machine_patch(mmu: &mut MmuState, val: &Value) {
             mmu.happy_hare_version = ver.to_string();
         }
     }
-    let unit_key = format!("unit_{}", mmu.active_unit.max(0));
-    if let Some(u) = val.get(&unit_key).or_else(|| val.get("unit_0")) {
-        if let Some(dn) = u
-            .get("display_name")
-            .or_else(|| u.get("name"))
-            .and_then(|v| v.as_str())
-        {
-            if !dn.is_empty() {
-                mmu.current_unit = dn.to_string();
+    if let Some(obj) = val.as_object() {
+        for (k, u) in obj {
+            if let Some(idx_str) = k.strip_prefix("unit_") {
+                if let Ok(idx) = idx_str.parse::<i32>() {
+                    if let Some(dn) = u
+                        .get("display_name")
+                        .or_else(|| u.get("name"))
+                        .and_then(|v| v.as_str())
+                    {
+                        if !dn.is_empty() {
+                            mmu.units.insert(idx, dn.to_string());
+                        }
+                    }
+                }
             }
         }
+    }
+    if let Some(name) = mmu
+        .units
+        .get(&mmu.active_unit)
+        .or_else(|| mmu.units.get(&0))
+    {
+        mmu.current_unit = name.clone();
     }
 }
 
@@ -4848,6 +5025,9 @@ pub fn parse_mmu_patch(mmu: &mut MmuState, val: &Value) {
     if let Some(pos) = val.get("filament_position").and_then(|v| v.as_f64()) {
         mmu.filament_position_mm = pos as f32;
     }
+    if let Some(live_val) = val.get("filament_position_live") {
+        mmu.filament_position_live_mm = live_val.as_f64().map(|p| p as f32);
+    }
     if let Some(bp) = val.get("bowden_progress").and_then(|v| v.as_i64()) {
         mmu.bowden_progress = bp as i32;
     }
@@ -4872,6 +5052,23 @@ pub fn parse_mmu_patch(mmu: &mut MmuState, val: &Value) {
     if let Some(h) = val.get("pause_hint").and_then(|v| v.as_str()) {
         mmu.pause_hint = h.to_string();
     }
+    if let Some(v) = val.get("hotend_off_time") {
+        mmu.hotend_off_time = v.as_f64().filter(|&t| t > 0.0);
+    }
+    if let Some(v) = val.get("idle_timeout_time") {
+        mmu.idle_timeout_time = v.as_f64().filter(|&t| t > 0.0);
+    }
+    if let Some(sm) = val.get("sync_mode").and_then(|v| v.as_i64()) {
+        mmu.sync_drive = sm > 0;
+    } else if let Some(sd) = val.get("sync_drive").and_then(|v| v.as_bool()) {
+        mmu.sync_drive = sd;
+    }
+    if let Some(esp) = val.get("espooler").and_then(|v| v.as_array()) {
+        mmu.espooler = esp
+            .iter()
+            .map(|v| v.as_str().unwrap_or("").to_string())
+            .collect();
+    }
     if let Some(b) = val
         .get("endless_spool_enabled")
         .and_then(|v| v.as_bool().or_else(|| v.as_i64().map(|n| n != 0)))
@@ -4883,6 +5080,9 @@ pub fn parse_mmu_patch(mmu: &mut MmuState, val: &Value) {
     }
     if let Some(u_num) = val.get("unit").and_then(|v| v.as_i64()) {
         mmu.active_unit = u_num as i32;
+        if let Some(name) = mmu.units.get(&mmu.active_unit) {
+            mmu.current_unit = name.clone();
+        }
     } else if let Some(u) = val.get("unit").and_then(|v| v.as_str()) {
         if !u.is_empty() {
             mmu.current_unit = u.to_string();
@@ -4912,9 +5112,9 @@ pub fn parse_mmu_patch(mmu: &mut MmuState, val: &Value) {
             .collect();
     }
     if let Some(sensors_obj) = val.get("sensors").and_then(|v| v.as_object()) {
-        let mut s_vec: Vec<(String, bool)> = sensors_obj
+        let mut s_vec: Vec<(String, Option<bool>)> = sensors_obj
             .iter()
-            .filter_map(|(k, v)| v.as_bool().map(|b| (k.clone(), b)))
+            .map(|(k, v)| (k.clone(), v.as_bool()))
             .collect();
         s_vec.sort_by(|a, b| a.0.cmp(&b.0));
         mmu.sensors = s_vec;

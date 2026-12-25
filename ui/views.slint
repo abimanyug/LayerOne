@@ -27,6 +27,7 @@ export component MmuPageView inherits ScrollView {
     in property <bool> paused: false;
     in property <bool> locked: false;
     in property <bool> loaded: false;
+    in property <bool> sync-drive: false;
     in property <bool> busy: false;
     in property <string> activity-str: "";
     in property <string> print-state: "STANDBY";
@@ -34,6 +35,7 @@ export component MmuPageView inherits ScrollView {
     in property <bool> can-extrude: false;
     in property <string> pause-reason: "";
     in property <string> pause-hint: "";
+    in property <string> pause-countdown: "";
     in property <string> feedback-str: "";
     in property <int> feedback-kind: 0;
     in-out property <bool> endless-spool: false;
@@ -91,6 +93,13 @@ export component MmuPageView inherits ScrollView {
                         label: activity-str;
                         tint: Theme.accent;
                         show-dot: true;
+                        y: (parent.height - self.height) / 2;
+                    }
+                    if pause-countdown != "": StatusPill {
+                        horizontal-stretch: 0;
+                        height: 22px;
+                        label: pause-countdown;
+                        tint: Theme.warning;
                         y: (parent.height - self.height) / 2;
                     }
                     VerticalLayout {
@@ -154,7 +163,7 @@ export component MmuPageView inherits ScrollView {
                     if !locked: ModernButton { horizontal-stretch: 0; label: "Auto Recover"; variant: "secondary"; enabled: !root.busy; pad-x: 11px; pad-y: 6px; font-sz: 11.5px; clicked => { root.send-gcode("MMU_RECOVER"); } }
                     if !locked: ModernButton { horizontal-stretch: 0; label: "Load Active"; variant: "tinted"; tint: Theme.accent; enabled: !root.busy; pad-x: 12px; pad-y: 6px; font-sz: 11.5px; clicked => { root.send-gcode("MMU_LOAD"); } }
                     Rectangle { horizontal-stretch: 1; }
-                    if !locked && print-state == "PAUSED": ModernButton { horizontal-stretch: 0; label: "Resume Print"; variant: "primary"; enabled: !root.busy; pad-x: 16px; pad-y: 6px; clicked => { root.resume-print(); } }
+                    if print-state == "PAUSED": ModernButton { horizontal-stretch: 0; label: "Resume Print"; variant: "primary"; enabled: !root.busy; pad-x: 16px; pad-y: 6px; clicked => { root.resume-print(); } }
                 }
             }
         }
@@ -174,6 +183,14 @@ export component MmuPageView inherits ScrollView {
                         height: 22px;
                         label: "Nozzle " + nozzle-temp-str + (can-extrude ? "" : " · Cold");
                         tint: can-extrude ? Theme.positive : Theme.warning;
+                        show-dot: true;
+                        y: (parent.height - self.height) / 2;
+                    }
+                    if sync-drive: StatusPill {
+                        horizontal-stretch: 0;
+                        height: 22px;
+                        label: "SYNC";
+                        tint: Theme.accent;
                         show-dot: true;
                         y: (parent.height - self.height) / 2;
                     }
@@ -203,18 +220,20 @@ export component MmuPageView inherits ScrollView {
                             Text { text: "SENSORS"; font-size: 9.5px; font-weight: 700; letter-spacing: 0.7px; color: Theme.text-dim; vertical-alignment: center; }
                             for s in sensors: HorizontalLayout {
                                 spacing: 5px;
+                                opacity: s.enabled ? 1.0 : 0.42;
                                 Rectangle {
                                     width: 8px; height: 8px; border-radius: 4px;
                                     y: (parent.height - self.height) / 2;
-                                    background: s.triggered ? Theme.positive : Theme.text-dim.with-alpha(0.35);
-                                    drop-shadow-blur: s.triggered ? 6px : 0px;
+                                    background: !s.enabled ? Theme.text-dim.with-alpha(0.25)
+                                        : s.triggered ? Theme.positive : Theme.text-dim.with-alpha(0.35);
+                                    drop-shadow-blur: (s.enabled && s.triggered) ? 6px : 0px;
                                     drop-shadow-color: Theme.positive.with-alpha(0.75);
                                 }
                                 Text {
-                                    text: s.name;
+                                    text: s.enabled ? s.name : (s.name + " (off)");
                                     font-size: 11px;
-                                    font-weight: s.triggered ? 700 : 500;
-                                    color: s.triggered ? Theme.text : Theme.text-muted;
+                                    font-weight: (s.enabled && s.triggered) ? 700 : 500;
+                                    color: !s.enabled ? Theme.text-dim : (s.triggered ? Theme.text : Theme.text-muted);
                                     vertical-alignment: center;
                                 }
                             }
@@ -228,6 +247,7 @@ export component MmuPageView inherits ScrollView {
                         ToggleSwitch {
                             height: 22px;
                             y: (parent.height - self.height) / 2;
+                            enabled: root.can-send && !root.busy;
                             checked <=> root.endless-spool;
                             toggled(on) => { root.toggle-endless-spool(on); }
                         }
@@ -301,6 +321,8 @@ export component MmuPageView inherits ScrollView {
                     legible-color: g.legible-color;
                     active: g.active;
                     loaded: g.active && root.loaded;
+                    filament-pos: root.filament-pos;
+                    espooler: g.espooler;
                     temp: g.temp;
                     endless-group: g.endless-group;
                     endless-spool-enabled: root.endless-spool;
@@ -313,7 +335,7 @@ export component MmuPageView inherits ScrollView {
                 }
             }
             if gates.length > 4: ScrollView {
-                height: 282px;
+                height: 296px;
                 HorizontalLayout {
                     spacing: 10px;
                     alignment: start;
@@ -332,6 +354,8 @@ export component MmuPageView inherits ScrollView {
                         legible-color: g.legible-color;
                         active: g.active;
                         loaded: g.active && root.loaded;
+                        filament-pos: root.filament-pos;
+                        espooler: g.espooler;
                         temp: g.temp;
                         endless-group: g.endless-group;
                         endless-spool-enabled: root.endless-spool;
@@ -362,26 +386,29 @@ export component MmuPageView inherits ScrollView {
                     SectionTitle { text: "FILAMENT OPERATIONS"; }
                     HorizontalLayout {
                         spacing: 7px;
-                        ModernButton { horizontal-stretch: 1; label: "Load"; variant: "primary"; enabled: root.can-send; pad-y: 6px; clicked => { root.send-gcode("MMU_LOAD"); } }
-                        ModernButton { horizontal-stretch: 1; label: "Unload"; variant: "secondary"; enabled: root.can-send; pad-y: 6px; clicked => { root.send-gcode("MMU_UNLOAD"); } }
+                        ModernButton { horizontal-stretch: 1; label: "Load"; variant: "primary"; enabled: root.can-send && root.filament-pos == 0; pad-y: 6px; clicked => { root.send-gcode("MMU_LOAD"); } }
+                        ModernButton { horizontal-stretch: 1; label: "Unload"; variant: "secondary"; enabled: root.can-send && root.filament-pos > 0; pad-y: 6px; clicked => { root.send-gcode("MMU_UNLOAD"); } }
                         ModernButton { horizontal-stretch: 1; label: "Eject"; variant: "secondary"; enabled: root.can-send; pad-y: 6px; clicked => { root.send-gcode("MMU_EJECT"); } }
                         ModernButton { horizontal-stretch: 1; label: "Home MMU"; variant: "secondary"; enabled: root.can-send; pad-y: 6px; clicked => { root.send-gcode("MMU_HOME"); } }
                         ModernButton { horizontal-stretch: 1; label: "Check Gates"; variant: "secondary"; enabled: root.can-send; pad-y: 6px; clicked => { root.send-gcode("MMU_CHECK_GATES"); } }
                         ModernButton { horizontal-stretch: 1; label: "Fix State"; variant: "tinted"; tint: Theme.warning; enabled: root.can-send; pad-y: 6px; clicked => { root.open-fix-state(); } }
-                        ModernButton { horizontal-stretch: 1; label: "Bypass"; variant: "secondary"; enabled: root.can-send; pad-y: 6px; clicked => { root.send-gcode("MMU_SELECT_BYPASS"); } }
+                        ModernButton { horizontal-stretch: 1; label: "Bypass"; variant: "secondary"; enabled: root.can-send; pad-y: 6px; clicked => { root.send-gcode("MMU_SELECT BYPASS=1"); } }
                     }
 
+                    SectionTitle { text: "MAINTENANCE"; }
                     HorizontalLayout {
                         spacing: 6px;
-                        SectionTitle { text: "MAINTENANCE"; vertical-alignment: center; }
-                        ModernButton { label: "Motors Off"; variant: "secondary"; enabled: root.can-send; pad-x: 8px; pad-y: 4px; font-sz: 11px; clicked => { root.send-gcode("MMU_MOTORS_OFF"); } }
-                        ModernButton { label: "Servo Up"; variant: "secondary"; enabled: root.can-send; pad-x: 8px; pad-y: 4px; font-sz: 11px; clicked => { root.send-gcode("MMU_SERVO POS=up"); } }
-                        ModernButton { label: "Servo Down"; variant: "secondary"; enabled: root.can-send; pad-x: 8px; pad-y: 4px; font-sz: 11px; clicked => { root.send-gcode("MMU_SERVO POS=down"); } }
-                        ModernButton { label: "Test Grip"; variant: "secondary"; enabled: root.can-send; pad-x: 8px; pad-y: 4px; font-sz: 11px; clicked => { root.send-gcode("MMU_TEST_GRIP"); } }
-                        ModernButton { label: "Test Load"; variant: "secondary"; enabled: root.can-send; pad-x: 8px; pad-y: 4px; font-sz: 11px; clicked => { root.send-gcode("MMU_TEST_LOAD"); } }
-                        ModernButton { label: "Cal. Bowden"; variant: "secondary"; enabled: root.can-send; pad-x: 8px; pad-y: 4px; font-sz: 11px; clicked => { root.send-gcode("MMU_CALIBRATE_BOWDEN"); } }
-                        ModernButton { label: "Cold Pull"; variant: "secondary"; enabled: root.can-send; pad-x: 8px; pad-y: 4px; font-sz: 11px; clicked => { root.send-gcode("MMU_COLD_PULL"); } }
-                        ModernButton { label: "Stats"; variant: "secondary"; pad-x: 8px; pad-y: 4px; font-sz: 11px; clicked => { root.send-gcode("MMU_STATS"); } }
+                        ModernButton { horizontal-stretch: 1; label: "Motors Off"; variant: "secondary"; enabled: root.can-send; pad-x: 8px; pad-y: 4px; font-sz: 11px; clicked => { root.send-gcode("MMU_MOTORS_OFF"); } }
+                        ModernButton { horizontal-stretch: 1; label: "Servo Up"; variant: "secondary"; enabled: root.can-send; pad-x: 8px; pad-y: 4px; font-sz: 11px; clicked => { root.send-gcode("MMU_SERVO POS=up"); } }
+                        ModernButton { horizontal-stretch: 1; label: "Servo Down"; variant: "secondary"; enabled: root.can-send; pad-x: 8px; pad-y: 4px; font-sz: 11px; clicked => { root.send-gcode("MMU_SERVO POS=down"); } }
+                        ModernButton { horizontal-stretch: 1; label: "Test Grip"; variant: "secondary"; enabled: root.can-send; pad-x: 8px; pad-y: 4px; font-sz: 11px; clicked => { root.send-gcode("MMU_TEST_GRIP"); } }
+                    }
+                    HorizontalLayout {
+                        spacing: 6px;
+                        ModernButton { horizontal-stretch: 1; label: "Test Load"; variant: "secondary"; enabled: root.can-send; pad-x: 8px; pad-y: 4px; font-sz: 11px; clicked => { root.send-gcode("MMU_TEST_LOAD"); } }
+                        ModernButton { horizontal-stretch: 1; label: "Cal. Bowden"; variant: "secondary"; enabled: root.can-send; pad-x: 8px; pad-y: 4px; font-sz: 11px; clicked => { root.send-gcode("MMU_CALIBRATE_BOWDEN"); } }
+                        ModernButton { horizontal-stretch: 1; label: "Cold Pull"; variant: "secondary"; enabled: root.can-send; pad-x: 8px; pad-y: 4px; font-sz: 11px; clicked => { root.send-gcode("MMU_COLD_PULL"); } }
+                        ModernButton { horizontal-stretch: 1; label: "Stats"; variant: "secondary"; pad-x: 8px; pad-y: 4px; font-sz: 11px; clicked => { root.send-gcode("MMU_STATS"); } }
                     }
 
                     if has-blobifier || has-cutter: HorizontalLayout {
@@ -415,7 +442,7 @@ export component MmuPageView inherits ScrollView {
                         font-size: 11px;
                         color: Theme.text-muted;
                     }
-                    HorizontalLayout {
+                    if ttg-map.length <= 4: HorizontalLayout {
                         spacing: 6px;
                         for item in ttg-map: ModernButton {
                             horizontal-stretch: 1;
@@ -427,6 +454,24 @@ export component MmuPageView inherits ScrollView {
                             pad-y: 8px;
                             font-sz: 12px;
                             clicked => { root.cycle-ttg(item.tool); }
+                        }
+                    }
+                    if ttg-map.length > 4: ScrollView {
+                        height: 44px;
+                        HorizontalLayout {
+                            spacing: 6px;
+                            alignment: start;
+                            for item in ttg-map: ModernButton {
+                                width: 78px;
+                                label: "T" + item.tool + " → G" + item.gate;
+                                variant: "tinted";
+                                tint: item.color;
+                                enabled: root.can-send;
+                                pad-x: 6px;
+                                pad-y: 8px;
+                                font-sz: 12px;
+                                clicked => { root.cycle-ttg(item.tool); }
+                            }
                         }
                     }
                 }
