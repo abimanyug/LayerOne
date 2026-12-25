@@ -235,6 +235,7 @@ export component AppWindow inherits Window {
     in-out property <string> editor-webcam: "";
     in property <bool> editor-is-edit: false;
     in-out property <int> theme-mode: 0;
+    in-out property <int> color-scheme: 0;
     in-out property <bool> notify-complete: true;
     in-out property <bool> notify-error: true;
     in-out property <bool> notify-paused: true;
@@ -332,6 +333,7 @@ export component AppWindow inherits Window {
     callback save-profile();
     callback reset-editor();
     callback set-theme-mode(int);
+    callback set-color-scheme(int);
     callback toggle-notify-complete(bool);
     callback toggle-notify-error(bool);
     callback toggle-notify-paused(bool);
@@ -734,6 +736,7 @@ export component AppWindow inherits Window {
                 editor-webcam <=> root.editor-webcam;
                 editor-is-edit: root.editor-is-edit;
                 theme-mode <=> root.theme-mode;
+                color-scheme <=> root.color-scheme;
                 notify-complete <=> root.notify-complete;
                 notify-error <=> root.notify-error;
                 notify-paused <=> root.notify-paused;
@@ -744,6 +747,7 @@ export component AppWindow inherits Window {
                 save-profile => { root.save-profile(); }
                 reset-editor => { root.reset-editor(); }
                 set-theme-mode(m) => { root.set-theme-mode(m); }
+                set-color-scheme(s) => { root.set-color-scheme(s); }
                 toggle-notify-complete(v) => { root.toggle-notify-complete(v); }
                 toggle-notify-error(v) => { root.toggle-notify-error(v); }
                 toggle-notify-paused(v) => { root.toggle-notify-paused(v); }

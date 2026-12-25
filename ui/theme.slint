@@ -3,22 +3,57 @@
 
 export global Theme {
     in-out property <bool> dark-mode: true;
+    in-out property <int> scheme: 0; // 0=Plasma, 1=Voron, 2=Nord, 3=Amber, 4=Emerald
     in-out property <color> accent: #38b6f5;
 
-    // Atmospheric layered surfaces
+    // Atmospheric layered surfaces (per color scheme, dark + light harmonious)
     out property <brush> bg-brush: dark-mode
-        ? @radial-gradient(circle, #131a26 0%, #0a0d13 70%, #07090d 100%)
-        : @radial-gradient(circle, #f6f8fc 0%, #e9eef6 100%);
-    out property <color> bg: dark-mode ? #090c12 : #eef2f8;
-    out property <color> topbar: dark-mode ? #10151ee6 : #ffffffeb;
+        ? (scheme == 1 ? @radial-gradient(circle, #1f1417 0%, #0d090a 70%, #070506 100%)
+            : scheme == 2 ? @radial-gradient(circle, #2b3446 0%, #1d232f 70%, #161b24 100%)
+            : scheme == 3 ? @radial-gradient(circle, #211b13 0%, #0f0d09 70%, #090705 100%)
+            : scheme == 4 ? @radial-gradient(circle, #11241e 0%, #08100d 70%, #050a08 100%)
+            : @radial-gradient(circle, #131a26 0%, #0a0d13 70%, #07090d 100%))
+        : (scheme == 1 ? @radial-gradient(circle, #fdf7f7 0%, #f3e8e9 100%)
+            : scheme == 2 ? @radial-gradient(circle, #f3f6fa 0%, #e5ebf3 100%)
+            : scheme == 3 ? @radial-gradient(circle, #fdfaf4 0%, #f3ece0 100%)
+            : scheme == 4 ? @radial-gradient(circle, #f2fbf7 0%, #e3f2ec 100%)
+            : @radial-gradient(circle, #f6f8fc 0%, #e9eef6 100%));
+
+    out property <color> bg: dark-mode
+        ? (scheme == 1 ? #0c090a : scheme == 2 ? #1c222d : scheme == 3 ? #0e0c09 : scheme == 4 ? #08100d : #090c12)
+        : (scheme == 1 ? #f6eded : scheme == 2 ? #e8edf5 : scheme == 3 ? #f5efe4 : scheme == 4 ? #e7f4ee : #eef2f8);
+
+    out property <color> topbar: dark-mode
+        ? (scheme == 1 ? #150f11e8 : scheme == 2 ? #232a38e8 : scheme == 3 ? #17130ee8 : scheme == 4 ? #0d1814e8 : #10151ee6)
+        : #ffffffeb;
+
     out property <brush> card-brush: dark-mode
-        ? @linear-gradient(180deg, #1b2230 0%, #141923 100%)
+        ? (scheme == 1 ? @linear-gradient(180deg, #24191c 0%, #191214 100%)
+            : scheme == 2 ? @linear-gradient(180deg, #2e3748 0%, #242b39 100%)
+            : scheme == 3 ? @linear-gradient(180deg, #251e16 0%, #19150f 100%)
+            : scheme == 4 ? @linear-gradient(180deg, #162922 0%, #0f1d18 100%)
+            : @linear-gradient(180deg, #1b2230 0%, #141923 100%))
         : @linear-gradient(180deg, #ffffff 0%, #f8fafd 100%);
-    out property <color> card: dark-mode ? #171d28 : #ffffff;
-    out property <color> card-elevated: dark-mode ? #212a3a : #eef2f8;
-    out property <color> well: dark-mode ? #0c1017 : #e2e8f2;
-    out property <color> hover: dark-mode ? #2b364a : #dfe6f2;
-    out property <color> pressed: dark-mode ? #344158 : #d1dceb;
+
+    out property <color> card: dark-mode
+        ? (scheme == 1 ? #1c1416 : scheme == 2 ? #272f3e : scheme == 3 ? #1d1812 : scheme == 4 ? #12211b : #171d28)
+        : #ffffff;
+
+    out property <color> card-elevated: dark-mode
+        ? (scheme == 1 ? #281d20 : scheme == 2 ? #323c4f : scheme == 3 ? #292219 : scheme == 4 ? #1a2f27 : #212a3a)
+        : (scheme == 1 ? #f6ecec : scheme == 2 ? #e9eff7 : scheme == 3 ? #f4ede2 : scheme == 4 ? #e8f4ef : #eef2f8);
+
+    out property <color> well: dark-mode
+        ? (scheme == 1 ? #110c0e : scheme == 2 ? #1b212c : scheme == 3 ? #120f0b : scheme == 4 ? #0a1410 : #0c1017)
+        : (scheme == 1 ? #ecdfdf : scheme == 2 ? #dce4ef : scheme == 3 ? #ebe2d3 : scheme == 4 ? #daeae3 : #e2e8f2);
+
+    out property <color> hover: dark-mode
+        ? (scheme == 1 ? #36262a : scheme == 2 ? #3c485e : scheme == 3 ? #372d21 : scheme == 4 ? #233e34 : #2b364a)
+        : #dfe6f2;
+
+    out property <color> pressed: dark-mode
+        ? (scheme == 1 ? #422e33 : scheme == 2 ? #47556e : scheme == 3 ? #453829 : scheme == 4 ? #2b4c40 : #344158)
+        : #d1dceb;
 
     // Specular rim & subtle borders
     out property <brush> rim-border: dark-mode
@@ -27,16 +62,22 @@ export global Theme {
     out property <color> border: dark-mode ? #ffffff14 : #0f172a14;
     out property <color> border-strong: dark-mode ? #ffffff28 : #0f172a28;
 
-    out property <color> text: dark-mode ? #f1f5fb : #141922;
-    out property <color> text-muted: dark-mode ? #8e9cb2 : #5a6a7e;
-    out property <color> text-dim: dark-mode ? #59667b : #8896aa;
+    out property <color> text: dark-mode
+        ? (scheme == 3 ? #faf5eb : scheme == 4 ? #eefaf4 : #f1f5fb)
+        : #141922;
+    out property <color> text-muted: dark-mode
+        ? (scheme == 1 ? #a89398 : scheme == 2 ? #9aa8bd : scheme == 3 ? #a89c8a : scheme == 4 ? #87a69a : #8e9cb2)
+        : #5a6a7e;
+    out property <color> text-dim: dark-mode
+        ? (scheme == 1 ? #705c61 : scheme == 2 ? #66758c : scheme == 3 ? #6e6456 : scheme == 4 ? #547065 : #59667b)
+        : #8896aa;
 
     // Instrument semantic colors
-    out property <color> extruder: #ff6b4a;
-    out property <color> extruder-hi: #ff9a62;
-    out property <color> bed: #38bdf8;
-    out property <color> bed-hi: #7dd3fc;
-    out property <color> positive: #34d399;
+    out property <color> extruder: scheme == 1 ? #ff5a36 : scheme == 2 ? #d08770 : scheme == 3 ? #fb923c : scheme == 4 ? #fb7185 : #ff6b4a;
+    out property <color> extruder-hi: scheme == 2 ? #ebcb8b : #ff9a62;
+    out property <color> bed: scheme == 2 ? #81a1c1 : scheme == 3 ? #2dd4bf : scheme == 4 ? #22d3ee : #38bdf8;
+    out property <color> bed-hi: scheme == 2 ? #88c0d0 : #7dd3fc;
+    out property <color> positive: scheme == 2 ? #a3be8c : #34d399;
     out property <color> warning: #fbbf24;
     out property <color> danger: #f43f5e;
 }

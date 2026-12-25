@@ -784,6 +784,7 @@ export component SettingsPageView inherits ScrollView {
     in-out property <string> editor-webcam: "";
     in property <bool> editor-is-edit: false;
     in-out property <int> theme-mode: 0; // 0=FollowKDE, 1=Dark, 2=Light
+    in-out property <int> color-scheme: 0; // 0=Plasma, 1=Voron, 2=Nord, 3=Amber, 4=Emerald
     in-out property <bool> notify-complete: true;
     in-out property <bool> notify-error: true;
     in-out property <bool> notify-paused: true;
@@ -795,6 +796,7 @@ export component SettingsPageView inherits ScrollView {
     callback save-profile();
     callback reset-editor();
     callback set-theme-mode(int);
+    callback set-color-scheme(int);
     callback toggle-notify-complete(bool);
     callback toggle-notify-error(bool);
     callback toggle-notify-paused(bool);
@@ -892,6 +894,57 @@ export component SettingsPageView inherits ScrollView {
                             SegBtn { label: "Follow KDE"; active: root.theme-mode == 0; clicked => { root.theme-mode = 0; root.set-theme-mode(0); } }
                             SegBtn { label: "Dark"; active: root.theme-mode == 1; clicked => { root.theme-mode = 1; root.set-theme-mode(1); } }
                             SegBtn { label: "Light"; active: root.theme-mode == 2; clicked => { root.theme-mode = 2; root.set-theme-mode(2); } }
+                        }
+                    }
+                }
+
+                VerticalLayout {
+                    spacing: 8px;
+                    Text { text: "Color Scheme"; font-size: 13px; color: Theme.text; }
+                    HorizontalLayout {
+                        spacing: 8px;
+                        for cs in [
+                            { idx: 0, name: "Plasma", sub: "KDE Native", bg: #141923, acc: #38b6f5 },
+                            { idx: 1, name: "Voron", sub: "Stealth Crimson", bg: #191214, acc: #ef4444 },
+                            { idx: 2, name: "Nord", sub: "Arctic Slate", bg: #242b39, acc: #88c0d0 },
+                            { idx: 3, name: "Amber", sub: "CNC Terminal", bg: #19150f, acc: #f59e0b },
+                            { idx: 4, name: "Emerald", sub: "Cyber Lab", bg: #0f1d18, acc: #10b981 },
+                        ]: Rectangle {
+                            horizontal-stretch: 1;
+                            height: 62px;
+                            border-radius: 10px;
+                            background: root.color-scheme == cs.idx
+                                ? cs.acc.with-alpha(0.16)
+                                : cs-ta.has-hover ? Theme.hover : Theme.card-elevated;
+                            border-width: root.color-scheme == cs.idx ? 1.5px : 1px;
+                            border-color: root.color-scheme == cs.idx ? cs.acc : Theme.border;
+                            animate background, border-color { duration: 120ms; }
+                            HorizontalLayout {
+                                padding-left: 10px; padding-right: 10px;
+                                spacing: 9px;
+                                Rectangle {
+                                    width: 28px; height: 28px; border-radius: 8px;
+                                    y: (parent.height - self.height) / 2;
+                                    background: cs.bg;
+                                    border-width: 1.5px;
+                                    border-color: cs.acc;
+                                    Rectangle {
+                                        x: 8px; y: 8px; width: 12px; height: 12px; border-radius: 6px;
+                                        background: cs.acc;
+                                    }
+                                }
+                                VerticalLayout {
+                                    horizontal-stretch: 1;
+                                    alignment: center;
+                                    spacing: 1px;
+                                    Text { text: cs.name; font-size: 12.5px; font-weight: 700; color: Theme.text; overflow: elide; }
+                                    Text { text: cs.sub; font-size: 10px; color: Theme.text-muted; overflow: elide; }
+                                }
+                            }
+                            cs-ta := TouchArea {
+                                mouse-cursor: pointer;
+                                clicked => { root.color-scheme = cs.idx; root.set-color-scheme(cs.idx); }
+                            }
                         }
                     }
                 }

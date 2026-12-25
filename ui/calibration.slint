@@ -769,7 +769,7 @@ export component CalibrationPageView inherits ScrollView {
                 spacing: 8px;
                 SectionTitle { text: "SHAKE&TUNE · INPUT SHAPER"; vertical-alignment: center; }
                 Rectangle { horizontal-stretch: 1; }
-                ModernButton { label: "Axes Shaper"; variant: "tinted"; tint: Theme.accent; enabled: !root.is-printing; pad-y: 6px; clicked => { root.send-gcode("AXES_SHAPER_CALIBRATION"); } }
+                ModernButton { label: "Axes Shaper"; variant: "secondary"; enabled: !root.is-printing; pad-y: 6px; clicked => { root.send-gcode("AXES_SHAPER_CALIBRATION"); } }
                 ModernButton { label: "Compare Belts"; variant: "secondary"; enabled: !root.is-printing; pad-y: 6px; clicked => { root.send-gcode("COMPARE_BELTS_RESPONSES"); } }
                 ModernButton { label: "Vibrations Profile"; variant: "secondary"; enabled: !root.is-printing; pad-y: 6px; clicked => { root.send-gcode("CREATE_VIBRATIONS_PROFILE"); } }
             }

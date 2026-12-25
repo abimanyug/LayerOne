@@ -75,26 +75,30 @@ export component MachinePageView inherits ScrollView {
                         spacing: 12px;
                         Well {
                             horizontal-stretch: 1;
+                            min-width: 0px;
+                            preferred-width: 0px;
                             VerticalLayout {
                                 padding: 10px;
                                 spacing: 5px;
                                 HorizontalLayout {
                                     alignment: space-between;
                                     Text { text: "CPU"; font-size: 11px; color: Theme.text-muted; }
-                                    Text { text: cpu-str; font-size: 12px; font-weight: 700; color: Theme.accent; }
+                                    Text { text: cpu-str; font-size: 12px; font-weight: 700; font-family: "monospace"; color: Theme.accent; }
                                 }
                                 ModernProgress { value: root.cpu-pct / 100.0; fill-color: Theme.accent; }
                             }
                         }
                         Well {
                             horizontal-stretch: 1;
+                            min-width: 0px;
+                            preferred-width: 0px;
                             VerticalLayout {
                                 padding: 10px;
                                 spacing: 5px;
                                 HorizontalLayout {
                                     alignment: space-between;
                                     Text { text: "Memory"; font-size: 11px; color: Theme.text-muted; }
-                                    Text { text: mem-str; font-size: 11.5px; font-weight: 700; color: Theme.positive; }
+                                    Text { text: mem-str; font-size: 11.5px; font-weight: 700; font-family: "monospace"; color: Theme.positive; }
                                 }
                                 ModernProgress { value: root.mem-frac; fill-color: Theme.positive; }
                             }
@@ -106,7 +110,7 @@ export component MachinePageView inherits ScrollView {
                                 alignment: center;
                                 spacing: 2px;
                                 Text { text: "Host Temp"; font-size: 10.5px; color: Theme.text-muted; horizontal-alignment: center; }
-                                Text { text: host-temp-str; font-size: 14px; font-weight: 700; color: Theme.text; horizontal-alignment: center; }
+                                Text { text: host-temp-str; font-size: 14px; font-weight: 700; font-family: "monospace"; color: Theme.text; horizontal-alignment: center; }
                             }
                         }
                     }

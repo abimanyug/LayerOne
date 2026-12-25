@@ -3,7 +3,7 @@
 
 use crate::camera::{spawn_camera_stream, CameraStatus, CameraTransform};
 use crate::chart::render_thermal_chart;
-use crate::config::{AppConfig, PrinterProfile, ThemePreference};
+use crate::config::{AppConfig, ColorScheme, PrinterProfile, ThemePreference};
 use crate::heightmap::{
     map_2d_uv_to_bed_xy, render_colorbar, render_exclude_map, render_heightmap_interactive,
     HeightmapOptions, HeightmapView,
@@ -92,7 +92,8 @@ impl Controller {
     fn apply_theme(&self, win: &AppWindow) {
         let theme = win.global::<Theme>();
         theme.set_dark_mode(self.is_dark());
-        let [r, g, b] = self.kde_theme.accent_rgb;
+        theme.set_scheme(self.config.color_scheme.to_index());
+        let [r, g, b] = self.config.color_scheme.accent_rgb(self.kde_theme.accent_rgb);
         theme.set_accent(Color::from_rgb_u8(r, g, b));
     }
 
@@ -1799,6 +1800,7 @@ pub fn run(setup_flag: bool, url_override: Option<String>) -> Result<(), slint::
         ThemePreference::Dark => 1,
         ThemePreference::Light => 2,
     });
+    win.set_color_scheme(config.color_scheme.to_index());
     win.set_notify_complete(config.notify_complete);
     win.set_notify_error(config.notify_error);
     win.set_notify_paused(config.notify_paused);
@@ -3246,6 +3248,21 @@ pub fn run(setup_flag: bool, url_override: Option<String>) -> Result<(), slint::
             ctrl.config.save();
             ctrl.apply_theme(&win);
             ctrl.chart_dirty = true;
+            ctrl.mesh_dirty = true;
+            ctrl.ui_dirty = true;
+        });
+    }
+    {
+        let c = Rc::clone(&ctrl);
+        let w = win.as_weak();
+        win.on_set_color_scheme(move |s| {
+            let Some(win) = w.upgrade() else { return };
+            let mut ctrl = c.borrow_mut();
+            ctrl.config.color_scheme = ColorScheme::from_index(s);
+            ctrl.config.save();
+            ctrl.apply_theme(&win);
+            ctrl.chart_dirty = true;
+            ctrl.mesh_dirty = true;
             ctrl.ui_dirty = true;
         });
     }

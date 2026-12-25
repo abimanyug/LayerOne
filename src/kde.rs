@@ -115,8 +115,32 @@ impl Default for TrayStatus {
     }
 }
 
+const TRAY_ICON_PNG: &[u8] = include_bytes!("../assets/tray-icon.png");
+
+fn load_tray_icon_pixmap() -> Vec<ksni::Icon> {
+    let Ok(img) = image::load_from_memory(TRAY_ICON_PNG) else {
+        return Vec::new();
+    };
+    let rgba = img.to_rgba8();
+    let (w, h) = rgba.dimensions();
+    // StatusNotifierItem expects ARGB32 in network (big-endian) byte order
+    let mut argb = Vec::with_capacity((w * h * 4) as usize);
+    for px in rgba.pixels() {
+        argb.push(px[3]); // A
+        argb.push(px[0]); // R
+        argb.push(px[1]); // G
+        argb.push(px[2]); // B
+    }
+    vec![ksni::Icon {
+        width: w as i32,
+        height: h as i32,
+        data: argb,
+    }]
+}
+
 struct KlipperTray {
     status: Arc<Mutex<TrayStatus>>,
+    icon_pixmap: Vec<ksni::Icon>,
 }
 
 impl ksni::Tray for KlipperTray {
@@ -125,7 +149,15 @@ impl ksni::Tray for KlipperTray {
     }
 
     fn icon_name(&self) -> String {
-        "org.kde.layerone".into()
+        if self.icon_pixmap.is_empty() {
+            "printer".into()
+        } else {
+            String::new()
+        }
+    }
+
+    fn icon_pixmap(&self) -> Vec<ksni::Icon> {
+        self.icon_pixmap.clone()
     }
 
     fn title(&self) -> String {
@@ -142,8 +174,12 @@ impl ksni::Tray for KlipperTray {
             .map(|s| (s.title.clone(), s.subtitle.clone()))
             .unwrap_or_else(|_| ("LayerOne".into(), String::new()));
         ksni::ToolTip {
-            icon_name: "org.kde.layerone".into(),
-            icon_pixmap: Vec::new(),
+            icon_name: if self.icon_pixmap.is_empty() {
+                "printer".into()
+            } else {
+                String::new()
+            },
+            icon_pixmap: self.icon_pixmap.clone(),
             title,
             description,
         }
@@ -185,6 +221,7 @@ impl TrayHandle {
         let status = Arc::new(Mutex::new(TrayStatus::default()));
         let service = TrayService::new(KlipperTray {
             status: Arc::clone(&status),
+            icon_pixmap: load_tray_icon_pixmap(),
         });
         let handle = service.handle();
         service.spawn();

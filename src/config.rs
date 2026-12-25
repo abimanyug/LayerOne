@@ -36,6 +36,54 @@ impl Default for ThemePreference {
     }
 }
 
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+pub enum ColorScheme {
+    Plasma,
+    Voron,
+    Nord,
+    Amber,
+    Emerald,
+}
+
+impl Default for ColorScheme {
+    fn default() -> Self {
+        Self::Plasma
+    }
+}
+
+impl ColorScheme {
+    pub fn to_index(self) -> i32 {
+        match self {
+            Self::Plasma => 0,
+            Self::Voron => 1,
+            Self::Nord => 2,
+            Self::Amber => 3,
+            Self::Emerald => 4,
+        }
+    }
+
+    pub fn from_index(idx: i32) -> Self {
+        match idx {
+            1 => Self::Voron,
+            2 => Self::Nord,
+            3 => Self::Amber,
+            4 => Self::Emerald,
+            _ => Self::Plasma,
+        }
+    }
+
+    /// Signature accent RGB for non-KDE schemes (Plasma uses KDE's live accent).
+    pub fn accent_rgb(self, kde_accent: [u8; 3]) -> [u8; 3] {
+        match self {
+            Self::Plasma => kde_accent,
+            Self::Voron => [239, 68, 68],    // Voron Stealth Crimson
+            Self::Nord => [136, 192, 208],   // Nord Frost Cyan
+            Self::Amber => [245, 158, 11],   // CNC Phosphor Amber
+            Self::Emerald => [16, 185, 129], // Cyber Lab Emerald
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AppConfig {
     #[serde(default = "default_true")]
@@ -46,6 +94,8 @@ pub struct AppConfig {
     pub notify_error: bool,
     pub notify_paused: bool,
     pub theme: ThemePreference,
+    #[serde(default)]
+    pub color_scheme: ColorScheme,
     pub bed_size_x: f32,
     pub bed_size_y: f32,
 }
@@ -66,6 +116,7 @@ impl Default for AppConfig {
             notify_error: true,
             notify_paused: true,
             theme: ThemePreference::FollowKde,
+            color_scheme: ColorScheme::Plasma,
             bed_size_x: 300.0,
             bed_size_y: 300.0,
         }

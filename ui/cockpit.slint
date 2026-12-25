@@ -229,6 +229,7 @@ export component CockpitView inherits Rectangle {
                         spacing: 10px;
 
                         Text {
+                            min-width: 0px;
                             text: job-title;
                             font-size: 14px;
                             font-weight: 700;
@@ -237,6 +238,7 @@ export component CockpitView inherits Rectangle {
                             overflow: elide;
                         }
                         if display-message != "": Text {
+                            min-width: 0px;
                             text: "— " + display-message;
                             font-size: 11.5px;
                             color: Theme.accent;
@@ -251,9 +253,61 @@ export component CockpitView inherits Rectangle {
                             show-dot: print-state == "PRINTING";
                             y: (parent.height - self.height) / 2;
                         }
-                        Rectangle { horizontal-stretch: 1; }
-                        if print-state == "PRINTING" || print-state == "PAUSED": Text { text: progress-pct; font-size: 13px; font-weight: 700; color: state-color; vertical-alignment: center; }
-                        if print-state == "PRINTING" || print-state == "PAUSED": Text { text: "·  " + layer-str + "  ·  Rem " + remaining-str + "  ·  ETA " + eta-str + "  ·  " + filament-str; font-size: 12px; color: Theme.text-muted; vertical-alignment: center; }
+                        Rectangle { horizontal-stretch: 1; min-width: 4px; }
+                        if print-state == "PRINTING" || print-state == "PAUSED": HorizontalLayout {
+                            horizontal-stretch: 0;
+                            spacing: 8px;
+                            Text {
+                                width: 42px;
+                                text: progress-pct;
+                                font-size: 13px;
+                                font-weight: 700;
+                                font-family: "monospace";
+                                color: state-color;
+                                horizontal-alignment: right;
+                                vertical-alignment: center;
+                            }
+                            Text { text: "·"; font-size: 12px; color: Theme.text-dim; vertical-alignment: center; }
+                            Text {
+                                min-width: 66px;
+                                text: layer-str;
+                                font-size: 12px;
+                                font-family: "monospace";
+                                color: Theme.text-muted;
+                                horizontal-alignment: right;
+                                vertical-alignment: center;
+                            }
+                            Text { text: "·"; font-size: 12px; color: Theme.text-dim; vertical-alignment: center; }
+                            Text {
+                                min-width: 82px;
+                                text: "Rem " + remaining-str;
+                                font-size: 12px;
+                                font-family: "monospace";
+                                color: Theme.text-muted;
+                                horizontal-alignment: right;
+                                vertical-alignment: center;
+                            }
+                            Text { text: "·"; font-size: 12px; color: Theme.text-dim; vertical-alignment: center; }
+                            Text {
+                                min-width: 72px;
+                                text: "ETA " + eta-str;
+                                font-size: 12px;
+                                font-family: "monospace";
+                                color: Theme.text-muted;
+                                horizontal-alignment: right;
+                                vertical-alignment: center;
+                            }
+                            Text { text: "·"; font-size: 12px; color: Theme.text-dim; vertical-alignment: center; }
+                            Text {
+                                min-width: 48px;
+                                text: filament-str;
+                                font-size: 12px;
+                                font-family: "monospace";
+                                color: Theme.text-muted;
+                                horizontal-alignment: right;
+                                vertical-alignment: center;
+                            }
+                        }
 
                         if exclude-object-count > 1: ModernButton {
                             horizontal-stretch: 0;
@@ -303,6 +357,8 @@ export component CockpitView inherits Rectangle {
             // =================================================================
             VerticalLayout {
                 horizontal-stretch: 57;
+                min-width: 0px;
+                preferred-width: 0px;
                 spacing: 10px;
 
                 // Top of Left Column: Split into 2 dedicated cards:
@@ -361,6 +417,8 @@ export component CockpitView inherits Rectangle {
                     // Box 2: Controls, Buttons & Live Tuning
                     SurfaceCard {
                         horizontal-stretch: 1;
+                        min-width: 0px;
+                        preferred-width: 0px;
                         VerticalLayout {
                             padding: 12px;
                             spacing: 10px;
@@ -524,7 +582,7 @@ export component CockpitView inherits Rectangle {
                             HorizontalLayout {
                                 spacing: 6px;
                                 Text { text: "Z-Offset"; font-size: 11.5px; color: Theme.text-muted; vertical-alignment: center; }
-                                Text { text: z-offset-str; font-size: 12px; font-family: "monospace"; font-weight: 700; color: Theme.text; vertical-alignment: center; }
+                                Text { width: 80px; text: z-offset-str; font-size: 12px; font-family: "monospace"; font-weight: 700; color: Theme.text; vertical-alignment: center; }
                                 Rectangle { horizontal-stretch: 1; }
                                 SegmentedTrack {
                                     height: 27px;
@@ -559,7 +617,7 @@ export component CockpitView inherits Rectangle {
                                     tint: Theme.bed;
                                     released(v) => { root.set-fan(v); }
                                 }
-                                Text { text: Math.round(fan-pct) + "%"; width: 34px; font-size: 11px; font-weight: 700; color: Theme.bed; vertical-alignment: center; horizontal-alignment: right; }
+                                Text { text: Math.round(fan-pct) + "%"; width: 36px; font-size: 11px; font-weight: 700; font-family: "monospace"; color: Theme.bed; vertical-alignment: center; horizontal-alignment: right; }
                                 SegmentedTrack {
                                     height: 24px;
                                     HorizontalLayout {
@@ -583,6 +641,8 @@ export component CockpitView inherits Rectangle {
                                     { k: "FLOW", v: root.live-flow-str, c: Theme.positive },
                                 ]: Rectangle {
                                     horizontal-stretch: 1;
+                                    min-width: 0px;
+                                    preferred-width: 0px;
                                     height: 36px;
                                     border-radius: 8px;
                                     background: Theme.well;
@@ -602,7 +662,7 @@ export component CockpitView inherits Rectangle {
                             if has-shaketune: HorizontalLayout {
                                 spacing: 6px;
                                 Text { text: "Shake&Tune"; font-size: 10.5px; font-weight: 700; color: Theme.text-muted; vertical-alignment: center; }
-                                ModernButton { horizontal-stretch: 1; label: "Axes Shaper"; variant: "tinted"; tint: Theme.accent; enabled: !root.is-printing; pad-x: 6px; pad-y: 4px; font-sz: 10.5px; clicked => { root.send-gcode("AXES_SHAPER_CALIBRATION"); } }
+                                ModernButton { horizontal-stretch: 1; label: "Axes Shaper"; variant: "secondary"; enabled: !root.is-printing; pad-x: 6px; pad-y: 4px; font-sz: 10.5px; clicked => { root.send-gcode("AXES_SHAPER_CALIBRATION"); } }
                                 ModernButton { horizontal-stretch: 1; label: "Compare Belts"; variant: "secondary"; enabled: !root.is-printing; pad-x: 6px; pad-y: 4px; font-sz: 10.5px; clicked => { root.send-gcode("COMPARE_BELTS_RESPONSES"); } }
                                 ModernButton { horizontal-stretch: 1; label: "Vibrations"; variant: "secondary"; enabled: !root.is-printing; pad-x: 6px; pad-y: 4px; font-sz: 10.5px; clicked => { root.send-gcode("CREATE_VIBRATIONS_PROFILE"); } }
                             }
@@ -737,10 +797,12 @@ export component CockpitView inherits Rectangle {
                                 dot-color: mmu-swatch-color;
                             }
                             Text {
+                                min-width: 0px;
                                 text: mmu-status-sub;
                                 font-size: 11.5px;
                                 color: Theme.text-muted;
                                 vertical-alignment: center;
+                                overflow: elide;
                             }
                             Rectangle { horizontal-stretch: 1; }
                             ModernButton { label: "Unload"; variant: "secondary"; enabled: root.mmu-can-send; pad-x: 10px; pad-y: 4px; font-sz: 11px; clicked => { root.send-gcode("MMU_UNLOAD"); } }
@@ -783,6 +845,8 @@ export component CockpitView inherits Rectangle {
             // =================================================================
             VerticalLayout {
                 horizontal-stretch: 43;
+                min-width: 0px;
+                preferred-width: 0px;
                 spacing: 10px;
 
                 // Edge-to-edge Camera Monitor with proper tall 16:9 / 4:3 framing & Floating HUD
@@ -911,7 +975,8 @@ export component CockpitView inherits Rectangle {
                                         : "BED & GANTRY";
                                     font-size: 10.5px;
                                     font-weight: 700;
-                                    letter-spacing: 0.6px;
+                                    font-family: "monospace";
+                                    letter-spacing: 0.4px;
                                     color: #f1f5fb;
                                     vertical-alignment: center;
                                 }
@@ -1029,6 +1094,8 @@ export component CockpitView inherits Rectangle {
                             spacing: 6px;
                             for s in extra-sensors: Rectangle {
                                 horizontal-stretch: 1;
+                                min-width: 0px;
+                                preferred-width: 0px;
                                 height: 38px;
                                 border-radius: 10px;
                                 background: @linear-gradient(180deg, Theme.card-elevated 0%, Theme.well 100%);
@@ -1048,9 +1115,9 @@ export component CockpitView inherits Rectangle {
                                                 : s.temp-val > 55.0 ? Theme.warning
                                                 : Theme.positive;
                                         }
-                                        Text { text: s.name; font-size: 9.5px; font-weight: 600; color: Theme.text-muted; overflow: elide; horizontal-stretch: 1; }
+                                        Text { min-width: 0px; text: s.name; font-size: 9.5px; font-weight: 600; color: Theme.text-muted; overflow: elide; horizontal-stretch: 1; }
                                     }
-                                    Text { text: s.temp; font-size: 12.5px; font-weight: 700; color: Theme.text; }
+                                    Text { text: s.temp; font-size: 12.5px; font-weight: 700; font-family: "monospace"; color: Theme.text; }
                                 }
                             }
                         }

@@ -392,6 +392,8 @@ export component ThermalArcGauge inherits Rectangle {
     property <angle> start-ang: 135deg;
     property <angle> sweep-ang: 270deg * progress;
 
+    min-width: 0px;
+    preferred-width: 0px;
     border-radius: 14px;
     background: @linear-gradient(180deg, Theme.card-elevated 0%, Theme.well 100%);
     border-width: 1px;
@@ -425,19 +427,20 @@ export component ThermalArcGauge inherits Rectangle {
                 vertical-alignment: center;
             }
             Rectangle {
+                width: 42px;
                 height: 16px;
                 border-radius: 8px;
                 background: root.tint.with-alpha(0.16);
-                HorizontalLayout {
-                    padding-left: 6px;
-                    padding-right: 6px;
-                    Text {
-                        text: root.power-str;
-                        font-size: 9px;
-                        font-weight: 700;
-                        color: root.tint;
-                        vertical-alignment: center;
-                    }
+                Text {
+                    width: parent.width;
+                    height: parent.height;
+                    text: root.power-str;
+                    font-size: 9px;
+                    font-weight: 700;
+                    font-family: "monospace";
+                    color: root.tint;
+                    horizontal-alignment: center;
+                    vertical-alignment: center;
                 }
             }
         }
@@ -510,12 +513,14 @@ export component ThermalArcGauge inherits Rectangle {
                     text: root.temp-str;
                     font-size: 20px;
                     font-weight: 700;
+                    font-family: "monospace";
                     color: Theme.text;
                     horizontal-alignment: center;
                 }
                 Text {
                     text: root.target-str;
                     font-size: 10.5px;
+                    font-family: "monospace";
                     color: Theme.text-muted;
                     horizontal-alignment: center;
                 }
@@ -748,6 +753,8 @@ export component SpoolCartridge inherits Rectangle {
     in property <bool> enabled: true;
     callback clicked();
 
+    min-width: 0px;
+    preferred-width: 0px;
     height: 46px;
     border-radius: 11px;
     opacity: enabled ? 1.0 : 0.55;
