@@ -128,6 +128,28 @@ export struct GcodeFileItem {
     date-str: string,
 }
 
+export struct ConfigTreeItem {
+    path: string,
+    name: string,
+    depth: int,
+    is-dir: bool,
+    expanded: bool,
+    is-image: bool,
+    size-str: string,
+    active: bool,
+}
+
+export struct ConfigCodeLine {
+    line-no: string,
+    kind: int, // 0=normal, 1=section, 2=comment, 3=keyval, 4=jinja
+    prefix: string,
+    key: string,
+    sep: string,
+    val: string,
+    val-kind: int, // 0=default, 1=num/bool, 2=pin/path
+    comment: string,
+}
+
 export struct PowerDeviceItem {
     name: string,
     on: bool,

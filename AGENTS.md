@@ -16,7 +16,6 @@ description: Project rules, user preferences, architecture pointers, and Slint 1
 1. **Stack**: Pure **Rust + Slint 1.9** (`slint`, `tokio`, `tokio-tungstenite`, `reqwest`, `ksni`, `notify-rust`, `rfd`).
 2. **Explicitly Excluded Features** (do NOT add these):
    - No **Spoolman** integration.
-   - No **Config File Editor**.
    - No **Timelapse** viewer/manager.
    - No **Demo Mode**.
    - No **"Motors On"** button — stepper motors engage automatically on homing. Keep only **Motors Off** (`M84`), enabled only when `steppers_enabled || is_homed`.

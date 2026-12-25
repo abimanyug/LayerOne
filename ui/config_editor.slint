@@ -1,0 +1,543 @@
+import { ScrollView } from "std-widgets.slint";
+import { Theme, ConfigTreeItem, ConfigCodeLine } from "theme.slint";
+import {
+    SurfaceCard, Well, SegmentedTrack, SegBtn, ModernButton, ModernInput,
+    StatusPill, SectionTitle
+} from "components.slint";
+
+export component ConfigEditorView inherits Rectangle {
+    in property <[ConfigTreeItem]> files: [];
+    in-out property <string> search-query: "";
+    in-out property <bool> hide-backups: true;
+    in property <string> active-path: "";
+    in property <bool> is-image: false;
+    in property <image> preview-image;
+    in-out property <string> editor-text: "";
+    in property <string> line-numbers-text: "";
+    in property <[ConfigCodeLine]> highlighted-lines: [];
+    in-out property <bool> edit-mode: false;
+    in property <bool> dirty: false;
+    in property <bool> busy: false;
+    in property <string> status-str: "";
+    in property <bool> is-printing: false;
+
+    callback refresh-files();
+    callback upload-file();
+    callback download-file();
+    callback search-changed(string);
+    callback toggle-hide-backups(bool);
+    callback toggle-dir(string);
+    callback open-file(string);
+    callback content-edited(string);
+    callback switch-edit-mode(bool);
+    callback revert-file();
+    callback save-file(bool); // bool = restart_firmware
+
+    background: transparent;
+
+    HorizontalLayout {
+        padding-left: 16px;
+        padding-right: 16px;
+        padding-bottom: 16px;
+        spacing: 12px;
+
+        // =================================================================
+        // LEFT SIDEBAR: Collapsible Moonraker Config Folder Tree
+        // =================================================================
+        SurfaceCard {
+            width: 300px;
+            VerticalLayout {
+                padding: 12px;
+                spacing: 9px;
+
+                HorizontalLayout {
+                    spacing: 6px;
+                    SectionTitle { text: "CONFIG TREE"; vertical-alignment: center; }
+                    Rectangle { horizontal-stretch: 1; }
+                    ModernButton {
+                        label: "Upload";
+                        variant: "primary";
+                        pad-x: 9px; pad-y: 4px; font-sz: 10.5px;
+                        clicked => { root.upload-file(); }
+                    }
+                    ModernButton {
+                        label: "↻";
+                        variant: "secondary";
+                        pad-x: 8px; pad-y: 4px; font-sz: 11px;
+                        clicked => { root.refresh-files(); }
+                    }
+                }
+
+                HorizontalLayout {
+                    spacing: 6px;
+                    ModernInput {
+                        horizontal-stretch: 1;
+                        height: 29px;
+                        text <=> root.search-query;
+                        placeholder: "Filter files & folders…";
+                        font-sz: 11.5px;
+                        edited(q) => { root.search-changed(q); }
+                    }
+                    ModernButton {
+                        horizontal-stretch: 0;
+                        label: root.hide-backups ? "Backups: Off" : "Backups: On";
+                        variant: root.hide-backups ? "secondary" : "tinted";
+                        pad-x: 8px; pad-y: 4px; font-sz: 10px;
+                        clicked => {
+                            root.hide-backups = !root.hide-backups;
+                            root.toggle-hide-backups(root.hide-backups);
+                        }
+                    }
+                }
+
+                Well {
+                    vertical-stretch: 1;
+                    clip: true;
+                    ScrollView {
+                        width: parent.width;
+                        height: parent.height;
+                        VerticalLayout {
+                            padding: 6px;
+                            spacing: 2px;
+                            alignment: start;
+
+                            if files.length == 0: VerticalLayout {
+                                padding: 18px;
+                                alignment: center;
+                                Text {
+                                    text: "No config files found.";
+                                    font-size: 12px;
+                                    color: Theme.text-muted;
+                                    horizontal-alignment: center;
+                                }
+                            }
+
+                            for item in files: Rectangle {
+                                height: 30px;
+                                border-radius: 7px;
+                                background: item.active
+                                    ? Theme.accent.with-alpha(0.18)
+                                    : fta.has-hover ? Theme.hover : transparent;
+                                border-width: item.active ? 1px : 0px;
+                                border-color: Theme.accent.with-alpha(0.45);
+                                animate background { duration: 90ms; }
+
+                                HorizontalLayout {
+                                    padding-left: 8px + item.depth * 14px;
+                                    padding-right: 8px;
+                                    spacing: 6px;
+
+                                    // Folder chevron or file glyph
+                                    Text {
+                                        width: 14px;
+                                        text: item.is-dir
+                                            ? (item.expanded ? "▾" : "▸")
+                                            : (item.is-image ? "▣" : "·");
+                                        font-size: item.is-dir ? 12px : 11px;
+                                        font-weight: 700;
+                                        color: item.is-dir ? Theme.warning
+                                            : item.is-image ? Theme.positive
+                                            : Theme.text-dim;
+                                        horizontal-alignment: center;
+                                        vertical-alignment: center;
+                                    }
+
+                                    Text {
+                                        horizontal-stretch: 1;
+                                        min-width: 0px;
+                                        text: item.name;
+                                        font-size: 12px;
+                                        font-family: "monospace";
+                                        font-weight: (item.is-dir || item.active) ? 700 : 500;
+                                        color: item.active ? Theme.accent
+                                            : item.is-dir ? Theme.text
+                                            : Theme.text;
+                                        vertical-alignment: center;
+                                        overflow: elide;
+                                    }
+
+                                    if item.is-image: Rectangle {
+                                        height: 16px;
+                                        border-radius: 4px;
+                                        y: (parent.height - self.height) / 2;
+                                        background: Theme.positive.with-alpha(0.16);
+                                        HorizontalLayout {
+                                            padding-left: 5px; padding-right: 5px;
+                                            Text {
+                                                text: "IMG";
+                                                font-size: 8.5px;
+                                                font-weight: 700;
+                                                color: Theme.positive;
+                                                vertical-alignment: center;
+                                            }
+                                        }
+                                    }
+
+                                    if !item.is-dir && !item.is-image: Text {
+                                        text: item.size-str;
+                                        font-size: 9.5px;
+                                        font-family: "monospace";
+                                        color: Theme.text-dim;
+                                        vertical-alignment: center;
+                                    }
+                                }
+
+                                fta := TouchArea {
+                                    mouse-cursor: pointer;
+                                    clicked => {
+                                        if item.is-dir {
+                                            root.toggle-dir(item.path);
+                                        } else {
+                                            root.open-file(item.path);
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // =================================================================
+        // RIGHT PANE: Image Viewer OR Syntax-Highlighted / Line-Numbered Editor
+        // =================================================================
+        SurfaceCard {
+            horizontal-stretch: 1;
+            min-width: 0px;
+            preferred-width: 0px;
+
+            VerticalLayout {
+                padding: 12px;
+                spacing: 10px;
+
+                // Toolbar
+                HorizontalLayout {
+                    spacing: 8px;
+
+                    Text {
+                        min-width: 0px;
+                        text: root.active-path != "" ? root.active-path : "No file selected";
+                        font-size: 13.5px;
+                        font-family: "monospace";
+                        font-weight: 700;
+                        color: root.active-path != "" ? Theme.text : Theme.text-muted;
+                        vertical-alignment: center;
+                        overflow: elide;
+                    }
+
+                    if root.dirty && !root.is-image: StatusPill {
+                        horizontal-stretch: 0;
+                        height: 22px;
+                        label: "MODIFIED";
+                        tint: Theme.warning;
+                        show-dot: true;
+                        y: (parent.height - self.height) / 2;
+                    }
+
+                    if root.busy: StatusPill {
+                        horizontal-stretch: 0;
+                        height: 22px;
+                        label: "SYNCING…";
+                        tint: Theme.accent;
+                        y: (parent.height - self.height) / 2;
+                    }
+
+                    Rectangle { horizontal-stretch: 1; }
+
+                    if root.active-path != "" && !root.is-image: SegmentedTrack {
+                        height: 28px;
+                        y: (parent.height - self.height) / 2;
+                        HorizontalLayout {
+                            padding: 2px;
+                            spacing: 2px;
+                            SegBtn {
+                                label: "Highlighted";
+                                active: !root.edit-mode;
+                                pad-x: 9px; pad-y: 2px; font-sz: 10.5px;
+                                clicked => { root.edit-mode = false; root.switch-edit-mode(false); }
+                            }
+                            SegBtn {
+                                label: "Edit";
+                                active: root.edit-mode;
+                                pad-x: 11px; pad-y: 2px; font-sz: 10.5px;
+                                clicked => { root.edit-mode = true; root.switch-edit-mode(true); }
+                            }
+                        }
+                    }
+
+                    if root.active-path != "": ModernButton {
+                        label: "Download";
+                        variant: "secondary";
+                        enabled: !root.busy;
+                        pad-x: 10px; pad-y: 5px;
+                        clicked => { root.download-file(); }
+                    }
+
+                    if root.active-path != "" && !root.is-image: ModernButton {
+                        label: "Revert";
+                        variant: "secondary";
+                        enabled: root.dirty && !root.busy;
+                        pad-x: 10px; pad-y: 5px;
+                        clicked => { root.revert-file(); }
+                    }
+                    if root.active-path != "" && !root.is-image: ModernButton {
+                        label: "Save";
+                        variant: "secondary";
+                        enabled: !root.busy;
+                        pad-x: 11px; pad-y: 5px;
+                        clicked => { root.save-file(false); }
+                    }
+                    if root.active-path != "" && !root.is-image: ModernButton {
+                        label: "Save & Restart";
+                        variant: "primary";
+                        enabled: !root.busy && !root.is-printing;
+                        pad-x: 13px; pad-y: 5px;
+                        clicked => { root.save-file(true); }
+                    }
+                }
+
+                // Viewer / Code Surface
+                Well {
+                    vertical-stretch: 1;
+                    clip: true;
+
+                    if root.active-path == "": VerticalLayout {
+                        width: parent.width;
+                        height: parent.height;
+                        alignment: center;
+                        spacing: 6px;
+                        Text {
+                            text: "Select a file from the config tree";
+                            font-size: 14px;
+                            font-weight: 600;
+                            color: Theme.text-muted;
+                            horizontal-alignment: center;
+                        }
+                        Text {
+                            text: "Inspect Shake&Tune PNG plots, view syntax-highlighted configs with line numbers, or edit & save to Moonraker.";
+                            font-size: 12px;
+                            color: Theme.text-dim;
+                            horizontal-alignment: center;
+                        }
+                    }
+
+                    // Image Preview Mode (PNG / JPG / WEBP / etc.)
+                    if root.active-path != "" && root.is-image: Rectangle {
+                        width: parent.width;
+                        height: parent.height;
+                        background: transparent;
+                        Image {
+                            x: 12px;
+                            y: 12px;
+                            width: parent.width - 24px;
+                            height: parent.height - 24px;
+                            source: root.preview-image;
+                            image-fit: contain;
+                        }
+                    }
+
+                    // Text Mode 1: Syntax-Highlighted View with Line Numbers
+                    if root.active-path != "" && !root.is-image && !root.edit-mode: ScrollView {
+                        width: parent.width;
+                        height: parent.height;
+
+                        VerticalLayout {
+                            padding-top: 8px;
+                            padding-bottom: 12px;
+                            spacing: 0px;
+                            alignment: start;
+
+                            for ln in root.highlighted-lines: Rectangle {
+                                height: 20px;
+                                background: ln.kind == 1
+                                    ? Theme.accent.with-alpha(0.08)
+                                    : lta.has-hover ? Theme.text.with-alpha(0.04) : transparent;
+
+                                HorizontalLayout {
+                                    spacing: 0px;
+                                    alignment: start;
+
+                                    Rectangle {
+                                        width: 48px;
+                                        background: Theme.card.with-alpha(0.45);
+                                        Text {
+                                            x: 0px;
+                                            width: parent.width - 10px;
+                                            height: parent.height;
+                                            text: ln.line-no;
+                                            font-family: "monospace";
+                                            font-size: 11.5px;
+                                            color: Theme.text-dim;
+                                            horizontal-alignment: right;
+                                            vertical-alignment: center;
+                                        }
+                                    }
+                                    Rectangle { width: 1px; background: Theme.border; }
+
+                                    HorizontalLayout {
+                                        padding-left: 12px;
+                                        padding-right: 16px;
+                                        spacing: 0px;
+                                        alignment: start;
+
+                                        if ln.kind == 1: Text {
+                                            text: ln.prefix;
+                                            font-family: "monospace";
+                                            font-size: 12.5px;
+                                            font-weight: 700;
+                                            color: Theme.accent;
+                                            vertical-alignment: center;
+                                        }
+                                        if ln.kind == 2: Text {
+                                            text: ln.prefix;
+                                            font-family: "monospace";
+                                            font-size: 12.5px;
+                                            color: Theme.text-dim;
+                                            vertical-alignment: center;
+                                        }
+                                        if ln.kind == 4: Text {
+                                            text: ln.prefix;
+                                            font-family: "monospace";
+                                            font-size: 12.5px;
+                                            color: Theme.warning;
+                                            vertical-alignment: center;
+                                        }
+                                        if ln.kind == 0: Text {
+                                            text: ln.prefix;
+                                            font-family: "monospace";
+                                            font-size: 12.5px;
+                                            color: Theme.text;
+                                            vertical-alignment: center;
+                                        }
+                                        if ln.kind == 3: HorizontalLayout {
+                                            spacing: 0px;
+                                            if ln.prefix != "": Text {
+                                                text: ln.prefix;
+                                                font-family: "monospace";
+                                                font-size: 12.5px;
+                                                color: Theme.text;
+                                                vertical-alignment: center;
+                                            }
+                                            Text {
+                                                text: ln.key;
+                                                font-family: "monospace";
+                                                font-size: 12.5px;
+                                                font-weight: 600;
+                                                color: Theme.bed;
+                                                vertical-alignment: center;
+                                            }
+                                            Text {
+                                                text: ln.sep;
+                                                font-family: "monospace";
+                                                font-size: 12.5px;
+                                                color: Theme.text-muted;
+                                                vertical-alignment: center;
+                                            }
+                                            if ln.val != "": Text {
+                                                text: ln.val;
+                                                font-family: "monospace";
+                                                font-size: 12.5px;
+                                                color: ln.val-kind == 1 ? Theme.extruder
+                                                    : ln.val-kind == 2 ? Theme.positive
+                                                    : Theme.text;
+                                                vertical-alignment: center;
+                                            }
+                                        }
+                                        if ln.comment != "": Text {
+                                            text: ln.comment;
+                                            font-family: "monospace";
+                                            font-size: 12.5px;
+                                            color: Theme.text-dim;
+                                            vertical-alignment: center;
+                                        }
+                                    }
+                                }
+
+                                lta := TouchArea {
+                                    mouse-cursor: text;
+                                    clicked => {
+                                        root.edit-mode = true;
+                                        root.switch-edit-mode(true);
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    // Text Mode 2: Full-Buffer Editable Monospace TextInput with Synced Line Numbers
+                    if root.active-path != "" && !root.is-image && root.edit-mode: ScrollView {
+                        width: parent.width;
+                        height: parent.height;
+
+                        HorizontalLayout {
+                            padding-top: 10px;
+                            padding-bottom: 14px;
+                            spacing: 0px;
+                            alignment: start;
+
+                            Rectangle {
+                                width: 48px;
+                                background: Theme.card.with-alpha(0.45);
+                                Text {
+                                    x: 0px;
+                                    y: 0px;
+                                    width: parent.width - 10px;
+                                    text: root.line-numbers-text;
+                                    font-family: "monospace";
+                                    font-size: 12.5px;
+                                    color: Theme.text-dim;
+                                    horizontal-alignment: right;
+                                }
+                            }
+                            Rectangle { width: 1px; background: Theme.border; }
+
+                            Rectangle {
+                                min-width: max(600px, code-input.preferred-width + 28px);
+                                min-height: max(300px, code-input.preferred-height + 24px);
+                                background: transparent;
+                                code-input := TextInput {
+                                    x: 12px;
+                                    y: 0px;
+                                    width: parent.width - 24px;
+                                    height: parent.height;
+                                    text <=> root.editor-text;
+                                    font-family: "monospace";
+                                    font-size: 12.5px;
+                                    color: Theme.text;
+                                    selection-background-color: Theme.accent.with-alpha(0.35);
+                                    selection-foreground-color: Theme.text;
+                                    single-line: false;
+                                    wrap: no-wrap;
+                                    edited => { root.content-edited(self.text); }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // Footer Status Bar
+                HorizontalLayout {
+                    spacing: 10px;
+                    Text {
+                        text: root.status-str != ""
+                            ? root.status-str
+                            : (root.is-printing && !root.is-image
+                                ? "Print in progress — Save & Restart is disabled until print finishes."
+                                : (root.is-image
+                                    ? "Image preview · Use Download to save a local copy."
+                                    : (!root.edit-mode
+                                        ? "Syntax-highlighted view · Click any line or 'Edit' to modify."
+                                        : "Edit mode · Save uploads directly to Moonraker's config directory.")));
+                        font-size: 11px;
+                        font-family: "monospace";
+                        color: (root.is-printing && !root.is-image) ? Theme.warning : Theme.text-muted;
+                        vertical-alignment: center;
+                        horizontal-stretch: 1;
+                        overflow: elide;
+                    }
+                }
+            }
+        }
+    }
+}

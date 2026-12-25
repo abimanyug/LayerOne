@@ -1,8 +1,11 @@
 import { ScrollView } from "std-widgets.slint";
-import { Theme, HistoryJobItem, UpdateItem } from "theme.slint";
-import { SurfaceCard, Well, ModernButton, ModernProgress, StatusPill, SectionTitle } from "components.slint";
+import { Theme, HistoryJobItem, UpdateItem, ConfigTreeItem, ConfigCodeLine } from "theme.slint";
+import { SurfaceCard, Well, SegmentedTrack, SegBtn, ModernButton, ModernProgress, StatusPill, SectionTitle } from "components.slint";
+import { ConfigEditorView } from "config_editor.slint";
 
-export component MachinePageView inherits ScrollView {
+export component MachinePageView inherits Rectangle {
+    in-out property <int> sub-tab: 0; // 0=Host & History, 1=Config Editor
+
     // Host Telemetry
     in property <float> cpu-pct: 0.0;
     in property <bool> is-printing: false;
@@ -23,17 +26,112 @@ export component MachinePageView inherits ScrollView {
     in property <string> success-rate-str: "--";
     in property <[HistoryJobItem]> history-jobs: [];
 
+    // Config File Editor
+    in property <[ConfigTreeItem]> config-files: [];
+    in-out property <string> config-search: "";
+    in-out property <bool> config-hide-backups: true;
+    in property <string> config-active-path: "";
+    in property <bool> config-is-image: false;
+    in property <image> config-preview-image;
+    in-out property <string> config-editor-text: "";
+    in property <string> config-line-numbers: "";
+    in property <[ConfigCodeLine]> config-highlighted-lines: [];
+    in-out property <bool> config-edit-mode: false;
+    in property <bool> config-dirty: false;
+    in property <bool> config-busy: false;
+    in property <string> config-status-str: "";
+
+    callback sub-tab-changed(int);
     callback refresh-machine();
     callback trigger-update(string);
     callback restart-service(string);
     callback request-reboot();
     callback request-shutdown();
     callback request-reprint(string);
+    callback refresh-config-files();
+    callback upload-config-file();
+    callback download-config-file();
+    callback config-search-changed(string);
+    callback toggle-config-backups(bool);
+    callback toggle-config-dir(string);
+    callback open-config-file(string);
+    callback config-content-edited(string);
+    callback config-switch-edit-mode(bool);
+    callback revert-config-file();
+    callback save-config-file(bool);
+
+    background: transparent;
 
     VerticalLayout {
-        padding: 16px;
-        spacing: 14px;
-        alignment: start;
+        spacing: 0px;
+
+        // Top Sub-Tab Switcher (Host & History | Config Editor)
+        HorizontalLayout {
+            padding-left: 16px;
+            padding-right: 16px;
+            padding-top: 12px;
+            padding-bottom: 8px;
+            spacing: 12px;
+
+            SegmentedTrack {
+                height: 32px;
+                HorizontalLayout {
+                    padding: 3px;
+                    spacing: 2px;
+                    SegBtn {
+                        label: "Host & History";
+                        active: root.sub-tab == 0;
+                        pad-x: 12px;
+                        clicked => { root.sub-tab = 0; root.sub-tab-changed(0); }
+                    }
+                    SegBtn {
+                        label: root.config-dirty ? "Config Editor •" : "Config Editor";
+                        active: root.sub-tab == 1;
+                        pad-x: 12px;
+                        clicked => { root.sub-tab = 1; root.sub-tab-changed(1); }
+                    }
+                }
+            }
+            Rectangle { horizontal-stretch: 1; }
+        }
+
+        if sub-tab == 1: ConfigEditorView {
+            vertical-stretch: 1;
+            files: root.config-files;
+            search-query <=> root.config-search;
+            hide-backups <=> root.config-hide-backups;
+            active-path: root.config-active-path;
+            is-image: root.config-is-image;
+            preview-image: root.config-preview-image;
+            editor-text <=> root.config-editor-text;
+            line-numbers-text: root.config-line-numbers;
+            highlighted-lines: root.config-highlighted-lines;
+            edit-mode <=> root.config-edit-mode;
+            dirty: root.config-dirty;
+            busy: root.config-busy;
+            status-str: root.config-status-str;
+            is-printing: root.is-printing;
+            refresh-files => { root.refresh-config-files(); }
+            upload-file => { root.upload-config-file(); }
+            download-file => { root.download-config-file(); }
+            search-changed(q) => { root.config-search-changed(q); }
+            toggle-hide-backups(h) => { root.toggle-config-backups(h); }
+            toggle-dir(d) => { root.toggle-config-dir(d); }
+            open-file(p) => { root.open-config-file(p); }
+            content-edited(t) => { root.config-content-edited(t); }
+            switch-edit-mode(e) => { root.config-switch-edit-mode(e); }
+            revert-file => { root.revert-config-file(); }
+            save-file(r) => { root.save-config-file(r); }
+        }
+
+        if sub-tab == 0: ScrollView {
+            vertical-stretch: 1;
+            VerticalLayout {
+                padding-left: 16px;
+                padding-right: 16px;
+                padding-bottom: 16px;
+                spacing: 14px;
+                alignment: start;
 
         // 0. Moonraker Server Warnings (if any)
         if server-warnings.length > 0: Rectangle {
@@ -268,6 +366,8 @@ export component MachinePageView inherits ScrollView {
                         }
                     }
                 }
+            }
+        }
             }
         }
     }

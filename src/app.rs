@@ -17,7 +17,7 @@ use crate::state::{
 };
 use chrono::{Local, TimeZone};
 use serde_json::Value;
-use slint::{Color, ComponentHandle, Image, ModelRc, SharedString, Timer, TimerMode, VecModel};
+use slint::{Color, ComponentHandle, Image, Model, ModelRc, SharedString, Timer, TimerMode, VecModel};
 use std::cell::RefCell;
 use std::collections::VecDeque;
 use std::rc::Rc;
@@ -56,6 +56,15 @@ struct Controller {
     editing_profile_id: Option<String>,
     files_search: String,
     files_sort_mode: i32,
+    config_search: String,
+    config_hide_backups: bool,
+    config_expanded_dirs: std::collections::HashSet<String>,
+    config_selected_dir: String,
+    config_active_path: String,
+    config_is_image: bool,
+    config_active_bytes: Option<Vec<u8>>,
+    config_original_content: String,
+    config_dirty: bool,
     macro_search: String,
     console_history: Vec<String>,
     console_hist_idx: Option<usize>,
@@ -279,6 +288,28 @@ impl Controller {
             })
             .collect();
         win.set_files(ModelRc::new(VecModel::from(items)));
+    }
+
+    fn sync_config_files_ui(&self, win: &AppWindow) {
+        let q = self.config_search.trim().to_lowercase();
+        let filtered: Vec<&crate::state::ConfigFile> = self
+            .state
+            .config_files
+            .iter()
+            .filter(|f| {
+                if self.config_hide_backups && is_klipper_backup(&f.path) {
+                    return false;
+                }
+                q.is_empty() || f.path.to_lowercase().contains(&q)
+            })
+            .collect();
+        let items = build_config_tree(
+            &filtered,
+            &self.config_expanded_dirs,
+            &self.config_active_path,
+            !q.is_empty(),
+        );
+        win.set_config_files(ModelRc::new(VecModel::from(items)));
     }
 
     fn sync_ui(&mut self, win: &AppWindow) {
@@ -672,7 +703,7 @@ impl Controller {
                 }
             })
             .collect();
-        win.set_mmu_gates(ModelRc::new(VecModel::from(gates)));
+        set_model_if_changed(win.get_mmu_gates(), gates, |m| win.set_mmu_gates(m));
 
         // Macros (excluding Klipper rename_existing overrides + filtered by search query) & Power Devices
         let mq = self.macro_search.trim().to_lowercase();
@@ -683,7 +714,7 @@ impl Controller {
             .filter(|m| mq.is_empty() || m.to_lowercase().contains(&mq))
             .map(|m| m.clone().into())
             .collect();
-        win.set_macros(ModelRc::new(VecModel::from(macro_list)));
+        set_model_if_changed(win.get_macros(), macro_list, |m| win.set_macros(m));
 
         let is_printing = st.print_state == "printing";
         let pdevs: Vec<PowerDeviceItem> = st
@@ -695,7 +726,7 @@ impl Controller {
                 locked: d.locked_while_printing && is_printing,
             })
             .collect();
-        win.set_power_devices(ModelRc::new(VecModel::from(pdevs)));
+        set_model_if_changed(win.get_power_devices(), pdevs, |m| win.set_power_devices(m));
 
         // Output Pins, Extra Fans & Live Machine Limits
         let pins: Vec<OutputPinItem> = st
@@ -708,7 +739,7 @@ impl Controller {
                 is_pwm: pin.is_pwm,
             })
             .collect();
-        win.set_output_pins(ModelRc::new(VecModel::from(pins)));
+        set_model_if_changed(win.get_output_pins(), pins, |m| win.set_output_pins(m));
 
         let efans: Vec<ExtraFanItem> = st
             .extra_fans
@@ -720,7 +751,7 @@ impl Controller {
                 controllable: f.controllable,
             })
             .collect();
-        win.set_extra_fans(ModelRc::new(VecModel::from(efans)));
+        set_model_if_changed(win.get_extra_fans(), efans, |m| win.set_extra_fans(m));
 
         let fsens: Vec<FilamentSensorItem> = st
             .filament_sensors
@@ -732,7 +763,7 @@ impl Controller {
                 enabled: s.enabled,
             })
             .collect();
-        win.set_filament_sensors(ModelRc::new(VecModel::from(fsens)));
+        set_model_if_changed(win.get_filament_sensors(), fsens, |m| win.set_filament_sensors(m));
 
         win.set_max_velocity(st.max_velocity);
         win.set_max_accel(st.max_accel);
@@ -764,7 +795,7 @@ impl Controller {
                 }
             })
             .collect();
-        win.set_mmu_ttg_map(ModelRc::new(VecModel::from(ttg_items)));
+        set_model_if_changed(win.get_mmu_ttg_map(), ttg_items, |m| win.set_mmu_ttg_map(m));
 
         // Bed Mesh / Heightmap
         let has_mesh = !st.bed_mesh.matrix.is_empty();
@@ -856,11 +887,13 @@ impl Controller {
 
             let abs_max = st.bed_mesh.min_z.abs().max(st.bed_mesh.max_z.abs()).max(0.05);
             win.set_mesh_scale_top(format!("+{:.3}", abs_max).into());
+            win.set_mesh_scale_hi_mid(format!("+{:.3}", abs_max * 0.5).into());
+            win.set_mesh_scale_lo_mid(format!("-{:.3}", abs_max * 0.5).into());
             win.set_mesh_scale_bot(format!("-{:.3}", abs_max).into());
         }
 
         let mprofs: Vec<SharedString> = st.bed_mesh.profiles.iter().map(|s| s.clone().into()).collect();
-        win.set_mesh_profiles(ModelRc::new(VecModel::from(mprofs)));
+        set_model_if_changed(win.get_mesh_profiles(), mprofs, |m| win.set_mesh_profiles(m));
         if self.colorbar_dark != Some(dark) {
             win.set_heightmap_colorbar(render_colorbar(dark));
             self.colorbar_dark = Some(dark);
@@ -891,7 +924,7 @@ impl Controller {
                 amount: s.amount.clone().into(),
             })
             .collect();
-        win.set_screws_tilt_items(ModelRc::new(VecModel::from(sc_items)));
+        set_model_if_changed(win.get_screws_tilt_items(), sc_items, |m| win.set_screws_tilt_items(m));
 
         // Exclude Object
         let eo_items: Vec<ExcludeObjectItem> = st
@@ -904,7 +937,7 @@ impl Controller {
                 excluded: st.exclude_object.excluded_objects.iter().any(|e| e == &o.name),
             })
             .collect();
-        win.set_exclude_objects(ModelRc::new(VecModel::from(eo_items)));
+        set_model_if_changed(win.get_exclude_objects(), eo_items, |m| win.set_exclude_objects(m));
         if self.exclude_dirty {
             if st.exclude_object.objects.is_empty() {
                 win.set_exclude_map_image(Image::default());
@@ -929,7 +962,7 @@ impl Controller {
             .iter()
             .map(|s| s.clone().into())
             .collect();
-        win.set_available_services(ModelRc::new(VecModel::from(svcs)));
+        set_model_if_changed(win.get_available_services(), svcs, |m| win.set_available_services(m));
 
         // Host Telemetry, Updates & Print History
         win.set_cpu_pct(st.host_stats.cpu_usage);
@@ -959,14 +992,14 @@ impl Controller {
                 needs_update: u.needs_update,
             })
             .collect();
-        win.set_updates(ModelRc::new(VecModel::from(upd_items)));
+        set_model_if_changed(win.get_updates(), upd_items, |m| win.set_updates(m));
 
         let warns: Vec<SharedString> = st
             .server_warnings
             .iter()
             .map(|w| w.clone().into())
             .collect();
-        win.set_server_warnings(ModelRc::new(VecModel::from(warns)));
+        set_model_if_changed(win.get_server_warnings(), warns, |m| win.set_server_warnings(m));
 
         let jq_items: Vec<QueuedJobItem> = st
             .job_queue
@@ -976,7 +1009,7 @@ impl Controller {
                 filename: j.filename.clone().into(),
             })
             .collect();
-        win.set_job_queue(ModelRc::new(VecModel::from(jq_items)));
+        set_model_if_changed(win.get_job_queue(), jq_items, |m| win.set_job_queue(m));
         win.set_queue_state(st.job_queue_state.clone().into());
 
         win.set_total_jobs_str(st.history_totals.total_jobs.to_string().into());
@@ -1018,7 +1051,7 @@ impl Controller {
                 }
             })
             .collect();
-        win.set_history_jobs(ModelRc::new(VecModel::from(hist_items)));
+        set_model_if_changed(win.get_history_jobs(), hist_items, |m| win.set_history_jobs(m));
 
         // Tray update
         self.update_tray();
@@ -1123,6 +1156,73 @@ impl Controller {
                 MoonrakerEvent::FilesUpdated(files) => {
                     self.state.files = files;
                     self.sync_files_ui(win);
+                }
+                MoonrakerEvent::ConfigFilesUpdated(files) => {
+                    self.state.config_files = files;
+                    self.sync_config_files_ui(win);
+                }
+                MoonrakerEvent::ConfigFileLoaded { path, content } => {
+                    self.config_active_path = path.clone();
+                    self.config_is_image = false;
+                    self.config_active_bytes = None;
+                    self.config_original_content = content.clone();
+                    self.config_dirty = false;
+                    let highlighted = tokenize_klipper_config(&content);
+                    let line_nums = build_line_numbers(&content);
+                    let lines = highlighted.len();
+                    win.set_config_active_path(path.into());
+                    win.set_config_is_image(false);
+                    win.set_config_editor_text(content.into());
+                    win.set_config_line_numbers(line_nums.into());
+                    win.set_config_highlighted_lines(ModelRc::new(VecModel::from(highlighted)));
+                    win.set_config_edit_mode(false);
+                    win.set_config_dirty(false);
+                    win.set_config_busy(false);
+                    win.set_config_status_str(format!("{lines} lines loaded").into());
+                    self.sync_config_files_ui(win);
+                }
+                MoonrakerEvent::ConfigImageLoaded { path, bytes } => {
+                    self.config_active_path = path.clone();
+                    self.config_is_image = true;
+                    self.config_dirty = false;
+                    let byte_len = bytes.len() as u64;
+                    match image::load_from_memory(&bytes) {
+                        Ok(dyn_img) => {
+                            let rgba = dyn_img.to_rgba8();
+                            let (w, h) = rgba.dimensions();
+                            let buf = slint::SharedPixelBuffer::<slint::Rgba8Pixel>::clone_from_slice(
+                                rgba.as_raw(),
+                                w,
+                                h,
+                            );
+                            win.set_config_preview_image(Image::from_rgba8(buf));
+                            win.set_config_status_str(
+                                format!("{w} × {h} px  ·  {}", format_bytes(byte_len)).into(),
+                            );
+                        }
+                        Err(e) => {
+                            win.set_config_status_str(format!("Image decode failed: {e}").into());
+                        }
+                    }
+                    self.config_active_bytes = Some(bytes);
+                    win.set_config_active_path(path.into());
+                    win.set_config_is_image(true);
+                    win.set_config_dirty(false);
+                    win.set_config_busy(false);
+                    self.sync_config_files_ui(win);
+                }
+                MoonrakerEvent::ConfigFileSaved { path, restarted } => {
+                    self.config_original_content = win.get_config_editor_text().to_string();
+                    self.config_dirty = false;
+                    win.set_config_dirty(false);
+                    win.set_config_busy(false);
+                    let msg = if restarted {
+                        format!("Saved {path} & triggered Firmware Restart")
+                    } else {
+                        format!("Saved {path}")
+                    };
+                    win.set_config_status_str(msg.clone().into());
+                    self.toast(win, msg);
                 }
                 MoonrakerEvent::MacrosUpdated(macros) => {
                     self.state.mmu.has_blobifier = macros.iter().any(|m| {
@@ -1827,6 +1927,15 @@ pub fn run(setup_flag: bool, url_override: Option<String>) -> Result<(), slint::
         editing_profile_id: None,
         files_search: String::new(),
         files_sort_mode: 0,
+        config_search: String::new(),
+        config_hide_backups: true,
+        config_expanded_dirs: std::collections::HashSet::new(),
+        config_selected_dir: String::new(),
+        config_active_path: String::new(),
+        config_is_image: false,
+        config_active_bytes: None,
+        config_original_content: String::new(),
+        config_dirty: false,
         macro_search: String::new(),
         console_history: Vec::new(),
         console_hist_idx: None,
@@ -1942,6 +2051,224 @@ pub fn run(setup_flag: bool, url_override: Option<String>) -> Result<(), slint::
             } else {
                 ctrl.stop_camera();
             }
+            if idx == 5 && win.get_machine_sub_tab() == 1 {
+                let _ = ctrl.cmd_tx.send(MoonrakerCommand::RefreshConfigFiles);
+            }
+        });
+    }
+
+    // Machine sub-tab switcher (0=Host & History, 1=Config Editor)
+    {
+        let c = Rc::clone(&ctrl);
+        win.on_machine_sub_tab_changed(move |tab| {
+            if tab == 1 {
+                let _ = c.borrow().cmd_tx.send(MoonrakerCommand::RefreshConfigFiles);
+            }
+        });
+    }
+
+    // Config File Editor callbacks
+    {
+        let c = Rc::clone(&ctrl);
+        win.on_refresh_config_files(move || {
+            let _ = c.borrow().cmd_tx.send(MoonrakerCommand::RefreshConfigFiles);
+        });
+    }
+    {
+        let c = Rc::clone(&ctrl);
+        let w = win.as_weak();
+        win.on_upload_config_file(move || {
+            let Some(win) = w.upgrade() else { return };
+            let target_dir = c.borrow().config_selected_dir.clone();
+            if let Some(local_path) = rfd::FileDialog::new()
+                .set_title("Upload File to Klipper Config")
+                .add_filter("Config & Images", &["cfg", "conf", "txt", "png", "jpg", "jpeg", "json"])
+                .add_filter("All Files", &["*"])
+                .pick_file()
+            {
+                let mut ctrl = c.borrow_mut();
+                let name = local_path
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .unwrap_or("file")
+                    .to_string();
+                ctrl.toast(&win, format!("Uploading {name}…"));
+                let _ = ctrl.cmd_tx.send(MoonrakerCommand::UploadConfigFile {
+                    local_path,
+                    target_dir,
+                });
+            }
+        });
+    }
+    {
+        let c = Rc::clone(&ctrl);
+        let w = win.as_weak();
+        win.on_download_config_file(move || {
+            let Some(win) = w.upgrade() else { return };
+            let (path, is_img, img_bytes) = {
+                let ctrl = c.borrow();
+                (
+                    ctrl.config_active_path.clone(),
+                    ctrl.config_is_image,
+                    ctrl.config_active_bytes.clone(),
+                )
+            };
+            if path.is_empty() {
+                return;
+            }
+            let filename = path.rsplit('/').next().unwrap_or(&path);
+            if let Some(dest) = rfd::FileDialog::new()
+                .set_title("Save Config File")
+                .set_file_name(filename)
+                .save_file()
+            {
+                let res = if is_img {
+                    if let Some(bytes) = img_bytes {
+                        std::fs::write(&dest, bytes)
+                    } else {
+                        Err(std::io::Error::new(
+                            std::io::ErrorKind::NotFound,
+                            "No image data loaded",
+                        ))
+                    }
+                } else {
+                    std::fs::write(&dest, win.get_config_editor_text().as_str())
+                };
+                let mut ctrl = c.borrow_mut();
+                match res {
+                    Ok(()) => ctrl.toast(&win, format!("Downloaded {filename}")),
+                    Err(e) => ctrl.toast(&win, format!("Download failed: {e}")),
+                }
+            }
+        });
+    }
+    {
+        let c = Rc::clone(&ctrl);
+        let w = win.as_weak();
+        win.on_toggle_config_dir(move |dir| {
+            let Some(win) = w.upgrade() else { return };
+            let mut ctrl = c.borrow_mut();
+            let d = dir.to_string();
+            if !ctrl.config_expanded_dirs.remove(&d) {
+                ctrl.config_expanded_dirs.insert(d.clone());
+                ctrl.config_selected_dir = d;
+            } else {
+                ctrl.config_selected_dir.clear();
+            }
+            ctrl.sync_config_files_ui(&win);
+        });
+    }
+    {
+        let c = Rc::clone(&ctrl);
+        let w = win.as_weak();
+        win.on_config_search_changed(move |q| {
+            let Some(win) = w.upgrade() else { return };
+            let mut ctrl = c.borrow_mut();
+            ctrl.config_search = q.to_string();
+            ctrl.sync_config_files_ui(&win);
+        });
+    }
+    {
+        let c = Rc::clone(&ctrl);
+        let w = win.as_weak();
+        win.on_toggle_config_backups(move |hide| {
+            let Some(win) = w.upgrade() else { return };
+            let mut ctrl = c.borrow_mut();
+            ctrl.config_hide_backups = hide;
+            ctrl.sync_config_files_ui(&win);
+        });
+    }
+    {
+        let c = Rc::clone(&ctrl);
+        let w = win.as_weak();
+        win.on_open_config_file(move |path| {
+            let Some(win) = w.upgrade() else { return };
+            let mut ctrl = c.borrow_mut();
+            let p = path.to_string();
+            ctrl.config_active_path = p.clone();
+            ctrl.config_selected_dir = p
+                .rsplit_once('/')
+                .map(|(d, _)| d.to_string())
+                .unwrap_or_default();
+            win.set_config_busy(true);
+            win.set_config_status_str(format!("Loading {p}…").into());
+            ctrl.sync_config_files_ui(&win);
+            let _ = ctrl.cmd_tx.send(MoonrakerCommand::ReadConfigFile(p));
+        });
+    }
+    {
+        let c = Rc::clone(&ctrl);
+        let w = win.as_weak();
+        win.on_config_content_edited(move |text| {
+            let Some(win) = w.upgrade() else { return };
+            let mut ctrl = c.borrow_mut();
+            let s = text.as_str();
+            let dirty = s != ctrl.config_original_content;
+            if ctrl.config_dirty != dirty {
+                ctrl.config_dirty = dirty;
+                win.set_config_dirty(dirty);
+            }
+            win.set_config_line_numbers(build_line_numbers(s).into());
+        });
+    }
+    {
+        let w = win.as_weak();
+        win.on_config_switch_edit_mode(move |edit| {
+            let Some(win) = w.upgrade() else { return };
+            let text = win.get_config_editor_text().to_string();
+            if edit {
+                win.set_config_line_numbers(build_line_numbers(&text).into());
+            } else {
+                let highlighted = tokenize_klipper_config(&text);
+                win.set_config_highlighted_lines(ModelRc::new(VecModel::from(highlighted)));
+            }
+        });
+    }
+    {
+        let c = Rc::clone(&ctrl);
+        let w = win.as_weak();
+        win.on_revert_config_file(move || {
+            let Some(win) = w.upgrade() else { return };
+            let mut ctrl = c.borrow_mut();
+            let orig = ctrl.config_original_content.clone();
+            let highlighted = tokenize_klipper_config(&orig);
+            let line_nums = build_line_numbers(&orig);
+            ctrl.config_dirty = false;
+            win.set_config_editor_text(orig.into());
+            win.set_config_line_numbers(line_nums.into());
+            win.set_config_highlighted_lines(ModelRc::new(VecModel::from(highlighted)));
+            win.set_config_dirty(false);
+            win.set_config_status_str("Reverted unsaved changes".into());
+        });
+    }
+    {
+        let c = Rc::clone(&ctrl);
+        let w = win.as_weak();
+        win.on_save_config_file(move |restart_firmware| {
+            let Some(win) = w.upgrade() else { return };
+            let ctrl = c.borrow();
+            if ctrl.config_active_path.is_empty() {
+                return;
+            }
+            if restart_firmware && ctrl.state.print_state == "printing" {
+                return;
+            }
+            let path = ctrl.config_active_path.clone();
+            let content = win.get_config_editor_text().to_string();
+            win.set_config_busy(true);
+            win.set_config_status_str(
+                if restart_firmware {
+                    format!("Saving {path} & restarting firmware…")
+                } else {
+                    format!("Saving {path}…")
+                }
+                .into(),
+            );
+            let _ = ctrl.cmd_tx.send(MoonrakerCommand::SaveConfigFile {
+                path,
+                content,
+                restart_firmware,
+            });
         });
     }
 
@@ -2074,11 +2401,34 @@ pub fn run(setup_flag: bool, url_override: Option<String>) -> Result<(), slint::
                         ctrl.toast(&win, format!("Excluded {name}"));
                     }
                     ConfirmAction::RemoveMesh(prof) => {
-                        let clean = prof.replace('"', "");
-                        let _ = ctrl.cmd_tx.send(MoonrakerCommand::SendGcode(format!(
-                            "BED_MESH_PROFILE REMOVE=\"{clean}\""
-                        )));
-                        ctrl.toast(&win, format!("Removed bed mesh profile \"{clean}\""));
+                        let clean = prof.trim().replace('"', "");
+                        let cmd = if clean.contains(' ') {
+                            format!("BED_MESH_PROFILE REMOVE=\"{clean}\"")
+                        } else {
+                            format!("BED_MESH_PROFILE REMOVE={clean}")
+                        };
+                        let _ = ctrl.cmd_tx.send(MoonrakerCommand::SendGcode(cmd));
+                        // Immediately reflect removal in local state (Klipper patch will confirm)
+                        ctrl.state.bed_mesh.profiles.retain(|p| p != &clean);
+                        ctrl.state.bed_mesh.profile_matrices.remove(&clean);
+                        ctrl.state.bed_mesh.profile_bounds.remove(&clean);
+                        if ctrl.state.bed_mesh.profile_name == clean {
+                            ctrl.state.bed_mesh.profile_name.clear();
+                            ctrl.state.bed_mesh.matrix.clear();
+                            ctrl.state.bed_mesh.probed_matrix.clear();
+                            ctrl.state.bed_mesh.mesh_matrix.clear();
+                            ctrl.state.bed_mesh.is_preview_only = false;
+                            ctrl.state.bed_mesh.user_cleared = true;
+                            ctrl.state.bed_mesh.min_z = 0.0;
+                            ctrl.state.bed_mesh.max_z = 0.0;
+                            ctrl.state.bed_mesh.variance = 0.0;
+                        }
+                        ctrl.mesh_dirty = true;
+                        ctrl.ui_dirty = true;
+                        ctrl.toast(
+                            &win,
+                            format!("Removed profile \"{clean}\" (use Save Config to persist)"),
+                        );
                     }
                     ConfirmAction::SaveConfig => {
                         let _ = ctrl
@@ -2951,6 +3301,26 @@ pub fn run(setup_flag: bool, url_override: Option<String>) -> Result<(), slint::
                     }
                 }
                 ctrl.console_hist_idx = None;
+                let upper = s.to_uppercase();
+                if upper == "BED_MESH_CLEAR" {
+                    let bm = &mut ctrl.state.bed_mesh;
+                    bm.profile_name.clear();
+                    bm.matrix.clear();
+                    bm.probed_matrix.clear();
+                    bm.mesh_matrix.clear();
+                    bm.has_bounds = false;
+                    bm.is_preview_only = false;
+                    bm.user_cleared = true;
+                    bm.min_z = 0.0;
+                    bm.max_z = 0.0;
+                    bm.variance = 0.0;
+                    ctrl.mesh_dirty = true;
+                    ctrl.ui_dirty = true;
+                } else if upper.starts_with("BED_MESH_PROFILE LOAD=")
+                    || upper.starts_with("BED_MESH_CALIBRATE")
+                {
+                    ctrl.state.bed_mesh.user_cleared = false;
+                }
                 let _ = ctrl
                     .cmd_tx
                     .send(MoonrakerCommand::SendGcode(s.to_string()));
@@ -3490,6 +3860,8 @@ pub fn parse_bed_mesh_patch_with_bed(
         let mut names: Vec<String> = profs.keys().cloned().collect();
         names.sort();
         mesh.profiles = names;
+        mesh.profile_matrices.retain(|k, _| profs.contains_key(k));
+        mesh.profile_bounds.retain(|k, _| profs.contains_key(k));
         for (name, pval) in profs {
             if let Some(pts) = pval.get("points").or_else(|| pval.get("mesh_matrix")) {
                 if let Some((mat, _, _)) = parse_z_matrix(pts) {
@@ -3540,6 +3912,7 @@ pub fn parse_bed_mesh_patch_with_bed(
     if let Some((matrix, _, _)) = active_mat {
         mesh.matrix = matrix;
         mesh.is_preview_only = false;
+        mesh.user_cleared = false;
         mesh.recompute_stats(bed_x, bed_y);
     } else if cleared_profile || (probed_cleared && mesh_cleared && !mesh.is_preview_only && !mesh.matrix.is_empty()) {
         // Active mesh was explicitly cleared via BED_MESH_CLEAR
@@ -3549,7 +3922,8 @@ pub fn parse_bed_mesh_patch_with_bed(
         mesh.max_z = 0.0;
         mesh.variance = 0.0;
         mesh.is_preview_only = false;
-    } else if mesh.matrix.is_empty() || mesh.is_preview_only {
+        mesh.user_cleared = true;
+    } else if !mesh.user_cleared && (mesh.matrix.is_empty() || mesh.is_preview_only) {
         // Preview saved profile (e.g. "default") when Klipper booted idle without loading a mesh
         let preview_name = if !mesh.profile_name.is_empty()
             && mesh.profile_matrices.contains_key(&mesh.profile_name)
@@ -3577,6 +3951,14 @@ pub fn parse_bed_mesh_patch_with_bed(
                 }
                 mesh.recompute_stats(bed_x, bed_y);
             }
+        } else if mesh.is_preview_only {
+            // The previewed profile was deleted
+            mesh.matrix.clear();
+            mesh.profile_name.clear();
+            mesh.is_preview_only = false;
+            mesh.min_z = 0.0;
+            mesh.max_z = 0.0;
+            mesh.variance = 0.0;
         }
     }
 }
@@ -3952,4 +4334,358 @@ fn parse_color_string(raw: &str) -> Option<[f32; 3]> {
         return Some([r, g, b]);
     }
     None
+}
+
+/// Replaces a Slint `ModelRc` only when its items actually changed, preventing 100ms
+/// `sync_ui` ticks from destroying and recreating interactive widgets mid-click.
+fn set_model_if_changed<T: PartialEq + Clone + 'static>(
+    current: ModelRc<T>,
+    next: Vec<T>,
+    setter: impl FnOnce(ModelRc<T>),
+) {
+    let unchanged = current.row_count() == next.len()
+        && next
+            .iter()
+            .enumerate()
+            .all(|(i, item)| current.row_data(i).as_ref() == Some(item));
+    if !unchanged {
+        setter(ModelRc::new(VecModel::from(next)));
+    }
+}
+
+/// Detects Klipper auto-backup files like `printer-20260312_104211.cfg` or `*.bkp`/`*.bak`.
+fn is_klipper_backup(path: &str) -> bool {
+    let name = path.rsplit('/').next().unwrap_or(path).to_lowercase();
+    if name.ends_with(".bkp") || name.ends_with(".bak") {
+        return true;
+    }
+    if let Some(rest) = name.strip_prefix("printer-").and_then(|s| s.strip_suffix(".cfg")) {
+        return rest.len() >= 8 && rest.chars().all(|c| c.is_ascii_digit() || c == '_' || c == '-');
+    }
+    false
+}
+
+fn is_image_filename(name: &str) -> bool {
+    let l = name.to_lowercase();
+    l.ends_with(".png")
+        || l.ends_with(".jpg")
+        || l.ends_with(".jpeg")
+        || l.ends_with(".webp")
+        || l.ends_with(".gif")
+        || l.ends_with(".bmp")
+}
+
+#[derive(Default)]
+struct DirNode<'a> {
+    subdirs: std::collections::BTreeMap<String, DirNode<'a>>,
+    files: Vec<(String, &'a crate::state::ConfigFile)>,
+}
+
+/// Builds a flattened collapsible folder tree for the Config Editor sidebar.
+fn build_config_tree(
+    files: &[&crate::state::ConfigFile],
+    expanded_dirs: &std::collections::HashSet<String>,
+    active_path: &str,
+    force_expand: bool,
+) -> Vec<ConfigTreeItem> {
+    let mut root = DirNode::default();
+    for f in files {
+        let parts: Vec<&str> = f.path.split('/').filter(|s| !s.is_empty()).collect();
+        if parts.is_empty() {
+            continue;
+        }
+        let mut node = &mut root;
+        for dir in &parts[..parts.len() - 1] {
+            node = node.subdirs.entry((*dir).to_string()).or_default();
+        }
+        node.files.push((parts[parts.len() - 1].to_string(), *f));
+    }
+
+    fn flatten(
+        node: &DirNode<'_>,
+        prefix: &str,
+        depth: i32,
+        expanded_dirs: &std::collections::HashSet<String>,
+        active_path: &str,
+        force_expand: bool,
+        out: &mut Vec<ConfigTreeItem>,
+    ) {
+        // 1. Pinned root configs first (printer.cfg, moonraker.conf) when at depth 0
+        let mut sorted_files = node.files.clone();
+        sorted_files.sort_by(|a, b| {
+            let rank = |n: &str| {
+                if depth == 0 {
+                    match n {
+                        "printer.cfg" => 0,
+                        "moonraker.conf" => 1,
+                        "mainsail.cfg" | "fluidd.cfg" => 2,
+                        _ => 3,
+                    }
+                } else {
+                    3
+                }
+            };
+            rank(&a.0)
+                .cmp(&rank(&b.0))
+                .then_with(|| a.0.to_lowercase().cmp(&b.0.to_lowercase()))
+        });
+
+        // Emit pinned root files (rank < 3) before folders at root level
+        if depth == 0 {
+            for (name, f) in sorted_files
+                .iter()
+                .filter(|(n, _)| matches!(n.as_str(), "printer.cfg" | "moonraker.conf" | "mainsail.cfg" | "fluidd.cfg"))
+            {
+                out.push(ConfigTreeItem {
+                    path: f.path.clone().into(),
+                    name: name.clone().into(),
+                    depth,
+                    is_dir: false,
+                    expanded: false,
+                    is_image: is_image_filename(name),
+                    size_str: format_bytes(f.size).into(),
+                    active: active_path == f.path,
+                });
+            }
+        }
+
+        // 2. Subdirectories alphabetically
+        for (dir_name, child) in &node.subdirs {
+            let full_dir = if prefix.is_empty() {
+                dir_name.clone()
+            } else {
+                format!("{prefix}/{dir_name}")
+            };
+            let is_exp = force_expand || expanded_dirs.contains(&full_dir);
+            out.push(ConfigTreeItem {
+                path: full_dir.clone().into(),
+                name: dir_name.clone().into(),
+                depth,
+                is_dir: true,
+                expanded: is_exp,
+                is_image: false,
+                size_str: "".into(),
+                active: false,
+            });
+            if is_exp {
+                flatten(
+                    child,
+                    &full_dir,
+                    depth + 1,
+                    expanded_dirs,
+                    active_path,
+                    force_expand,
+                    out,
+                );
+            }
+        }
+
+        // 3. Remaining files alphabetically
+        for (name, f) in &sorted_files {
+            if depth == 0
+                && matches!(
+                    name.as_str(),
+                    "printer.cfg" | "moonraker.conf" | "mainsail.cfg" | "fluidd.cfg"
+                )
+            {
+                continue;
+            }
+            out.push(ConfigTreeItem {
+                path: f.path.clone().into(),
+                name: name.clone().into(),
+                depth,
+                is_dir: false,
+                expanded: false,
+                is_image: is_image_filename(name),
+                size_str: format_bytes(f.size).into(),
+                active: active_path == f.path,
+            });
+        }
+    }
+
+    let mut out = Vec::new();
+    flatten(&root, "", 0, expanded_dirs, active_path, force_expand, &mut out);
+    out
+}
+
+/// Builds `"1\n2\n3\n..."` matching the exact line count of a text buffer for the synced gutter.
+fn build_line_numbers(text: &str) -> String {
+    let count = text.split('\n').count().max(1);
+    let mut out = String::with_capacity(count * 5);
+    for i in 1..=count {
+        if i > 1 {
+            out.push('\n');
+        }
+        out.push_str(&i.to_string());
+    }
+    out
+}
+
+/// Lightweight Klipper `.cfg` / Moonraker `.conf` syntax highlighter.
+fn tokenize_klipper_config(text: &str) -> Vec<ConfigCodeLine> {
+    let mut lines = Vec::new();
+    for (idx, raw_line) in text.split('\n').enumerate() {
+        let line = raw_line.trim_end_matches('\r');
+        let line_no = (idx + 1).to_string();
+        let trimmed = line.trim_start();
+
+        if trimmed.is_empty() {
+            lines.push(ConfigCodeLine {
+                line_no: line_no.into(),
+                kind: 0,
+                prefix: "".into(),
+                key: "".into(),
+                sep: "".into(),
+                val: "".into(),
+                val_kind: 0,
+                comment: "".into(),
+            });
+            continue;
+        }
+
+        // Full-line comment (# or ;)
+        if trimmed.starts_with('#') || trimmed.starts_with(';') {
+            lines.push(ConfigCodeLine {
+                line_no: line_no.into(),
+                kind: 2,
+                prefix: line.into(),
+                key: "".into(),
+                sep: "".into(),
+                val: "".into(),
+                val_kind: 0,
+                comment: "".into(),
+            });
+            continue;
+        }
+
+        // Section header: [stepper_x] or [gcode_macro START_PRINT]
+        if trimmed.starts_with('[') {
+            let (code_part, comment_part) = split_inline_comment(line);
+            lines.push(ConfigCodeLine {
+                line_no: line_no.into(),
+                kind: 1,
+                prefix: code_part.into(),
+                key: "".into(),
+                sep: "".into(),
+                val: "".into(),
+                val_kind: 0,
+                comment: comment_part.into(),
+            });
+            continue;
+        }
+
+        // Jinja2 template lines inside macros ({% ... %} or {{ ... }})
+        if trimmed.contains("{%") || trimmed.contains("{{") {
+            lines.push(ConfigCodeLine {
+                line_no: line_no.into(),
+                kind: 4,
+                prefix: line.into(),
+                key: "".into(),
+                sep: "".into(),
+                val: "".into(),
+                val_kind: 0,
+                comment: "".into(),
+            });
+            continue;
+        }
+
+        // Key: Value or Key = Value
+        let leading_len = line.len() - trimmed.len();
+        let prefix = &line[..leading_len];
+        let (code_part, comment_part) = split_inline_comment(trimmed);
+        if let Some(sep_idx) = find_kv_separator(code_part) {
+            let key = &code_part[..sep_idx];
+            let sep_ch = &code_part[sep_idx..sep_idx + 1];
+            let rest = &code_part[sep_idx + 1..];
+            let ws_after = rest.len() - rest.trim_start().len();
+            let sep = format!("{sep_ch}{}", &rest[..ws_after]);
+            let val = &rest[ws_after..];
+            let val_kind = classify_config_value(val.trim());
+            lines.push(ConfigCodeLine {
+                line_no: line_no.into(),
+                kind: 3,
+                prefix: prefix.into(),
+                key: key.into(),
+                sep: sep.into(),
+                val: val.into(),
+                val_kind,
+                comment: comment_part.into(),
+            });
+            continue;
+        }
+
+        // Plain G-code / continuation line
+        let (c_part, cm_part) = split_inline_comment(line);
+        lines.push(ConfigCodeLine {
+            line_no: line_no.into(),
+            kind: 0,
+            prefix: c_part.into(),
+            key: "".into(),
+            sep: "".into(),
+            val: "".into(),
+            val_kind: 0,
+            comment: cm_part.into(),
+        });
+    }
+    lines
+}
+
+fn split_inline_comment(s: &str) -> (&str, &str) {
+    let bytes = s.as_bytes();
+    for i in 0..bytes.len() {
+        if bytes[i] == b'#' {
+            // Preserve leading space before '#' so visual spacing stays exact
+            let mut start = i;
+            while start > 0 && bytes[start - 1] == b' ' {
+                start -= 1;
+            }
+            return (&s[..start], &s[start..]);
+        }
+    }
+    (s, "")
+}
+
+fn find_kv_separator(s: &str) -> Option<usize> {
+    // Only treat as key: value if key is a simple identifier (no spaces before : or =)
+    for (i, ch) in s.char_indices() {
+        if ch == ':' || ch == '=' {
+            if i > 0 {
+                return Some(i);
+            }
+            return None;
+        }
+        if !(ch.is_ascii_alphanumeric() || ch == '_' || ch == '-' || ch == '.') {
+            return None;
+        }
+    }
+    None
+}
+
+fn classify_config_value(val: &str) -> i32 {
+    if val.is_empty() {
+        return 0;
+    }
+    let lower = val.to_lowercase();
+    if matches!(lower.as_str(), "true" | "false" | "yes" | "no" | "on" | "off") {
+        return 1;
+    }
+    // Numeric or comma-separated numeric coordinates (e.g., "40.0", "-0.25", "10, 20")
+    let num_like = val
+        .split(',')
+        .all(|part| {
+            let p = part.trim();
+            !p.is_empty() && p.parse::<f64>().is_ok()
+        });
+    if num_like {
+        return 1;
+    }
+    // Pin or serial path (e.g., "^!PA1", "EBBCan:PB13", "/dev/serial/...")
+    if val.starts_with('/')
+        || val.starts_with('^')
+        || val.starts_with('!')
+        || val.contains(':')
+    {
+        return 2;
+    }
+    0
 }

@@ -34,6 +34,12 @@ pub struct GcodeFile {
 }
 
 #[derive(Debug, Clone)]
+pub struct ConfigFile {
+    pub path: String,
+    pub size: u64,
+}
+
+#[derive(Debug, Clone)]
 pub struct PowerDevice {
     pub device: String,
     pub status: String,
@@ -91,6 +97,7 @@ pub struct QueuedJob {
 pub struct BedMeshState {
     pub profile_name: String,
     pub is_preview_only: bool,
+    pub user_cleared: bool,
     pub profiles: Vec<String>,
     pub profile_matrices: std::collections::HashMap<String, Vec<Vec<f32>>>,
     pub profile_bounds: std::collections::HashMap<String, ([f32; 2], [f32; 2])>,
@@ -518,6 +525,7 @@ pub struct PrinterState {
     // Collections
     pub console: VecDeque<ConsoleLine>,
     pub files: Vec<GcodeFile>,
+    pub config_files: Vec<ConfigFile>,
     pub macros: Vec<String>,
     pub power_devices: Vec<PowerDevice>,
     pub output_pins: Vec<OutputPin>,
@@ -624,6 +632,7 @@ impl Default for PrinterState {
             mmu: MmuState::default(),
             console: VecDeque::new(),
             files: Vec::new(),
+            config_files: Vec::new(),
             macros: Vec::new(),
             power_devices: Vec::new(),
             output_pins: Vec::new(),

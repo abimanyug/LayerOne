@@ -1,8 +1,8 @@
 import {
     Theme, ExtraSensorItem, ConsoleLineItem, MmuGateItem, MmuSensorItem,
-    GcodeFileItem, PowerDeviceItem, ProfileItem, TtgMapItem, ExcludeObjectItem,
-    ScrewTiltItem, OutputPinItem, ExtraFanItem, HistoryJobItem, UpdateItem,
-    FilamentSensorItem, QueuedJobItem
+    GcodeFileItem, ConfigTreeItem, ConfigCodeLine, PowerDeviceItem, ProfileItem,
+    TtgMapItem, ExcludeObjectItem, ScrewTiltItem, OutputPinItem, ExtraFanItem,
+    HistoryJobItem, UpdateItem, FilamentSensorItem, QueuedJobItem
 } from "theme.slint";
 import { SurfaceCard, SegmentedTrack, SegBtn, ModernButton, ModernInput } from "components.slint";
 import { SetupScreen } from "setup.slint";
@@ -13,9 +13,9 @@ import { MmuPageView, MacrosPageView, FilesPageView, SettingsPageView } from "vi
 
 export {
     Theme, ExtraSensorItem, ConsoleLineItem, MmuGateItem, MmuSensorItem,
-    GcodeFileItem, PowerDeviceItem, ProfileItem, TtgMapItem, ExcludeObjectItem,
-    ScrewTiltItem, OutputPinItem, ExtraFanItem, HistoryJobItem, UpdateItem,
-    FilamentSensorItem, QueuedJobItem
+    GcodeFileItem, ConfigTreeItem, ConfigCodeLine, PowerDeviceItem, ProfileItem,
+    TtgMapItem, ExcludeObjectItem, ScrewTiltItem, OutputPinItem, ExtraFanItem,
+    HistoryJobItem, UpdateItem, FilamentSensorItem, QueuedJobItem
 }
 
 export component AppWindow inherits Window {
@@ -146,6 +146,8 @@ export component AppWindow inherits Window {
     in property <string> mesh-peak-str: "";
     in property <string> mesh-valley-str: "";
     in property <string> mesh-scale-top: "+0.100";
+    in property <string> mesh-scale-hi-mid: "+0.050";
+    in property <string> mesh-scale-lo-mid: "-0.050";
     in property <string> mesh-scale-bot: "-0.100";
     in property <string> mesh-hover-str: "";
     in property <bool> has-mesh: false;
@@ -214,6 +216,22 @@ export component AppWindow inherits Window {
     in property <[QueuedJobItem]> job-queue: [];
     in property <string> queue-state: "ready";
     in-out property <string> files-search: "";
+
+    // Machine sub-tab & Config File Editor
+    in-out property <int> machine-sub-tab: 0;
+    in property <[ConfigTreeItem]> config-files: [];
+    in-out property <string> config-search: "";
+    in-out property <bool> config-hide-backups: true;
+    in property <string> config-active-path: "";
+    in property <bool> config-is-image: false;
+    in property <image> config-preview-image;
+    in-out property <string> config-editor-text: "";
+    in property <string> config-line-numbers: "";
+    in property <[ConfigCodeLine]> config-highlighted-lines: [];
+    in-out property <bool> config-edit-mode: false;
+    in property <bool> config-dirty: false;
+    in property <bool> config-busy: false;
+    in property <string> config-status-str: "";
 
     // Machine (Host, Updates, Warnings, History)
     in property <float> cpu-pct: 0.0;
@@ -320,6 +338,18 @@ export component AppWindow inherits Window {
     callback start-queue();
     callback pause-queue();
     callback clear-queue();
+    callback machine-sub-tab-changed(int);
+    callback refresh-config-files();
+    callback upload-config-file();
+    callback download-config-file();
+    callback config-search-changed(string);
+    callback toggle-config-backups(bool);
+    callback toggle-config-dir(string);
+    callback open-config-file(string);
+    callback config-content-edited(string);
+    callback config-switch-edit-mode(bool);
+    callback revert-config-file();
+    callback save-config-file(bool);
     callback edit-gate(int);
     callback save-gate-edit();
     callback cycle-ttg(int);
@@ -606,6 +636,8 @@ export component AppWindow inherits Window {
                 mesh-peak-str: root.mesh-peak-str;
                 mesh-valley-str: root.mesh-valley-str;
                 mesh-scale-top: root.mesh-scale-top;
+                mesh-scale-hi-mid: root.mesh-scale-hi-mid;
+                mesh-scale-lo-mid: root.mesh-scale-lo-mid;
                 mesh-scale-bot: root.mesh-scale-bot;
                 mesh-hover-str: root.mesh-hover-str;
                 has-mesh: root.has-mesh;
@@ -633,6 +665,7 @@ export component AppWindow inherits Window {
                 run-screws-tilt => { root.screws-tilt(); }
                 request-exclude-object(n) => { root.request-exclude-object(n); }
                 request-remove-mesh(p) => { root.request-remove-mesh(p); }
+                request-save-config => { root.request-save-config(); }
                 hm-set-mode(v) => { root.hm-set-mode(v); }
                 hm-preset-camera(p) => { root.hm-preset-camera(p); }
                 hm-toggle-wireframe => { root.hm-toggle-wireframe(); }
@@ -706,6 +739,7 @@ export component AppWindow inherits Window {
             if active-page == 5: MachinePageView {
                 width: parent.width;
                 height: parent.height;
+                sub-tab <=> root.machine-sub-tab;
                 cpu-pct: root.cpu-pct;
                 is-printing: root.is-printing;
                 cpu-str: root.cpu-str;
@@ -720,12 +754,37 @@ export component AppWindow inherits Window {
                 total-filament-str: root.total-filament-str;
                 success-rate-str: root.success-rate-str;
                 history-jobs: root.history-jobs;
+                config-files: root.config-files;
+                config-search <=> root.config-search;
+                config-hide-backups <=> root.config-hide-backups;
+                config-active-path: root.config-active-path;
+                config-is-image: root.config-is-image;
+                config-preview-image: root.config-preview-image;
+                config-editor-text <=> root.config-editor-text;
+                config-line-numbers: root.config-line-numbers;
+                config-highlighted-lines: root.config-highlighted-lines;
+                config-edit-mode <=> root.config-edit-mode;
+                config-dirty: root.config-dirty;
+                config-busy: root.config-busy;
+                config-status-str: root.config-status-str;
+                sub-tab-changed(t) => { root.machine-sub-tab-changed(t); }
                 refresh-machine => { root.refresh-machine(); }
                 trigger-update(n) => { root.trigger-update(n); }
                 restart-service(s) => { root.restart-service(s); }
                 request-reboot => { root.request-reboot(); }
                 request-shutdown => { root.request-shutdown(); }
                 request-reprint(f) => { root.request-start-print(f); }
+                refresh-config-files => { root.refresh-config-files(); }
+                upload-config-file => { root.upload-config-file(); }
+                download-config-file => { root.download-config-file(); }
+                config-search-changed(q) => { root.config-search-changed(q); }
+                toggle-config-backups(h) => { root.toggle-config-backups(h); }
+                toggle-config-dir(d) => { root.toggle-config-dir(d); }
+                open-config-file(p) => { root.open-config-file(p); }
+                config-content-edited(t) => { root.config-content-edited(t); }
+                config-switch-edit-mode(e) => { root.config-switch-edit-mode(e); }
+                revert-config-file => { root.revert-config-file(); }
+                save-config-file(r) => { root.save-config-file(r); }
             }
 
             if active-page == 6: SettingsPageView {

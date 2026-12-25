@@ -1,6 +1,6 @@
 import { ScrollView } from "std-widgets.slint";
 import { Theme, ExcludeObjectItem, ScrewTiltItem } from "theme.slint";
-import { SurfaceCard, Well, ModernButton, ModernInput, StatusPill, SectionTitle } from "components.slint";
+import { SurfaceCard, Well, SegmentedTrack, SegBtn, ModernButton, ModernInput, StatusPill, SectionTitle } from "components.slint";
 
 component MeshDiagTile inherits Rectangle {
     in property <string> label;
@@ -8,6 +8,8 @@ component MeshDiagTile inherits Rectangle {
     in property <string> sub: "";
     in property <color> accent: Theme.text;
 
+    min-width: 0px;
+    preferred-width: 0px;
     height: 54px;
     border-radius: 10px;
     background: Theme.card-elevated;
@@ -35,14 +37,16 @@ component MeshDiagTile inherits Rectangle {
             spacing: 6px;
             Text {
                 text: root.value;
-                font-size: 13px;
+                font-size: 12.5px;
                 font-weight: 700;
+                font-family: "monospace";
                 color: root.accent;
                 overflow: elide;
             }
             if root.sub != "": Text {
                 text: root.sub;
-                font-size: 11px;
+                font-size: 10.5px;
+                font-family: "monospace";
                 color: Theme.text-muted;
                 vertical-alignment: center;
                 overflow: elide;
@@ -72,6 +76,8 @@ export component CalibrationPageView inherits ScrollView {
     in property <string> mesh-peak-str: "";
     in property <string> mesh-valley-str: "";
     in property <string> mesh-scale-top: "+0.100";
+    in property <string> mesh-scale-hi-mid: "+0.050";
+    in property <string> mesh-scale-lo-mid: "-0.050";
     in property <string> mesh-scale-bot: "-0.100";
     in property <string> mesh-hover-str: "";
     in property <bool> has-mesh: false;
@@ -109,6 +115,7 @@ export component CalibrationPageView inherits ScrollView {
     callback run-screws-tilt();
     callback request-exclude-object(string);
     callback request-remove-mesh(string);
+    callback request-save-config();
     callback hm-set-mode(bool);           // true = 3D, false = 2D
     callback hm-preset-camera(string);    // "iso" | "front" | "side"
     callback hm-toggle-wireframe();
@@ -159,115 +166,68 @@ export component CalibrationPageView inherits ScrollView {
                     }
                 }
 
-                // Interactive Controls Toolbar
+                // Interactive CAD-style Controls Toolbar
                 if has-mesh: HorizontalLayout {
-                    spacing: 6px;
-                    ModernButton {
-                        horizontal-stretch: 0;
-                        label: "3D Surface";
-                        variant: hm-is-3d ? "tinted" : "secondary";
-                        tint: Theme.accent;
-                        pad-x: 10px; pad-y: 4px; font-sz: 11px;
-                        clicked => { root.hm-set-mode(true); }
-                    }
-                    ModernButton {
-                        horizontal-stretch: 0;
-                        label: "2D Map";
-                        variant: !hm-is-3d ? "tinted" : "secondary";
-                        tint: Theme.accent;
-                        pad-x: 10px; pad-y: 4px; font-sz: 11px;
-                        clicked => { root.hm-set-mode(false); }
+                    spacing: 8px;
+
+                    SegmentedTrack {
+                        height: 28px;
+                        HorizontalLayout {
+                            padding: 2px; spacing: 2px;
+                            SegBtn { label: "3D Surface"; active: root.hm-is-3d; pad-x: 10px; pad-y: 2px; font-sz: 11px; clicked => { root.hm-set-mode(true); } }
+                            SegBtn { label: "2D Map"; active: !root.hm-is-3d; pad-x: 10px; pad-y: 2px; font-sz: 11px; clicked => { root.hm-set-mode(false); } }
+                        }
                     }
 
-                    if hm-is-3d: HorizontalLayout {
-                        spacing: 4px;
-                        padding-left: 6px;
-                        ModernButton {
-                            horizontal-stretch: 0;
-                            label: "Iso";
-                            variant: "secondary";
-                            pad-x: 8px; pad-y: 4px; font-sz: 11px;
-                            clicked => { root.hm-preset-camera("iso"); }
+                    if hm-is-3d: SegmentedTrack {
+                        height: 28px;
+                        HorizontalLayout {
+                            padding: 2px; spacing: 2px;
+                            SegBtn { label: "Iso"; pad-x: 8px; pad-y: 2px; font-sz: 10.5px; clicked => { root.hm-preset-camera("iso"); } }
+                            SegBtn { label: "Front"; pad-x: 8px; pad-y: 2px; font-sz: 10.5px; clicked => { root.hm-preset-camera("front"); } }
+                            SegBtn { label: "Side"; pad-x: 8px; pad-y: 2px; font-sz: 10.5px; clicked => { root.hm-preset-camera("side"); } }
                         }
-                        ModernButton {
-                            horizontal-stretch: 0;
-                            label: "Front";
-                            variant: "secondary";
-                            pad-x: 8px; pad-y: 4px; font-sz: 11px;
-                            clicked => { root.hm-preset-camera("front"); }
-                        }
-                        ModernButton {
-                            horizontal-stretch: 0;
-                            label: "Side";
-                            variant: "secondary";
-                            pad-x: 8px; pad-y: 4px; font-sz: 11px;
-                            clicked => { root.hm-preset-camera("side"); }
-                        }
-                        ModernButton {
-                            horizontal-stretch: 0;
-                            label: "Z−";
-                            variant: "secondary";
-                            pad-x: 7px; pad-y: 4px; font-sz: 11px;
-                            clicked => { root.hm-adjust-z-scale(-0.25); }
-                        }
-                        Text {
-                            text: hm-z-scale-str;
-                            font-size: 11px;
-                            font-weight: 600;
-                            color: Theme.text-muted;
-                            vertical-alignment: center;
-                            width: 30px;
-                            horizontal-alignment: center;
-                        }
-                        ModernButton {
-                            horizontal-stretch: 0;
-                            label: "Z+";
-                            variant: "secondary";
-                            pad-x: 7px; pad-y: 4px; font-sz: 11px;
-                            clicked => { root.hm-adjust-z-scale(0.25); }
+                    }
+
+                    if hm-is-3d: SegmentedTrack {
+                        height: 28px;
+                        HorizontalLayout {
+                            padding: 2px; spacing: 2px;
+                            SegBtn { label: "Z−"; pad-x: 7px; pad-y: 2px; font-sz: 10.5px; clicked => { root.hm-adjust-z-scale(-0.25); } }
+                            Text {
+                                text: hm-z-scale-str;
+                                font-size: 10.5px;
+                                font-weight: 700;
+                                font-family: "monospace";
+                                color: Theme.text;
+                                vertical-alignment: center;
+                                width: 34px;
+                                horizontal-alignment: center;
+                            }
+                            SegBtn { label: "Z+"; pad-x: 7px; pad-y: 2px; font-sz: 10.5px; clicked => { root.hm-adjust-z-scale(0.25); } }
                         }
                     }
 
                     Rectangle { horizontal-stretch: 1; }
 
-                    ModernButton {
-                        horizontal-stretch: 0;
-                        label: "Grid";
-                        variant: hm-wireframe ? "tinted" : "secondary";
-                        tint: Theme.accent;
-                        pad-x: 9px; pad-y: 4px; font-sz: 11px;
-                        clicked => { root.hm-toggle-wireframe(); }
+                    SegmentedTrack {
+                        height: 28px;
+                        HorizontalLayout {
+                            padding: 2px; spacing: 2px;
+                            SegBtn { label: "Grid"; active: root.hm-wireframe; pad-x: 8px; pad-y: 2px; font-sz: 10.5px; clicked => { root.hm-toggle-wireframe(); } }
+                            SegBtn { label: "Z=0"; active: root.hm-zero-plane; pad-x: 8px; pad-y: 2px; font-sz: 10.5px; clicked => { root.hm-toggle-zero-plane(); } }
+                            SegBtn { label: "Contours"; active: root.hm-contours; pad-x: 8px; pad-y: 2px; font-sz: 10.5px; clicked => { root.hm-toggle-contours(); } }
+                            if !hm-is-3d: SegBtn { label: "Values"; active: root.hm-values; pad-x: 8px; pad-y: 2px; font-sz: 10.5px; clicked => { root.hm-toggle-values(); } }
+                        }
                     }
-                    ModernButton {
-                        horizontal-stretch: 0;
-                        label: "Z=0";
-                        variant: hm-zero-plane ? "tinted" : "secondary";
-                        tint: Theme.accent;
-                        pad-x: 9px; pad-y: 4px; font-sz: 11px;
-                        clicked => { root.hm-toggle-zero-plane(); }
-                    }
-                    ModernButton {
-                        horizontal-stretch: 0;
-                        label: "Contours";
-                        variant: hm-contours ? "tinted" : "secondary";
-                        tint: Theme.accent;
-                        pad-x: 9px; pad-y: 4px; font-sz: 11px;
-                        clicked => { root.hm-toggle-contours(); }
-                    }
-                    if !hm-is-3d: ModernButton {
-                        horizontal-stretch: 0;
-                        label: "Values";
-                        variant: hm-values ? "tinted" : "secondary";
-                        tint: Theme.accent;
-                        pad-x: 9px; pad-y: 4px; font-sz: 11px;
-                        clicked => { root.hm-toggle-values(); }
-                    }
+
                     if mesh-has-interpolated: ModernButton {
                         horizontal-stretch: 0;
+                        height: 28px;
                         label: hm-use-interpolated ? "Mesh (Interp)" : "Probed";
                         variant: "tinted";
                         tint: Theme.positive;
-                        pad-x: 9px; pad-y: 4px; font-sz: 11px;
+                        pad-x: 9px; pad-y: 0px; font-sz: 10.5px;
                         clicked => { root.hm-toggle-matrix-source(); }
                     }
                 }
@@ -279,7 +239,9 @@ export component CalibrationPageView inherits ScrollView {
                     // Interactive 3D / 2D Canvas
                     Well {
                         horizontal-stretch: 1;
-                        height: 390px;
+                        min-width: 0px;
+                        preferred-width: 0px;
+                        height: 430px;
                         clip: true;
 
                         if has-mesh: Image {
@@ -392,6 +354,7 @@ export component CalibrationPageView inherits ScrollView {
                                         ? "Drag to orbit  ·  Hover to inspect point  ·  Scroll for Z-scale"
                                         : "Hover to inspect (X, Y, Z)  ·  Right-click to move nozzle  ·  Red = Peak · Blue = Valley");
                                 font-size: 11px;
+                                font-family: "monospace";
                                 font-weight: mesh-hover-str != "" ? 700 : 500;
                                 color: mesh-hover-str != "" ? Theme.text : Theme.text-muted;
                                 vertical-alignment: center;
@@ -399,59 +362,76 @@ export component CalibrationPageView inherits ScrollView {
                         }
 
                         if !has-mesh: VerticalLayout {
+                            width: parent.width;
+                            height: parent.height;
                             alignment: center;
+                            spacing: 12px;
                             Text {
-                                text: "No active bed mesh. Click Calibrate Mesh or load a saved profile.";
-                                font-size: 13px;
+                                text: "No active bed mesh loaded";
+                                font-size: 15px;
+                                font-weight: 700;
+                                color: Theme.text;
+                                horizontal-alignment: center;
+                            }
+                            Text {
+                                text: "Run a fresh calibration or load one of your saved profiles below.";
+                                font-size: 12px;
                                 color: Theme.text-muted;
                                 horizontal-alignment: center;
+                            }
+                            HorizontalLayout {
+                                alignment: center;
+                                spacing: 8px;
+                                ModernButton {
+                                    label: "Calibrate Mesh";
+                                    variant: "primary";
+                                    enabled: !root.is-printing;
+                                    pad-x: 16px; pad-y: 7px;
+                                    clicked => { root.send-gcode("BED_MESH_CALIBRATE"); }
+                                }
+                                for prof in mesh-profiles: ModernButton {
+                                    label: "Load " + prof;
+                                    variant: "secondary";
+                                    enabled: !root.is-printing;
+                                    pad-x: 12px; pad-y: 7px;
+                                    clicked => { root.send-gcode("BED_MESH_PROFILE LOAD=" + prof); }
+                                }
                             }
                         }
                     }
 
-                    // Colorbar Legend Strip
-                    if has-mesh: VerticalLayout {
-                        width: 52px;
-                        height: 390px;
-                        spacing: 4px;
-                        alignment: space-between;
-                        Text {
-                            text: mesh-scale-top;
-                            font-size: 10px;
-                            font-weight: 700;
-                            color: Theme.extruder;
-                            horizontal-alignment: center;
-                        }
+                    // 5-Tick Monospace Colorbar Legend Strip
+                    if has-mesh: HorizontalLayout {
+                        width: 68px;
+                        height: 430px;
+                        spacing: 5px;
                         Rectangle {
-                            vertical-stretch: 1;
+                            width: 14px;
+                            height: parent.height;
+                            border-radius: 5px;
+                            clip: true;
                             Image {
-                                x: (parent.width - self.width) / 2;
-                                y: 0px;
-                                width: 16px;
+                                width: parent.width;
                                 height: parent.height;
                                 source: root.heightmap-colorbar;
                                 image-fit: fill;
                             }
                         }
-                        Text {
-                            text: "0.000";
-                            font-size: 9.5px;
-                            font-weight: 600;
-                            color: Theme.text-muted;
-                            horizontal-alignment: center;
-                        }
-                        Text {
-                            text: mesh-scale-bot;
-                            font-size: 10px;
-                            font-weight: 700;
-                            color: Theme.bed;
-                            horizontal-alignment: center;
+                        VerticalLayout {
+                            horizontal-stretch: 1;
+                            alignment: space-between;
+                            Text { text: mesh-scale-top; font-size: 9.5px; font-weight: 700; font-family: "monospace"; color: Theme.extruder; }
+                            Text { text: mesh-scale-hi-mid; font-size: 9px; font-family: "monospace"; color: Theme.text-muted; }
+                            Text { text: " 0.000"; font-size: 9.5px; font-weight: 700; font-family: "monospace"; color: Theme.text; }
+                            Text { text: mesh-scale-lo-mid; font-size: 9px; font-family: "monospace"; color: Theme.text-muted; }
+                            Text { text: mesh-scale-bot; font-size: 9.5px; font-weight: 700; font-family: "monospace"; color: Theme.bed; }
                         }
                     }
 
                     // Right Action Rail
                     VerticalLayout {
-                        width: 192px;
+                        width: 204px;
+                        height: 430px;
                         spacing: 7px;
                         ModernInput {
                             height: 28px;
@@ -466,7 +446,7 @@ export component CalibrationPageView inherits ScrollView {
                             pad-y: 7px;
                             clicked => {
                                 if root.mesh-name-input != "" {
-                                    root.send-gcode("BED_MESH_CALIBRATE PROFILE=\"" + root.mesh-name-input + "\"");
+                                    root.send-gcode("BED_MESH_CALIBRATE PROFILE=" + root.mesh-name-input);
                                 } else {
                                     root.send-gcode("BED_MESH_CALIBRATE");
                                 }
@@ -479,17 +459,17 @@ export component CalibrationPageView inherits ScrollView {
                                 label: "Save Profile";
                                 variant: "tinted";
                                 tint: Theme.positive;
-                                enabled: !root.is-printing;
+                                enabled: !root.is-printing && root.has-mesh;
                                 pad-y: 6px; font-sz: 11px;
                                 clicked => {
-                                    root.send-gcode("BED_MESH_PROFILE SAVE=\"" + (root.mesh-name-input != "" ? root.mesh-name-input : "default") + "\"");
+                                    root.send-gcode("BED_MESH_PROFILE SAVE=" + (root.mesh-name-input != "" ? root.mesh-name-input : "default"));
                                 }
                             }
                             ModernButton {
                                 horizontal-stretch: 1;
                                 label: "Clear";
                                 variant: "secondary";
-                                enabled: !root.is-printing;
+                                enabled: !root.is-printing && root.has-mesh;
                                 pad-y: 6px; font-sz: 11px;
                                 clicked => { root.send-gcode("BED_MESH_CLEAR"); }
                             }
@@ -499,7 +479,7 @@ export component CalibrationPageView inherits ScrollView {
                             variant: "secondary";
                             enabled: !root.is-printing;
                             pad-y: 6px; font-sz: 11.5px;
-                            clicked => { root.send-gcode("SAVE_CONFIG"); }
+                            clicked => { root.request-save-config(); }
                         }
                         if has-z-tilt: ModernButton {
                             label: z-tilt-applied ? "Z-Tilt Adjust ✓" : "Z-Tilt Adjust";
@@ -519,28 +499,37 @@ export component CalibrationPageView inherits ScrollView {
                         }
 
                         if mesh-profiles.length > 0: VerticalLayout {
+                            vertical-stretch: 1;
                             padding-top: 6px;
                             spacing: 6px;
-                            SectionTitle { text: "SAVED PROFILES"; }
-                            for prof in mesh-profiles: HorizontalLayout {
-                                spacing: 5px;
-                                ModernButton {
-                                    horizontal-stretch: 1;
-                                    label: prof;
-                                    variant: prof == mesh-profile ? "tinted" : "secondary";
-                                    enabled: !root.is-printing;
-                                    pad-y: 5px;
-                                    font-sz: 11.5px;
-                                    clicked => { root.send-gcode("BED_MESH_PROFILE LOAD=\"" + prof + "\""); }
-                                }
-                                ModernButton {
-                                    label: "×";
-                                    variant: "danger";
-                                    enabled: !root.is-printing;
-                                    pad-x: 8px;
-                                    pad-y: 5px;
-                                    font-sz: 11.5px;
-                                    clicked => { root.request-remove-mesh(prof); }
+                            SectionTitle { text: "SAVED PROFILES (" + mesh-profiles.length + ")"; }
+                            ScrollView {
+                                vertical-stretch: 1;
+                                VerticalLayout {
+                                    spacing: 5px;
+                                    alignment: start;
+                                    for prof in mesh-profiles: HorizontalLayout {
+                                        spacing: 5px;
+                                        ModernButton {
+                                            horizontal-stretch: 1;
+                                            label: (prof == mesh-profile && has-mesh && !mesh-is-preview ? "● " : "") + prof;
+                                            variant: (prof == mesh-profile && has-mesh) ? "tinted" : "secondary";
+                                            tint: mesh-is-preview ? Theme.warning : Theme.accent;
+                                            enabled: !root.is-printing;
+                                            pad-y: 5px;
+                                            font-sz: 11.5px;
+                                            clicked => { root.send-gcode("BED_MESH_PROFILE LOAD=" + prof); }
+                                        }
+                                        ModernButton {
+                                            label: "×";
+                                            variant: "danger";
+                                            enabled: !root.is-printing;
+                                            pad-x: 8px;
+                                            pad-y: 5px;
+                                            font-sz: 11.5px;
+                                            clicked => { root.request-remove-mesh(prof); }
+                                        }
+                                    }
                                 }
                             }
                         }
@@ -585,6 +574,8 @@ export component CalibrationPageView inherits ScrollView {
             // Visual Screws Tilt Helper
             SurfaceCard {
                 horizontal-stretch: 1;
+                min-width: 0px;
+                preferred-width: 0px;
                 VerticalLayout {
                     padding: 16px;
                     spacing: 10px;
@@ -685,6 +676,8 @@ export component CalibrationPageView inherits ScrollView {
             // Exclude Object (Mid-Print Fail Recovery)
             SurfaceCard {
                 horizontal-stretch: 1;
+                min-width: 0px;
+                preferred-width: 0px;
                 VerticalLayout {
                     padding: 16px;
                     spacing: 10px;
