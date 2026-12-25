@@ -35,6 +35,7 @@ pub fn detect_kde_theme() -> KdeThemeInfo {
     };
 
     let mut section = String::new();
+    let mut has_explicit_accent = false;
     for raw_line in content.lines() {
         let line = raw_line.trim();
         if line.starts_with('[') && line.ends_with(']') {
@@ -50,9 +51,10 @@ pub fn detect_kde_theme() -> KdeThemeInfo {
         if section == "General" && key == "AccentColor" {
             if let Some(c) = parse_rgb_triplet(val) {
                 info.accent_rgb = c;
+                has_explicit_accent = true;
             }
         } else if section == "Colors:Selection" && key == "BackgroundNormal" {
-            if info.accent_rgb == KdeThemeInfo::default().accent_rgb {
+            if !has_explicit_accent {
                 if let Some(c) = parse_rgb_triplet(val) {
                     info.accent_rgb = c;
                 }

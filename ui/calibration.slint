@@ -664,6 +664,8 @@ export component CalibrationPageView inherits ScrollView {
                             spacing: 8px;
                             for sc in screws-tilt: Rectangle {
                                 horizontal-stretch: 1;
+                                min-width: 0px;
+                                preferred-width: 0px;
                                 border-radius: 9px;
                                 background: sc.is-base ? Theme.positive.with-alpha(0.14)
                                     : (sc.direction == "CW" ? Theme.accent.with-alpha(0.14) : Theme.warning.with-alpha(0.14));
@@ -768,34 +770,38 @@ export component CalibrationPageView inherits ScrollView {
                                 image-fit: fill;
                             }
                         }
-                        VerticalLayout {
+                        ScrollView {
                             horizontal-stretch: 1;
-                            spacing: 6px;
-                            for obj in exclude-objects: Rectangle {
-                                height: 36px;
-                                border-radius: 9px;
-                                background: Theme.card-elevated;
-                                HorizontalLayout {
-                                    padding-left: 10px;
-                                    padding-right: 8px;
-                                    spacing: 8px;
-                                    Text {
-                                        text: obj.name;
-                                        font-size: 12px;
-                                        font-weight: obj.current ? 700 : 500;
-                                        color: obj.excluded ? Theme.text-dim : (obj.current ? Theme.accent : Theme.text);
-                                        vertical-alignment: center;
-                                        horizontal-stretch: 1;
-                                        overflow: elide;
-                                    }
-                                    if obj.excluded: StatusPill { height: 22px; label: "EXCLUDED"; tint: Theme.danger; y: (parent.height - self.height) / 2; }
-                                    if !obj.excluded: ModernButton {
-                                        height: 24px;
-                                        label: "Exclude";
-                                        variant: "danger";
-                                        pad-x: 9px; pad-y: 0px; font-sz: 11px;
-                                        y: (parent.height - self.height) / 2;
-                                        clicked => { root.request-exclude-object(obj.name); }
+                            height: 160px;
+                            VerticalLayout {
+                                spacing: 6px;
+                                alignment: start;
+                                for obj in exclude-objects: Rectangle {
+                                    height: 36px;
+                                    border-radius: 9px;
+                                    background: Theme.card-elevated;
+                                    HorizontalLayout {
+                                        padding-left: 10px;
+                                        padding-right: 8px;
+                                        spacing: 8px;
+                                        Text {
+                                            text: obj.name;
+                                            font-size: 12px;
+                                            font-weight: obj.current ? 700 : 500;
+                                            color: obj.excluded ? Theme.text-dim : (obj.current ? Theme.accent : Theme.text);
+                                            vertical-alignment: center;
+                                            horizontal-stretch: 1;
+                                            overflow: elide;
+                                        }
+                                        if obj.excluded: StatusPill { height: 22px; label: "EXCLUDED"; tint: Theme.danger; y: (parent.height - self.height) / 2; }
+                                        if !obj.excluded: ModernButton {
+                                            height: 24px;
+                                            label: "Exclude";
+                                            variant: "danger";
+                                            pad-x: 9px; pad-y: 0px; font-sz: 11px;
+                                            y: (parent.height - self.height) / 2;
+                                            clicked => { root.request-exclude-object(obj.name); }
+                                        }
                                     }
                                 }
                             }

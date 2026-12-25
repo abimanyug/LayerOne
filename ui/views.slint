@@ -102,6 +102,7 @@ export component MmuPageView inherits ScrollView {
                     if sensors.length > 0: Well {
                         horizontal-stretch: 1;
                         height: 36px;
+                        clip: true;
                         HorizontalLayout {
                             padding-left: 10px; padding-right: 10px;
                             spacing: 12px;
@@ -152,7 +153,7 @@ export component MmuPageView inherits ScrollView {
                     vertical-alignment: center;
                 }
             }
-            HorizontalLayout {
+            if gates.length <= 4: HorizontalLayout {
                 spacing: 10px;
                 for g in gates: MmuSpoolCard {
                     horizontal-stretch: 1;
@@ -175,6 +176,35 @@ export component MmuPageView inherits ScrollView {
                     load-gate => { root.send-gcode("MMU_CHANGE_TOOL GATE=" + g.index); }
                     select-gate => { root.send-gcode("MMU_SELECT GATE=" + g.index); }
                     edit-gate => { root.edit-gate(g.index); }
+                }
+            }
+            if gates.length > 4: ScrollView {
+                height: 282px;
+                HorizontalLayout {
+                    spacing: 10px;
+                    alignment: start;
+                    for g in gates: MmuSpoolCard {
+                        width: 196px;
+                        gate-index: g.index;
+                        label: g.label;
+                        tool-label: g.tool-label;
+                        material: g.material;
+                        name: g.name;
+                        status-label: g.status-label;
+                        status: g.status;
+                        has-color: g.has-color;
+                        color-hex: g.color-hex;
+                        spool-color: g.color;
+                        legible-color: g.legible-color;
+                        active: g.active;
+                        temp: g.temp;
+                        endless-group: g.endless-group;
+                        endless-spool-enabled: root.endless-spool;
+                        can-send: root.can-send;
+                        load-gate => { root.send-gcode("MMU_CHANGE_TOOL GATE=" + g.index); }
+                        select-gate => { root.send-gcode("MMU_SELECT GATE=" + g.index); }
+                        edit-gate => { root.edit-gate(g.index); }
+                    }
                 }
             }
         }
@@ -239,8 +269,8 @@ export component MmuPageView inherits ScrollView {
                         spacing: 6px;
                         SectionTitle { text: "TTG MAP"; vertical-alignment: center; }
                         Rectangle { horizontal-stretch: 1; }
-                        ModernButton { label: "Reset 1:1"; variant: "secondary"; pad-x: 8px; pad-y: 4px; font-sz: 10.5px; clicked => { root.reset-ttg(); } }
-                        ModernButton { label: "Apply"; variant: "tinted"; tint: Theme.positive; pad-x: 10px; pad-y: 4px; font-sz: 10.5px; clicked => { root.apply-ttg(); } }
+                        ModernButton { label: "Reset 1:1"; variant: "secondary"; enabled: root.can-send; pad-x: 8px; pad-y: 4px; font-sz: 10.5px; clicked => { root.reset-ttg(); } }
+                        ModernButton { label: "Apply"; variant: "tinted"; tint: Theme.positive; enabled: root.can-send; pad-x: 10px; pad-y: 4px; font-sz: 10.5px; clicked => { root.apply-ttg(); } }
                     }
                     Text {
                         text: "Click any tool pill to cycle its mapped physical gate.";
@@ -254,6 +284,7 @@ export component MmuPageView inherits ScrollView {
                             label: "T" + item.tool + " → G" + item.gate;
                             variant: "tinted";
                             tint: item.color;
+                            enabled: root.can-send;
                             pad-x: 6px;
                             pad-y: 8px;
                             font-sz: 12px;
@@ -296,6 +327,7 @@ export component MacrosPageView inherits ScrollView {
     callback set-speed(float);
     callback set-flow(float);
     callback send-gcode(string);
+    callback run-macro(string);
     callback set-power(string, bool);
     callback set-output-pin(string, float);
     callback set-extra-fan(string, float);
@@ -317,6 +349,8 @@ export component MacrosPageView inherits ScrollView {
             // Left Column: Extruder + Motion/Extrusion Tuning Limits
             VerticalLayout {
                 horizontal-stretch: 1;
+                min-width: 0px;
+                preferred-width: 0px;
                 spacing: 14px;
                 alignment: start;
 
@@ -490,6 +524,8 @@ export component MacrosPageView inherits ScrollView {
             // Right Column: Hardware Accessories (LEDs, Filament Sensors, Power, Pins & Extra Fans)
             VerticalLayout {
                 horizontal-stretch: 1;
+                min-width: 0px;
+                preferred-width: 0px;
                 spacing: 14px;
                 alignment: start;
 
@@ -553,6 +589,7 @@ export component MacrosPageView inherits ScrollView {
                             }
                             ToggleSwitch {
                                 checked: dev.on;
+                                enabled: !dev.locked;
                                 toggled(on) => {
                                     if !dev.locked {
                                         root.set-power(dev.name, on);
@@ -592,6 +629,7 @@ export component MacrosPageView inherits ScrollView {
                             ModernSlider {
                                 horizontal-stretch: 1;
                                 value: fan.speed;
+                                enabled: fan.controllable;
                                 minimum: 0; maximum: 100; step: 5;
                                 tint: Theme.bed;
                                 released(v) => {
@@ -641,7 +679,7 @@ export component MacrosPageView inherits ScrollView {
                     }
                     mta := TouchArea {
                         mouse-cursor: pointer;
-                        clicked => { root.send-gcode(m); }
+                        clicked => { root.run-macro(m); }
                     }
                 }
             }
@@ -659,6 +697,7 @@ export component FilesPageView inherits Rectangle {
     in-out property <string> search-query: "";
     in-out property <int> sort-mode: 0; // 0=Newest, 1=Name, 2=Size
     in property <bool> can-print: true;
+    in property <bool> is-printing: false;
 
     callback search-changed(string);
     callback sort-changed(int);
@@ -747,6 +786,7 @@ export component FilesPageView inherits Rectangle {
                         ModernButton {
                             label: "Delete";
                             variant: "danger";
+                            enabled: !root.is-printing;
                             clicked => { root.request-delete-file(f.path); }
                         }
                     }
@@ -764,14 +804,21 @@ export component FilesPageView inherits Rectangle {
                     SectionTitle { text: "PRINT QUEUE (" + job-queue.length + ")"; vertical-alignment: center; }
                     StatusPill { label: queue-state; tint: Theme.accent; }
                     Rectangle { horizontal-stretch: 1; }
-                    ModernButton { label: "Start Queue"; variant: "primary"; pad-y: 4px; font-sz: 11px; clicked => { root.start-queue(); } }
+                    ModernButton { label: "Start Queue"; variant: "primary"; enabled: root.can-print; pad-y: 4px; font-sz: 11px; clicked => { root.start-queue(); } }
                     ModernButton { label: "Pause"; variant: "secondary"; pad-y: 4px; font-sz: 11px; clicked => { root.pause-queue(); } }
                     ModernButton { label: "Clear"; variant: "danger"; pad-y: 4px; font-sz: 11px; clicked => { root.clear-queue(); } }
                 }
-                for q in job-queue: HorizontalLayout {
-                    spacing: 8px;
-                    Text { text: "• " + q.filename; font-size: 12px; color: Theme.text; vertical-alignment: center; horizontal-stretch: 1; overflow: elide; }
-                    ModernButton { label: "Remove"; variant: "secondary"; pad-x: 8px; pad-y: 3px; font-sz: 10.5px; clicked => { root.remove-queued-job(q.job-id); } }
+                ScrollView {
+                    max-height: 120px;
+                    VerticalLayout {
+                        spacing: 6px;
+                        alignment: start;
+                        for q in job-queue: HorizontalLayout {
+                            spacing: 8px;
+                            Text { text: "• " + q.filename; font-size: 12px; color: Theme.text; vertical-alignment: center; horizontal-stretch: 1; overflow: elide; }
+                            ModernButton { label: "Remove"; variant: "secondary"; pad-x: 8px; pad-y: 3px; font-sz: 10.5px; clicked => { root.remove-queued-job(q.job-id); } }
+                        }
+                    }
                 }
             }
         }

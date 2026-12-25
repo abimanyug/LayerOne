@@ -89,6 +89,14 @@ where
                 }
             }
         });
+        struct AbortOnDrop(tokio::task::JoinHandle<()>, Arc<AtomicBool>);
+        impl Drop for AbortOnDrop {
+            fn drop(&mut self) {
+                self.1.store(false, Ordering::Relaxed);
+                self.0.abort();
+            }
+        }
+        let _decoder_guard = AbortOnDrop(decoder_task, Arc::clone(&alive));
 
         // Build candidate MJPEG URLs (if Moonraker configured a WebRTC endpoint, also try standard ?action=stream)
         let mut mjpeg_candidates = Vec::new();
@@ -108,16 +116,6 @@ where
             }
         }
 
-        for candidate in mjpeg_candidates {
-            if try_mjpeg(&client, &candidate, &jpg_tx).await.is_ok() {
-                alive.store(false, Ordering::Relaxed);
-                drop(jpg_tx);
-                let _ = decoder_task.await;
-                return;
-            }
-        }
-
-        // Snapshot polling fallback (avoid hammering an MJPEG stream endpoint as a snapshot)
         let snap = if !snapshot_url.is_empty() && snapshot_url != stream_url {
             snapshot_url
         } else if !snapshot_url.is_empty() && !snapshot_url.to_lowercase().contains("stream") {
@@ -125,26 +123,85 @@ where
         } else {
             String::new()
         };
-        if snap.is_empty() {
-            on_status(CameraStatus::Error("Camera stream unavailable".into()));
-            alive.store(false, Ordering::Relaxed);
-            drop(jpg_tx);
-            let _ = decoder_task.await;
-            return;
-        }
 
-        let mut interval = tokio::time::interval(Duration::from_millis(42));
-        interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        // Main transport loop: try MJPEG candidates, fall back to snapshot polling with backoff,
+        // and periodically retry MJPEG so transient drops recover automatically.
         loop {
-            interval.tick().await;
-            match client.get(&snap).send().await {
-                Ok(resp) => match resp.bytes().await {
-                    Ok(bytes) => {
-                        let _ = jpg_tx.send(Some((bytes.to_vec(), "SNAP")));
+            for candidate in &mjpeg_candidates {
+                let _ = try_mjpeg(&client, candidate, &jpg_tx).await;
+            }
+
+            if snap.is_empty() {
+                on_status(CameraStatus::Error("Camera stream unavailable — retrying…".into()));
+                tokio::time::sleep(Duration::from_secs(3)).await;
+                continue;
+            }
+
+            let fallback_start = Instant::now();
+            let mut consecutive_errs: u32 = 0;
+            let mut interval = tokio::time::interval(Duration::from_millis(42));
+            interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+
+            loop {
+                interval.tick().await;
+                // Periodically retry MJPEG every 30s if candidates exist
+                if !mjpeg_candidates.is_empty()
+                    && fallback_start.elapsed() >= Duration::from_secs(30)
+                {
+                    break;
+                }
+                let req_res =
+                    tokio::time::timeout(Duration::from_secs(5), client.get(&snap).send()).await;
+                match req_res {
+                    Ok(Ok(resp)) if resp.status().is_success() => {
+                        match tokio::time::timeout(Duration::from_secs(5), resp.bytes()).await {
+                            Ok(Ok(bytes)) => {
+                                consecutive_errs = 0;
+                                let _ = jpg_tx.send(Some((bytes.to_vec(), "SNAP")));
+                            }
+                            Ok(Err(e)) => {
+                                consecutive_errs = consecutive_errs.saturating_add(1);
+                                if consecutive_errs == 1 || consecutive_errs % 10 == 0 {
+                                    on_status(CameraStatus::Error(e.to_string()));
+                                }
+                                let backoff = (250u64 * (1u64 << consecutive_errs.min(4))).min(4000);
+                                tokio::time::sleep(Duration::from_millis(backoff)).await;
+                            }
+                            Err(_) => {
+                                consecutive_errs = consecutive_errs.saturating_add(1);
+                                if consecutive_errs == 1 || consecutive_errs % 10 == 0 {
+                                    on_status(CameraStatus::Error("Snapshot timed out".into()));
+                                }
+                                let backoff = (250u64 * (1u64 << consecutive_errs.min(4))).min(4000);
+                                tokio::time::sleep(Duration::from_millis(backoff)).await;
+                            }
+                        }
                     }
-                    Err(e) => on_status(CameraStatus::Error(e.to_string())),
-                },
-                Err(e) => on_status(CameraStatus::Error(e.to_string())),
+                    Ok(Ok(resp)) => {
+                        consecutive_errs = consecutive_errs.saturating_add(1);
+                        if consecutive_errs == 1 || consecutive_errs % 10 == 0 {
+                            on_status(CameraStatus::Error(format!("HTTP {}", resp.status())));
+                        }
+                        let backoff = (250u64 * (1u64 << consecutive_errs.min(4))).min(4000);
+                        tokio::time::sleep(Duration::from_millis(backoff)).await;
+                    }
+                    Ok(Err(e)) => {
+                        consecutive_errs = consecutive_errs.saturating_add(1);
+                        if consecutive_errs == 1 || consecutive_errs % 10 == 0 {
+                            on_status(CameraStatus::Error(e.to_string()));
+                        }
+                        let backoff = (250u64 * (1u64 << consecutive_errs.min(4))).min(4000);
+                        tokio::time::sleep(Duration::from_millis(backoff)).await;
+                    }
+                    Err(_) => {
+                        consecutive_errs = consecutive_errs.saturating_add(1);
+                        if consecutive_errs == 1 || consecutive_errs % 10 == 0 {
+                            on_status(CameraStatus::Error("Snapshot timed out".into()));
+                        }
+                        let backoff = (250u64 * (1u64 << consecutive_errs.min(4))).min(4000);
+                        tokio::time::sleep(Duration::from_millis(backoff)).await;
+                    }
+                }
             }
         }
     })
@@ -155,14 +212,24 @@ async fn try_mjpeg(
     url: &str,
     jpg_tx: &watch::Sender<Option<(Vec<u8>, &'static str)>>,
 ) -> Result<(), String> {
-    let resp = client.get(url).send().await.map_err(|e| e.to_string())?;
+    let resp = tokio::time::timeout(Duration::from_secs(8), client.get(url).send())
+        .await
+        .map_err(|_| "MJPEG connect timed out".to_string())?
+        .map_err(|e| e.to_string())?;
     if !resp.status().is_success() {
         return Err(format!("HTTP {}", resp.status()));
     }
     let mut stream = resp.bytes_stream();
     let mut buf: Vec<u8> = Vec::with_capacity(262_144);
+    const MAX_MJPEG_BUF: usize = 8 * 1024 * 1024; // 8 MB to support 1080p/4K frames
 
-    while let Some(chunk_res) = stream.next().await {
+    loop {
+        let next_chunk = tokio::time::timeout(Duration::from_secs(10), stream.next())
+            .await
+            .map_err(|_| "MJPEG stream stalled".to_string())?;
+        let Some(chunk_res) = next_chunk else {
+            break;
+        };
         let chunk = chunk_res.map_err(|e| e.to_string())?;
         buf.extend_from_slice(&chunk);
 
@@ -188,7 +255,7 @@ async fn try_mjpeg(
 
         if consume_to > 0 {
             buf.drain(..consume_to);
-        } else if buf.len() > 262_144 {
+        } else if buf.len() > MAX_MJPEG_BUF {
             buf.clear();
         }
     }

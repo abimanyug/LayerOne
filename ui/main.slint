@@ -23,7 +23,7 @@ export component AppWindow inherits Window {
     icon: @image-url("../assets/org.kde.layerone.svg");
     preferred-width: 1280px;
     preferred-height: 820px;
-    min-width: 980px;
+    min-width: 1080px;
     min-height: 640px;
     background: Theme.bg-brush;
 
@@ -339,6 +339,8 @@ export component AppWindow inherits Window {
     callback set-flow(float);
     callback extrude(float);
     callback send-gcode(string);
+    callback run-macro(string);
+    callback gate-edit-hex-changed(string);
     callback console-history-prev();
     callback console-history-next();
     callback clear-console();
@@ -396,6 +398,45 @@ export component AppWindow inherits Window {
     callback toggle-notify-error(bool);
     callback toggle-notify-paused(bool);
     callback open-setup();
+
+    changed modal-visible => {
+        if modal-visible {
+            overlay-keys.focus();
+        }
+    }
+    changed cam-fullscreen => {
+        if cam-fullscreen {
+            overlay-keys.focus();
+        }
+    }
+    changed gate-editor-visible => {
+        if gate-editor-visible {
+            overlay-keys.focus();
+        }
+    }
+
+    // Persistent top-level Escape key handler for all modal overlays & fullscreen camera
+    overlay-keys := FocusScope {
+        width: 0px;
+        height: 0px;
+        key-pressed(ev) => {
+            if ev.text == Key.Escape {
+                if root.modal-visible {
+                    root.modal-dismiss();
+                    return accept;
+                }
+                if root.cam-fullscreen {
+                    root.cam-fullscreen = false;
+                    return accept;
+                }
+                if root.gate-editor-visible {
+                    root.gate-editor-visible = false;
+                    return accept;
+                }
+            }
+            return reject;
+        }
+    }
 
     if show-setup: SetupScreen {
         width: parent.width;
@@ -758,6 +799,7 @@ export component AppWindow inherits Window {
                 set-speed(v) => { root.set-speed(v); }
                 set-flow(v) => { root.set-flow(v); }
                 send-gcode(s) => { root.send-gcode(s); }
+                run-macro(m) => { root.run-macro(m); }
                 set-power(d, on) => { root.set-power(d, on); }
                 set-output-pin(k, v) => { root.set-output-pin(k, v); }
                 set-extra-fan(k, v) => { root.set-extra-fan(k, v); }
@@ -776,7 +818,8 @@ export component AppWindow inherits Window {
                 queue-state: root.queue-state;
                 search-query <=> root.files-search;
                 sort-mode <=> root.files-sort-mode;
-                can-print: root.connected && root.print-state != "PRINTING";
+                can-print: root.connected && root.print-state != "PRINTING" && root.print-state != "PAUSED";
+                is-printing: root.is-printing;
                 search-changed(q) => { root.files-search-changed(q); }
                 sort-changed(m) => { root.files-sort-changed(m); }
                 refresh-files => { root.refresh-files(); }
@@ -871,35 +914,21 @@ export component AppWindow inherits Window {
         }
     }
 
-    // Toast notification overlay
-    if toast-text != "": SurfaceCard {
-        x: parent.width - self.width - 20px;
-        y: parent.height - self.height - 20px;
-        width: toast-lbl.preferred-width + 32px;
-        height: 38px;
-        border-color: Theme.accent.with-alpha(0.45);
-        toast-lbl := Text {
-            text: root.toast-text;
-            font-size: 12.5px;
-            font-weight: 500;
-            color: Theme.text;
-            horizontal-alignment: center;
-            vertical-alignment: center;
-        }
-    }
-
     // Happy Hare v4 Gate Map Editor Modal
     if gate-editor-visible: Rectangle {
         width: parent.width;
         height: parent.height;
         background: #0000008c;
-        TouchArea {}
+        TouchArea {
+            clicked => { root.gate-editor-visible = false; }
+        }
 
         SurfaceCard {
             width: 520px;
             height: gcol.preferred-height;
             x: (parent.width - self.width) / 2;
             y: (parent.height - self.height) / 2;
+            TouchArea {}
 
             gcol := VerticalLayout {
                 padding: 22px;
@@ -1027,7 +1056,15 @@ export component AppWindow inherits Window {
                                 }
                             }
                         }
-                        ModernInput { horizontal-stretch: 1; height: 28px; text <=> root.gate-edit-color-hex; placeholder: "RRGGBB"; monospace: true; font-sz: 11.5px; }
+                        ModernInput {
+                            horizontal-stretch: 1;
+                            height: 28px;
+                            text <=> root.gate-edit-color-hex;
+                            placeholder: "RRGGBB";
+                            monospace: true;
+                            font-sz: 11.5px;
+                            edited(h) => { root.gate-edit-hex-changed(h); }
+                        }
                     }
                     HorizontalLayout {
                         spacing: 7px;
@@ -1148,6 +1185,7 @@ export component AppWindow inherits Window {
             height: mcol.preferred-height;
             x: (parent.width - self.width) / 2;
             y: (parent.height - self.height) / 2;
+            TouchArea {}
 
             mcol := VerticalLayout {
                 padding: 22px;
@@ -1166,6 +1204,23 @@ export component AppWindow inherits Window {
                     }
                 }
             }
+        }
+    }
+
+    // Toast notification overlay (always on top of modals & fullscreen overlays)
+    if toast-text != "": SurfaceCard {
+        x: parent.width - self.width - 20px;
+        y: parent.height - self.height - 20px;
+        width: toast-lbl.preferred-width + 32px;
+        height: 38px;
+        border-color: Theme.accent.with-alpha(0.45);
+        toast-lbl := Text {
+            text: root.toast-text;
+            font-size: 12.5px;
+            font-weight: 500;
+            color: Theme.text;
+            horizontal-alignment: center;
+            vertical-alignment: center;
         }
     }
 }

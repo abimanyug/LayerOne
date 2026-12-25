@@ -749,6 +749,22 @@ impl PrinterState {
         self.can_extrude = false;
         self.homed_axes.clear();
         self.steppers_enabled = false;
+        self.save_config_pending = false;
+        self.z_offset = 0.0;
+        self.z_offset_uses_probe = false;
+        self.has_z_offset_apply_probe = false;
+        self.has_axis_bounds = false;
+        self.extruder_min_temp = 0.0;
+        self.extruder_max_temp = 300.0;
+        self.bed_min_temp = 0.0;
+        self.bed_max_temp = 120.0;
+        self.print_state = "standby".to_string();
+        self.filename.clear();
+        self.display_message.clear();
+        self.progress = 0.0;
+        self.display_progress = 0.0;
+        self.file_position = 0;
+        self.thumbnail_bytes = None;
     }
 
     /// Computes file-relative progress (excluding G-code header/thumbnail bytes) like Mainsail,

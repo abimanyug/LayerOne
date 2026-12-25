@@ -31,16 +31,18 @@ export component SegBtn inherits Rectangle {
     in property <string> label;
     in property <bool> active: false;
     in property <bool> alert: false;
+    in property <bool> enabled: true;
     in property <length> pad-x: 11px;
     in property <length> pad-y: 5px;
     in property <length> font-sz: 12px;
     callback clicked();
 
     border-radius: 8px;
+    opacity: enabled ? 1.0 : 0.45;
     background: active
         ? @linear-gradient(180deg, Theme.card-elevated.brighter(0.14) 0%, Theme.card-elevated 100%)
         : alert ? Theme.danger.with-alpha(0.24)
-        : ta.has-hover ? Theme.text.with-alpha(0.07)
+        : (ta.has-hover && enabled) ? Theme.text.with-alpha(0.07)
         : transparent;
     border-width: active ? 1px : 0px;
     border-color: active ? Theme.border-strong : transparent;
@@ -67,7 +69,8 @@ export component SegBtn inherits Rectangle {
     }
 
     ta := TouchArea {
-        mouse-cursor: pointer;
+        enabled: root.enabled;
+        mouse-cursor: root.enabled ? pointer : default;
         clicked => { root.clicked(); }
     }
 }
@@ -218,7 +221,9 @@ export component ModernSlider inherits Rectangle {
     in property <color> tint: Theme.accent;
     callback released(float);
 
+    in property <bool> enabled: true;
     height: 24px;
+    opacity: enabled ? 1.0 : 0.45;
     background: transparent;
 
     property <float> ratio: max(0.0, min(1.0, (value - minimum) / max(0.001, maximum - minimum)));
@@ -269,7 +274,8 @@ export component ModernSlider inherits Rectangle {
     }
 
     ta := TouchArea {
-        mouse-cursor: pointer;
+        enabled: root.enabled;
+        mouse-cursor: root.enabled ? pointer : default;
         function update-from-x(mx: length) {
             if (root.width <= 16px) { return; }
             let frac = max(0.0, min(1.0, (mx - 8px) / (root.width - 16px)));
@@ -278,10 +284,13 @@ export component ModernSlider inherits Rectangle {
             root.value = max(root.minimum, min(root.maximum, snapped));
         }
         pointer-event(ev) => {
-            if (ev.kind == PointerEventKind.down || (ev.kind == PointerEventKind.move && self.pressed)) {
+            if !root.enabled { return; }
+            if (ev.kind == PointerEventKind.down && ev.button == PointerEventButton.left)
+                || (ev.kind == PointerEventKind.move && self.pressed)
+            {
                 update-from-x(self.mouse-x);
             }
-            if (ev.kind == PointerEventKind.up) {
+            if (ev.kind == PointerEventKind.up && ev.button == PointerEventButton.left) {
                 update-from-x(self.mouse-x);
                 root.released(root.value);
             }
@@ -342,11 +351,13 @@ export component ModernInput inherits Rectangle {
 
 export component ToggleSwitch inherits Rectangle {
     in-out property <bool> checked: false;
+    in property <bool> enabled: true;
     callback toggled(bool);
 
     width: 42px;
     height: 22px;
     border-radius: 11px;
+    opacity: enabled ? 1.0 : 0.45;
     background: checked ? @linear-gradient(90deg, Theme.accent.darker(0.1) 0%, Theme.accent.brighter(0.15) 100%) : Theme.text.with-alpha(0.15);
     animate background { duration: 160ms; easing: ease-out; }
 
@@ -364,10 +375,13 @@ export component ToggleSwitch inherits Rectangle {
     }
 
     TouchArea {
-        mouse-cursor: pointer;
+        enabled: root.enabled;
+        mouse-cursor: root.enabled ? pointer : default;
         clicked => {
-            root.checked = !root.checked;
-            root.toggled(root.checked);
+            if root.enabled {
+                root.checked = !root.checked;
+                root.toggled(root.checked);
+            }
         }
     }
 }

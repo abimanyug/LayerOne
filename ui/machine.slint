@@ -159,6 +159,8 @@ export component MachinePageView inherits Rectangle {
             // Host Telemetry & Services
             SurfaceCard {
                 horizontal-stretch: 1;
+                min-width: 0px;
+                preferred-width: 0px;
                 VerticalLayout {
                     padding: 16px;
                     spacing: 10px;
@@ -238,6 +240,8 @@ export component MachinePageView inherits Rectangle {
             // Update Manager
             SurfaceCard {
                 horizontal-stretch: 1;
+                min-width: 0px;
+                preferred-width: 0px;
                 VerticalLayout {
                     padding: 16px;
                     spacing: 10px;
@@ -337,6 +341,7 @@ export component MachinePageView inherits Rectangle {
                         spacing: 10px;
                         VerticalLayout {
                             horizontal-stretch: 1;
+                            min-width: 0px;
                             alignment: center;
                             spacing: 2px;
                             Text { text: job.filename; font-size: 13px; font-weight: 600; color: Theme.text; overflow: elide; }

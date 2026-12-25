@@ -586,9 +586,9 @@ pub fn map_2d_uv_to_bed_xy(
     let avail_h = h - pad_y * 2;
     let avail_w = w - 40;
     let (plot_w, plot_h) = if (avail_h as f32 * aspect) <= avail_w as f32 {
-        ((avail_h as f32 * aspect).round() as u32, avail_h)
+        (((avail_h as f32 * aspect).round() as u32).max(2), avail_h.max(2))
     } else {
-        (avail_w, (avail_w as f32 / aspect).round() as u32)
+        (avail_w.max(2), ((avail_w as f32 / aspect).round() as u32).max(2))
     };
     let ox = (w - plot_w) / 2;
     let oy = (h - plot_h) / 2;
@@ -690,9 +690,9 @@ fn render_2d_topdown(
     let avail_h = h - pad_y * 2;
     let avail_w = w - 40;
     let (plot_w, plot_h) = if (avail_h as f32 * aspect) <= avail_w as f32 {
-        ((avail_h as f32 * aspect).round() as u32, avail_h)
+        (((avail_h as f32 * aspect).round() as u32).max(2), avail_h.max(2))
     } else {
-        (avail_w, (avail_w as f32 / aspect).round() as u32)
+        (avail_w.max(2), ((avail_w as f32 / aspect).round() as u32).max(2))
     };
     let ox = (w - plot_w) / 2;
     let oy = (h - plot_h) / 2;

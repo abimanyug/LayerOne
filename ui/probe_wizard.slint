@@ -108,11 +108,16 @@ export component ProbeCalibrationStudio inherits SurfaceCard {
     in-out property <int> mode: 0;
     in-out property <int> step: 0; // 0..=3
     in-out property <bool> bltouch-pin-down: false;
-    in-out property <int> pulse-seq: 0;
 
     callback send-gcode(string);
     callback request-save-config();
     callback clear-accuracy();
+
+    changed probe-kind => {
+        root.mode = 0;
+        root.step = 0;
+        root.bltouch-pin-down = false;
+    }
 
     // Auto-jump to Paper Test step when Klipper activates manual_probe
     changed manual-probe-active => {
@@ -129,7 +134,7 @@ export component ProbeCalibrationStudio inherits SurfaceCard {
         : (mode == 1 && accuracy-samples.length > 0 ? 14px
         : (step == 0 ? 38px : step == 1 ? 22px : step == 2 ? 8px : 32px));
 
-    property <bool> show-eddy-waves: (probe-kind == "eddy" || probe-kind == "eddy_ng")
+    property <bool> show-eddy-waves: (probe-kind == "eddy" || probe-kind == "eddy_ng" || probe-kind == "beacon" || probe-kind == "cartographer")
         && (manual-probe-active || mode == 2 || mode == 1);
 
     VerticalLayout {
@@ -218,8 +223,8 @@ export component ProbeCalibrationStudio inherits SurfaceCard {
                 height: 46px;
                 border-radius: 9px;
                 background: item.calibrated
-                    ? (cta.has-hover ? Theme.positive.with-alpha(0.16) : Theme.positive.with-alpha(0.08))
-                    : (cta.has-hover ? Theme.warning.with-alpha(0.16) : Theme.well);
+                    ? ((cta.has-hover && item.target-mode >= 0) ? Theme.positive.with-alpha(0.16) : Theme.positive.with-alpha(0.08))
+                    : ((cta.has-hover && item.target-mode >= 0) ? Theme.warning.with-alpha(0.16) : Theme.well);
                 border-width: 1px;
                 border-color: item.calibrated
                     ? Theme.positive.with-alpha(0.38)
@@ -270,7 +275,8 @@ export component ProbeCalibrationStudio inherits SurfaceCard {
                 }
 
                 cta := TouchArea {
-                    mouse-cursor: pointer;
+                    enabled: item.target-mode >= 0;
+                    mouse-cursor: item.target-mode >= 0 ? pointer : default;
                     clicked => {
                         if item.target-mode >= 0 {
                             root.mode = item.target-mode;
@@ -536,7 +542,15 @@ export component ProbeCalibrationStudio inherits SurfaceCard {
                         variant: "secondary";
                         enabled: !root.is-printing;
                         pad-x: 9px; pad-y: 0px; font-sz: 10.5px;
-                        clicked => { root.send-gcode("QUERY_PROBE"); }
+                        clicked => {
+                            if root.probe-kind == "beacon" {
+                                root.send-gcode("BEACON_QUERY");
+                            } else if root.probe-kind == "cartographer" {
+                                root.send-gcode("CARTOGRAPHER_QUERY");
+                            } else {
+                                root.send-gcode("QUERY_PROBE");
+                            }
+                        }
                     }
                 }
             }
@@ -591,7 +605,23 @@ export component ProbeCalibrationStudio inherits SurfaceCard {
                                 }
                                 HorizontalLayout {
                                     spacing: 8px;
-                                    ModernButton { label: "Run PROBE_CALIBRATE"; variant: "primary"; enabled: !root.is-printing; pad-x: 14px; pad-y: 6px; clicked => { root.send-gcode("PROBE_CALIBRATE"); root.step = 2; } }
+                                    ModernButton {
+                                        label: probe-kind == "beacon" ? "Run BEACON_CALIBRATE"
+                                            : (probe-kind == "cartographer" ? "Run CARTOGRAPHER_CALIBRATE" : "Run PROBE_CALIBRATE");
+                                        variant: "primary";
+                                        enabled: !root.is-printing;
+                                        pad-x: 14px; pad-y: 6px;
+                                        clicked => {
+                                            if root.probe-kind == "beacon" {
+                                                root.send-gcode("BEACON_CALIBRATE");
+                                            } else if root.probe-kind == "cartographer" {
+                                                root.send-gcode("CARTOGRAPHER_CALIBRATE");
+                                            } else {
+                                                root.send-gcode("PROBE_CALIBRATE");
+                                            }
+                                            root.step = 2;
+                                        }
+                                    }
                                     ModernButton { label: "‹ Back"; variant: "secondary"; pad-x: 10px; pad-y: 6px; clicked => { root.step = 0; } }
                                     Rectangle { horizontal-stretch: 1; }
                                 }
@@ -618,23 +648,24 @@ export component ProbeCalibrationStudio inherits SurfaceCard {
                                         height: 29px;
                                         HorizontalLayout {
                                             padding: 2px; spacing: 2px;
-                                            SegBtn { label: "-1.0"; pad-x: 6px; pad-y: 2px; font-sz: 10.5px; clicked => { root.send-gcode("TESTZ Z=-1.0"); } }
-                                            SegBtn { label: "-0.1"; pad-x: 6px; pad-y: 2px; font-sz: 10.5px; clicked => { root.send-gcode("TESTZ Z=-0.1"); } }
-                                            SegBtn { label: "-0.05"; pad-x: 6px; pad-y: 2px; font-sz: 10.5px; clicked => { root.send-gcode("TESTZ Z=-0.05"); } }
-                                            SegBtn { label: "-0.01"; pad-x: 6px; pad-y: 2px; font-sz: 10.5px; clicked => { root.send-gcode("TESTZ Z=-0.01"); } }
-                                            SegBtn { label: "Bisect −"; pad-x: 7px; pad-y: 2px; font-sz: 10.5px; clicked => { root.send-gcode("TESTZ Z=-"); } }
-                                            SegBtn { label: "Bisect +"; pad-x: 7px; pad-y: 2px; font-sz: 10.5px; clicked => { root.send-gcode("TESTZ Z=+"); } }
-                                            SegBtn { label: "+0.01"; pad-x: 6px; pad-y: 2px; font-sz: 10.5px; clicked => { root.send-gcode("TESTZ Z=+0.01"); } }
-                                            SegBtn { label: "+0.05"; pad-x: 6px; pad-y: 2px; font-sz: 10.5px; clicked => { root.send-gcode("TESTZ Z=+0.05"); } }
-                                            SegBtn { label: "+0.1"; pad-x: 6px; pad-y: 2px; font-sz: 10.5px; clicked => { root.send-gcode("TESTZ Z=+0.1"); } }
+                                            SegBtn { label: "-1.0"; enabled: !root.is-printing && root.manual-probe-active; pad-x: 6px; pad-y: 2px; font-sz: 10.5px; clicked => { root.send-gcode("TESTZ Z=-1.0"); } }
+                                            SegBtn { label: "-0.1"; enabled: !root.is-printing && root.manual-probe-active; pad-x: 6px; pad-y: 2px; font-sz: 10.5px; clicked => { root.send-gcode("TESTZ Z=-0.1"); } }
+                                            SegBtn { label: "-0.05"; enabled: !root.is-printing && root.manual-probe-active; pad-x: 6px; pad-y: 2px; font-sz: 10.5px; clicked => { root.send-gcode("TESTZ Z=-0.05"); } }
+                                            SegBtn { label: "-0.01"; enabled: !root.is-printing && root.manual-probe-active; pad-x: 6px; pad-y: 2px; font-sz: 10.5px; clicked => { root.send-gcode("TESTZ Z=-0.01"); } }
+                                            SegBtn { label: "−"; enabled: !root.is-printing && root.manual-probe-active; pad-x: 7px; pad-y: 2px; font-sz: 10.5px; clicked => { root.send-gcode("TESTZ Z=-"); } }
+                                            SegBtn { label: "+"; enabled: !root.is-printing && root.manual-probe-active; pad-x: 7px; pad-y: 2px; font-sz: 10.5px; clicked => { root.send-gcode("TESTZ Z=+"); } }
+                                            SegBtn { label: "+0.01"; enabled: !root.is-printing && root.manual-probe-active; pad-x: 6px; pad-y: 2px; font-sz: 10.5px; clicked => { root.send-gcode("TESTZ Z=+0.01"); } }
+                                            SegBtn { label: "+0.05"; enabled: !root.is-printing && root.manual-probe-active; pad-x: 6px; pad-y: 2px; font-sz: 10.5px; clicked => { root.send-gcode("TESTZ Z=+0.05"); } }
+                                            SegBtn { label: "+0.1"; enabled: !root.is-printing && root.manual-probe-active; pad-x: 6px; pad-y: 2px; font-sz: 10.5px; clicked => { root.send-gcode("TESTZ Z=+0.1"); } }
                                         }
                                     }
                                     Rectangle { horizontal-stretch: 1; }
                                 }
                                 HorizontalLayout {
                                     spacing: 8px;
-                                    ModernButton { label: "Accept Offset"; variant: "primary"; enabled: !root.is-printing; pad-x: 14px; pad-y: 6px; clicked => { root.send-gcode("ACCEPT"); root.step = 3; } }
-                                    ModernButton { label: "Abort"; variant: "danger"; pad-x: 12px; pad-y: 6px; clicked => { root.send-gcode("ABORT"); root.step = 0; } }
+                                    ModernButton { label: "Accept Offset"; variant: "primary"; enabled: !root.is-printing && root.manual-probe-active; pad-x: 14px; pad-y: 6px; clicked => { root.send-gcode("ACCEPT"); root.step = 3; } }
+                                    ModernButton { label: "Abort"; variant: "danger"; enabled: !root.is-printing && root.manual-probe-active; pad-x: 12px; pad-y: 6px; clicked => { root.send-gcode("ABORT"); root.step = 0; } }
+                                    if !manual-probe-active: ModernButton { label: "‹ Back to Step 2"; variant: "secondary"; pad-x: 10px; pad-y: 6px; clicked => { root.step = 1; } }
                                     Rectangle { horizontal-stretch: 1; }
                                 }
                             }
@@ -745,7 +776,7 @@ export component ProbeCalibrationStudio inherits SurfaceCard {
                 // =========================================================
                 // MODE 2: EDDY CURRENT / EDDY-NG GUIDED WIZARD
                 // =========================================================
-                if mode == 2: VerticalLayout {
+                if mode == 2 && (probe-kind == "eddy" || probe-kind == "eddy_ng"): VerticalLayout {
                     spacing: 10px;
 
                     HorizontalLayout {
@@ -830,16 +861,35 @@ export component ProbeCalibrationStudio inherits SurfaceCard {
                                         height: 28px;
                                         HorizontalLayout {
                                             padding: 2px; spacing: 2px;
-                                            SegBtn { label: "-0.1"; pad-x: 6px; pad-y: 2px; font-sz: 10.5px; clicked => { root.send-gcode("TESTZ Z=-0.1"); } }
-                                            SegBtn { label: "-0.05"; pad-x: 6px; pad-y: 2px; font-sz: 10.5px; clicked => { root.send-gcode("TESTZ Z=-0.05"); } }
-                                            SegBtn { label: "-0.01"; pad-x: 6px; pad-y: 2px; font-sz: 10.5px; clicked => { root.send-gcode("TESTZ Z=-0.01"); } }
-                                            SegBtn { label: "+0.01"; pad-x: 6px; pad-y: 2px; font-sz: 10.5px; clicked => { root.send-gcode("TESTZ Z=+0.01"); } }
-                                            SegBtn { label: "+0.05"; pad-x: 6px; pad-y: 2px; font-sz: 10.5px; clicked => { root.send-gcode("TESTZ Z=+0.05"); } }
-                                            SegBtn { label: "+0.1"; pad-x: 6px; pad-y: 2px; font-sz: 10.5px; clicked => { root.send-gcode("TESTZ Z=+0.1"); } }
+                                            SegBtn { label: "-0.1"; enabled: !root.is-printing; pad-x: 6px; pad-y: 2px; font-sz: 10.5px; clicked => { root.send-gcode("TESTZ Z=-0.1"); } }
+                                            SegBtn { label: "-0.05"; enabled: !root.is-printing; pad-x: 6px; pad-y: 2px; font-sz: 10.5px; clicked => { root.send-gcode("TESTZ Z=-0.05"); } }
+                                            SegBtn { label: "-0.01"; enabled: !root.is-printing; pad-x: 6px; pad-y: 2px; font-sz: 10.5px; clicked => { root.send-gcode("TESTZ Z=-0.01"); } }
+                                            SegBtn { label: "+0.01"; enabled: !root.is-printing; pad-x: 6px; pad-y: 2px; font-sz: 10.5px; clicked => { root.send-gcode("TESTZ Z=+0.01"); } }
+                                            SegBtn { label: "+0.05"; enabled: !root.is-printing; pad-x: 6px; pad-y: 2px; font-sz: 10.5px; clicked => { root.send-gcode("TESTZ Z=+0.05"); } }
+                                            SegBtn { label: "+0.1"; enabled: !root.is-printing; pad-x: 6px; pad-y: 2px; font-sz: 10.5px; clicked => { root.send-gcode("TESTZ Z=+0.1"); } }
                                         }
                                     }
-                                    ModernButton { label: "Accept"; variant: "primary"; pad-x: 11px; pad-y: 5px; font-sz: 11px; clicked => { root.send-gcode("ACCEPT"); } }
-                                    ModernButton { label: "Abort"; variant: "danger"; pad-x: 10px; pad-y: 5px; font-sz: 11px; clicked => { root.send-gcode("ABORT"); } }
+                                    ModernButton {
+                                        label: "Accept";
+                                        variant: "primary";
+                                        enabled: !root.is-printing;
+                                        pad-x: 11px; pad-y: 5px; font-sz: 11px;
+                                        clicked => {
+                                            root.send-gcode("ACCEPT");
+                                            if !root.probe-has-temp-probe { root.step = 3; }
+                                        }
+                                    }
+                                    ModernButton { label: "Abort"; variant: "danger"; enabled: !root.is-printing; pad-x: 10px; pad-y: 5px; font-sz: 11px; clicked => { root.send-gcode("ABORT"); } }
+                                }
+                                if !manual-probe-active && !probe-has-temp-probe: Text {
+                                    text: "No [temperature_probe] thermal drift sensor is configured for this Eddy probe. Proceed to Step 4 to save your calibration.";
+                                    font-size: 11.5px; color: Theme.text-muted; wrap: word-wrap;
+                                }
+                                if !manual-probe-active && !probe-has-temp-probe: HorizontalLayout {
+                                    spacing: 8px;
+                                    ModernButton { label: "Continue to Save ›"; variant: "primary"; pad-x: 12px; pad-y: 6px; clicked => { root.step = 3; } }
+                                    ModernButton { label: "‹ Back"; variant: "secondary"; pad-x: 10px; pad-y: 6px; clicked => { root.step = 1; } }
+                                    Rectangle { horizontal-stretch: 1; }
                                 }
                                 if !manual-probe-active && probe-has-temp-probe: Text {
                                     text: "Compensate coil drift across bed temperatures. Start drift calibration cold, then heat the bed to 100°C as Klipper samples every 4°C up to 56°C coil temp.";
@@ -895,7 +945,7 @@ export component ProbeCalibrationStudio inherits SurfaceCard {
                 // =========================================================
                 // MODE 3: KLIPPER TAP CALIBRATION WIZARD
                 // =========================================================
-                if mode == 3: VerticalLayout {
+                if mode == 3 && probe-supports-tap: VerticalLayout {
                     spacing: 10px;
 
                     HorizontalLayout {
@@ -957,14 +1007,14 @@ export component ProbeCalibrationStudio inherits SurfaceCard {
                                         height: 28px;
                                         HorizontalLayout {
                                             padding: 2px; spacing: 2px;
-                                            SegBtn { label: "-0.05"; pad-x: 7px; pad-y: 2px; font-sz: 10.5px; clicked => { root.send-gcode("TESTZ Z=-0.05"); } }
-                                            SegBtn { label: "-0.01"; pad-x: 7px; pad-y: 2px; font-sz: 10.5px; clicked => { root.send-gcode("TESTZ Z=-0.01"); } }
-                                            SegBtn { label: "+0.01"; pad-x: 7px; pad-y: 2px; font-sz: 10.5px; clicked => { root.send-gcode("TESTZ Z=+0.01"); } }
-                                            SegBtn { label: "+0.05"; pad-x: 7px; pad-y: 2px; font-sz: 10.5px; clicked => { root.send-gcode("TESTZ Z=+0.05"); } }
+                                            SegBtn { label: "-0.05"; enabled: !root.is-printing; pad-x: 7px; pad-y: 2px; font-sz: 10.5px; clicked => { root.send-gcode("TESTZ Z=-0.05"); } }
+                                            SegBtn { label: "-0.01"; enabled: !root.is-printing; pad-x: 7px; pad-y: 2px; font-sz: 10.5px; clicked => { root.send-gcode("TESTZ Z=-0.01"); } }
+                                            SegBtn { label: "+0.01"; enabled: !root.is-printing; pad-x: 7px; pad-y: 2px; font-sz: 10.5px; clicked => { root.send-gcode("TESTZ Z=+0.01"); } }
+                                            SegBtn { label: "+0.05"; enabled: !root.is-printing; pad-x: 7px; pad-y: 2px; font-sz: 10.5px; clicked => { root.send-gcode("TESTZ Z=+0.05"); } }
                                         }
                                     }
-                                    ModernButton { label: "Accept"; variant: "primary"; pad-x: 12px; pad-y: 5px; font-sz: 11px; clicked => { root.send-gcode("ACCEPT"); root.step = 3; } }
-                                    ModernButton { label: "Abort"; variant: "danger"; pad-x: 10px; pad-y: 5px; font-sz: 11px; clicked => { root.send-gcode("ABORT"); root.step = 0; } }
+                                    ModernButton { label: "Accept"; variant: "primary"; enabled: !root.is-printing; pad-x: 12px; pad-y: 5px; font-sz: 11px; clicked => { root.send-gcode("ACCEPT"); root.step = 3; } }
+                                    ModernButton { label: "Abort"; variant: "danger"; enabled: !root.is-printing; pad-x: 10px; pad-y: 5px; font-sz: 11px; clicked => { root.send-gcode("ABORT"); root.step = 0; } }
                                 }
                                 if !manual-probe-active: HorizontalLayout {
                                     spacing: 8px;
@@ -995,7 +1045,7 @@ export component ProbeCalibrationStudio inherits SurfaceCard {
                 // =========================================================
                 // MODE 4: BLTOUCH INTERACTIVE DIAGNOSTICS
                 // =========================================================
-                if mode == 4: Well {
+                if mode == 4 && probe-kind == "bltouch": Well {
                     VerticalLayout {
                         padding: 12px;
                         spacing: 10px;

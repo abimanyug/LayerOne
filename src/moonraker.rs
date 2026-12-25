@@ -135,8 +135,10 @@ pub enum MoonrakerEvent {
     },
     ConfigFileSaved {
         path: String,
+        saved_content: String,
         restarted: bool,
     },
+    ConfigOpFailed(String),
     Toast(String),
 }
 
@@ -159,8 +161,34 @@ async fn run_supervisor(
     evt_tx: mpsc::UnboundedSender<MoonrakerEvent>,
 ) {
     let mut active_task: Option<tokio::task::JoinHandle<()>> = None;
+    let mut active_fwd: Option<tokio::task::JoinHandle<()>> = None;
     let mut active_cmd_tx: Option<mpsc::UnboundedSender<MoonrakerCommand>> = None;
     let mut last_cfg: Option<(String, String, String)> = None;
+
+    let spawn_session = |base_url: String,
+                         api_key: String,
+                         custom_webcam_url: String,
+                         evt_tx: mpsc::UnboundedSender<MoonrakerEvent>| {
+        let (inner_tx, inner_rx) = mpsc::unbounded_channel();
+        let (sess_tx, mut sess_rx) = mpsc::unbounded_channel();
+        // Forwarder closes immediately when aborted on profile switch / reconnect,
+        // dropping any late events from detached REST tasks of the previous session.
+        let fwd = tokio::spawn(async move {
+            while let Some(ev) = sess_rx.recv().await {
+                if evt_tx.send(ev).is_err() {
+                    break;
+                }
+            }
+        });
+        let task = tokio::spawn(run_moonraker_loop(
+            base_url,
+            api_key,
+            custom_webcam_url,
+            inner_rx,
+            sess_tx,
+        ));
+        (inner_tx, task, fwd)
+    };
 
     while let Some(cmd) = cmd_rx.recv().await {
         match cmd {
@@ -172,37 +200,33 @@ async fn run_supervisor(
                 if let Some(h) = active_task.take() {
                     h.abort();
                 }
+                if let Some(f) = active_fwd.take() {
+                    f.abort();
+                }
                 last_cfg = Some((
                     base_url.clone(),
                     api_key.clone(),
                     custom_webcam_url.clone(),
                 ));
-                let (inner_tx, inner_rx) = mpsc::unbounded_channel();
+                let (inner_tx, task, fwd) =
+                    spawn_session(base_url, api_key, custom_webcam_url, evt_tx.clone());
                 active_cmd_tx = Some(inner_tx);
-                let tx_clone = evt_tx.clone();
-                active_task = Some(tokio::spawn(run_moonraker_loop(
-                    base_url,
-                    api_key,
-                    custom_webcam_url,
-                    inner_rx,
-                    tx_clone,
-                )));
+                active_task = Some(task);
+                active_fwd = Some(fwd);
             }
             MoonrakerCommand::Reconnect => {
                 if let Some((base_url, api_key, custom_webcam_url)) = last_cfg.clone() {
                     if let Some(h) = active_task.take() {
                         h.abort();
                     }
-                    let (inner_tx, inner_rx) = mpsc::unbounded_channel();
+                    if let Some(f) = active_fwd.take() {
+                        f.abort();
+                    }
+                    let (inner_tx, task, fwd) =
+                        spawn_session(base_url, api_key, custom_webcam_url, evt_tx.clone());
                     active_cmd_tx = Some(inner_tx);
-                    let tx_clone = evt_tx.clone();
-                    active_task = Some(tokio::spawn(run_moonraker_loop(
-                        base_url,
-                        api_key,
-                        custom_webcam_url,
-                        inner_rx,
-                        tx_clone,
-                    )));
+                    active_task = Some(task);
+                    active_fwd = Some(fwd);
                 }
             }
             other => {
@@ -276,8 +300,13 @@ async fn run_moonraker_loop(
             }
         }
 
-        match tokio_tungstenite::connect_async(req).await {
-            Ok((ws_stream, _)) => {
+        match tokio::time::timeout(
+            Duration::from_secs(8),
+            tokio_tungstenite::connect_async(req),
+        )
+        .await
+        {
+            Ok(Ok((ws_stream, _))) => {
                 attempt = 0;
                 let _ = evt_tx.send(MoonrakerEvent::ConnectionChanged(
                     ConnectionState::Connected,
@@ -319,8 +348,8 @@ async fn run_moonraker_loop(
                     let _ = ws_write.send(WsMessage::Text(msg.to_string())).await;
                 }
 
-                // 2. Kick off initial RPC queries (server.info -> printer.info -> objects.list)
-                for method in ["server.info", "printer.info", "printer.objects.list"] {
+                // 2. Kick off initial RPC queries (server.info -> printer.info; printer.info ready triggers objects.list once)
+                for method in ["server.info", "printer.info"] {
                     let id = rpc_id;
                     rpc_id += 1;
                     pending.insert(id, method.to_string());
@@ -749,9 +778,14 @@ async fn run_moonraker_loop(
                     ConnectionState::Disconnected,
                 ));
             }
-            Err(e) => {
+            Ok(Err(e)) => {
                 let _ = evt_tx.send(MoonrakerEvent::ConnectionChanged(ConnectionState::Error(
                     e.to_string(),
+                )));
+            }
+            Err(_) => {
+                let _ = evt_tx.send(MoonrakerEvent::ConnectionChanged(ConnectionState::Error(
+                    "Connection timed out".into(),
                 )));
             }
         }
@@ -844,12 +878,21 @@ async fn handle_ws_json<S>(
                 });
             }
             "notify_filelist_changed" => {
+                let is_config_root = params
+                    .and_then(|a| a.first())
+                    .and_then(|p| p.get("item").and_then(|i| i.get("root")).or_else(|| p.get("root")))
+                    .and_then(|v| v.as_str())
+                    == Some("config");
                 let h = http.clone();
                 let b = base_url.to_string();
                 let k = api_key.to_string();
                 let tx = evt_tx.clone();
                 tokio::spawn(async move {
-                    fetch_files(&h, &b, &k, &tx).await;
+                    if is_config_root {
+                        fetch_config_files(&h, &b, &k, &tx).await;
+                    } else {
+                        fetch_files(&h, &b, &k, &tx).await;
+                    }
                 });
             }
             "notify_power_changed" => {
@@ -1522,6 +1565,8 @@ async fn read_config_file(
     path: &str,
     evt_tx: &mpsc::UnboundedSender<MoonrakerEvent>,
 ) {
+    const MAX_TEXT_BYTES: usize = 2 * 1024 * 1024; // 2 MB cap for text editor
+    const MAX_IMAGE_BYTES: usize = 16 * 1024 * 1024; // 16 MB cap for images
     let encoded = encode_uri_path(path);
     let url = format!("{base_url}/server/files/config/{encoded}");
     let mut req = http.get(&url);
@@ -1530,43 +1575,64 @@ async fn read_config_file(
     }
     match req.send().await {
         Ok(resp) if resp.status().is_success() => {
-            if is_config_image_path(path) {
-                match resp.bytes().await {
-                    Ok(bytes) => {
+            let is_img = is_config_image_path(path);
+            let limit = if is_img { MAX_IMAGE_BYTES } else { MAX_TEXT_BYTES };
+            if let Some(cl) = resp.content_length() {
+                if cl as usize > limit {
+                    let _ = evt_tx.send(MoonrakerEvent::ConfigOpFailed(format!(
+                        "{path} is too large to open in editor ({:.1} MB)",
+                        cl as f64 / (1024.0 * 1024.0)
+                    )));
+                    return;
+                }
+            }
+            match resp.bytes().await {
+                Ok(bytes) => {
+                    if bytes.len() > limit {
+                        let _ = evt_tx.send(MoonrakerEvent::ConfigOpFailed(format!(
+                            "{path} is too large to open in editor ({:.1} MB)",
+                            bytes.len() as f64 / (1024.0 * 1024.0)
+                        )));
+                        return;
+                    }
+                    if is_img {
                         let _ = evt_tx.send(MoonrakerEvent::ConfigImageLoaded {
                             path: path.to_string(),
                             bytes: bytes.to_vec(),
                         });
-                    }
-                    Err(e) => {
-                        let _ = evt_tx.send(MoonrakerEvent::Toast(format!(
-                            "Failed to load image {path}: {e}"
-                        )));
+                    } else {
+                        match String::from_utf8(bytes.to_vec()) {
+                            Ok(content) => {
+                                let _ = evt_tx.send(MoonrakerEvent::ConfigFileLoaded {
+                                    path: path.to_string(),
+                                    content,
+                                });
+                            }
+                            Err(_) => {
+                                let _ = evt_tx.send(MoonrakerEvent::ConfigOpFailed(format!(
+                                    "{path} is a binary file (not UTF-8 text)"
+                                )));
+                            }
+                        }
                     }
                 }
-            } else {
-                match resp.text().await {
-                    Ok(content) => {
-                        let _ = evt_tx.send(MoonrakerEvent::ConfigFileLoaded {
-                            path: path.to_string(),
-                            content,
-                        });
-                    }
-                    Err(e) => {
-                        let _ = evt_tx
-                            .send(MoonrakerEvent::Toast(format!("Failed to read {path}: {e}")));
-                    }
+                Err(e) => {
+                    let _ = evt_tx.send(MoonrakerEvent::ConfigOpFailed(format!(
+                        "Failed to read {path}: {e}"
+                    )));
                 }
             }
         }
         Ok(resp) => {
-            let _ = evt_tx.send(MoonrakerEvent::Toast(format!(
+            let _ = evt_tx.send(MoonrakerEvent::ConfigOpFailed(format!(
                 "Could not open {path} (HTTP {})",
                 resp.status()
             )));
         }
         Err(e) => {
-            let _ = evt_tx.send(MoonrakerEvent::Toast(format!("Could not open {path}: {e}")));
+            let _ = evt_tx.send(MoonrakerEvent::ConfigOpFailed(format!(
+                "Could not open {path}: {e}"
+            )));
         }
     }
 }
@@ -1639,13 +1705,14 @@ async fn save_config_file(
         Some((d, f)) => (Some(d.to_string()), f.to_string()),
         None => (None, path.to_string()),
     };
+    let saved_content = content.clone();
     let part = match reqwest::multipart::Part::bytes(content.into_bytes())
         .file_name(filename)
         .mime_str("text/plain")
     {
         Ok(p) => p,
         Err(e) => {
-            let _ = evt_tx.send(MoonrakerEvent::Toast(format!("Save error: {e}")));
+            let _ = evt_tx.send(MoonrakerEvent::ConfigOpFailed(format!("Save error: {e}")));
             return;
         }
     };
@@ -1675,18 +1742,21 @@ async fn save_config_file(
             }
             let _ = evt_tx.send(MoonrakerEvent::ConfigFileSaved {
                 path: path.to_string(),
+                saved_content,
                 restarted,
             });
             fetch_config_files(http, base_url, api_key, evt_tx).await;
         }
         Ok(resp) => {
-            let _ = evt_tx.send(MoonrakerEvent::Toast(format!(
+            let _ = evt_tx.send(MoonrakerEvent::ConfigOpFailed(format!(
                 "Failed to save {path} (HTTP {})",
                 resp.status()
             )));
         }
         Err(e) => {
-            let _ = evt_tx.send(MoonrakerEvent::Toast(format!("Failed to save {path}: {e}")));
+            let _ = evt_tx.send(MoonrakerEvent::ConfigOpFailed(format!(
+                "Failed to save {path}: {e}"
+            )));
         }
     }
 }
@@ -2031,8 +2101,19 @@ async fn fetch_updates(
     } else {
         format!("{base_url}/machine/update/status")
     };
-    let Some(data) = http_get_json(http, &url, api_key).await else {
-        return;
+    let mut req = http.get(&url);
+    if refresh {
+        req = req.timeout(Duration::from_secs(45));
+    }
+    if !api_key.is_empty() {
+        req = req.header("X-Api-Key", api_key);
+    }
+    let data: Value = match req.send().await {
+        Ok(r) if r.status().is_success() => match r.json().await {
+            Ok(v) => v,
+            Err(_) => return,
+        },
+        _ => return,
     };
     let Some(vi) = data
         .get("result")

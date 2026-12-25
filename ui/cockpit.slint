@@ -818,7 +818,7 @@ export component CockpitView inherits Rectangle {
                             paused: root.mmu-paused;
                         }
 
-                        HorizontalLayout {
+                        if mmu-gates.length <= 4: HorizontalLayout {
                             spacing: 7px;
                             for g in mmu-gates: SpoolCartridge {
                                 horizontal-stretch: 1;
@@ -838,6 +838,35 @@ export component CockpitView inherits Rectangle {
                                 clicked => {
                                     if root.mmu-can-send {
                                         root.send-gcode("MMU_CHANGE_TOOL GATE=" + g.index);
+                                    }
+                                }
+                            }
+                        }
+
+                        if mmu-gates.length > 4: ScrollView {
+                            height: 68px;
+                            HorizontalLayout {
+                                spacing: 7px;
+                                alignment: start;
+                                for g in mmu-gates: SpoolCartridge {
+                                    width: 136px;
+                                    label: g.label;
+                                    tool-label: g.tool-label;
+                                    material: g.material;
+                                    badge: root.mmu-endless-spool
+                                        ? (g.temp > 0 ? (g.temp + "° · ES" + g.endless-group) : ("ES" + g.endless-group))
+                                        : (g.temp > 0 ? (g.temp + "°") : "");
+                                    sub-label: g.name != "" ? g.name : g.status-label;
+                                    has-color: g.has-color;
+                                    spool-color: g.color;
+                                    legible-color: g.legible-color;
+                                    active: g.active;
+                                    empty: g.status == 0;
+                                    enabled: root.mmu-can-send;
+                                    clicked => {
+                                        if root.mmu-can-send {
+                                            root.send-gcode("MMU_CHANGE_TOOL GATE=" + g.index);
+                                        }
                                     }
                                 }
                             }
@@ -1033,7 +1062,7 @@ export component CockpitView inherits Rectangle {
                             }
                         }
 
-                        if !show-gantry: ModernButton {
+                        if !show-gantry && cam-live: ModernButton {
                             horizontal-stretch: 0;
                             height: 26px;
                             label: "⤢";
@@ -1057,10 +1086,10 @@ export component CockpitView inherits Rectangle {
                             // Quick Material Presets tucked cleanly into header row!
                             HorizontalLayout {
                                 spacing: 5px;
-                                ModernButton { label: "Off"; variant: "secondary"; pad-x: 8px; pad-y: 3px; font-sz: 10.5px; clicked => { root.cooldown(); } }
-                                ModernButton { label: "PLA"; variant: "secondary"; pad-x: 8px; pad-y: 3px; font-sz: 10.5px; clicked => { root.apply-preset(210, 60); } }
-                                ModernButton { label: "PETG"; variant: "secondary"; pad-x: 8px; pad-y: 3px; font-sz: 10.5px; clicked => { root.apply-preset(235, 80); } }
-                                ModernButton { label: "ASA"; variant: "secondary"; pad-x: 8px; pad-y: 3px; font-sz: 10.5px; clicked => { root.apply-preset(245, 105); } }
+                                ModernButton { label: "Off"; variant: "secondary"; enabled: !root.is-printing; pad-x: 8px; pad-y: 3px; font-sz: 10.5px; clicked => { root.cooldown(); } }
+                                ModernButton { label: "PLA"; variant: "secondary"; enabled: !root.is-printing; pad-x: 8px; pad-y: 3px; font-sz: 10.5px; clicked => { root.apply-preset(210, 60); } }
+                                ModernButton { label: "PETG"; variant: "secondary"; enabled: !root.is-printing; pad-x: 8px; pad-y: 3px; font-sz: 10.5px; clicked => { root.apply-preset(235, 80); } }
+                                ModernButton { label: "ASA"; variant: "secondary"; enabled: !root.is-printing; pad-x: 8px; pad-y: 3px; font-sz: 10.5px; clicked => { root.apply-preset(245, 105); } }
                             }
                         }
 

@@ -13,7 +13,7 @@ use crate::moonraker::{spawn_worker, MoonrakerCommand, MoonrakerEvent};
 use crate::state::{
     format_bytes, format_duration, format_eta, is_temp_spam_line, ConnectionState, ConsoleKind,
     ExcludeObjectEntry, ExtraFan, ExtraSensor, FilamentSensor, MmuGate, MmuState, OutputPin,
-    PrinterState, ScrewTiltEntry, MAX_TEMP_HISTORY,
+    PrinterState, ScrewTiltEntry,
 };
 use chrono::{Local, TimeZone};
 use serde_json::Value;
@@ -36,6 +36,8 @@ enum ConfirmAction {
     DeleteFile(String),
     ExcludeObject(String),
     RemoveMesh(String),
+    DiscardConfigAndOpen(String),
+    RunMacro(String),
     SaveConfig,
     HostReboot,
     HostShutdown,
@@ -64,6 +66,7 @@ struct Controller {
     config_is_image: bool,
     config_active_bytes: Option<Vec<u8>>,
     config_original_content: String,
+    config_line_count: usize,
     config_dirty: bool,
     macro_search: String,
     console_history: Vec<String>,
@@ -134,10 +137,42 @@ impl Controller {
         }
     }
 
-    fn apply_active_profile(&mut self, _win: &AppWindow) {
+    fn apply_active_profile(&mut self, win: &AppWindow) {
         self.stop_camera();
         self.state = PrinterState::default();
         self.cam_live = false;
+
+        // Reset per-printer Config Editor & modal/draft state to prevent cross-printer overwrites
+        self.config_active_path.clear();
+        self.config_selected_dir.clear();
+        self.config_expanded_dirs.clear();
+        self.config_is_image = false;
+        self.config_active_bytes = None;
+        self.config_original_content.clear();
+        self.config_line_count = 0;
+        self.config_dirty = false;
+        self.ttg_draft.clear();
+        self.pending_modal = None;
+
+        win.set_modal_visible(false);
+        win.set_gate_editor_visible(false);
+        win.set_config_active_path("".into());
+        win.set_config_is_image(false);
+        win.set_config_preview_image(Image::default());
+        win.set_config_editor_text("".into());
+        win.set_config_line_numbers("".into());
+        win.set_config_highlighted_lines(ModelRc::new(VecModel::from(Vec::new())));
+        win.set_config_files(ModelRc::new(VecModel::from(Vec::new())));
+        win.set_config_dirty(false);
+        win.set_config_busy(false);
+        win.set_config_status_str("".into());
+        win.set_files(ModelRc::new(VecModel::from(Vec::new())));
+        win.set_cam_live(false);
+        win.set_cam_image(Image::default());
+        win.set_heightmap_image(Image::default());
+        win.set_exclude_map_image(Image::default());
+        win.set_job_thumbnail(Image::default());
+        win.set_has_job_thumbnail(false);
 
         let prof = self.config.active_profile();
         let base_url = self.compute_base_url();
@@ -150,6 +185,9 @@ impl Controller {
         });
         self.ui_dirty = true;
         self.chart_dirty = true;
+        self.mesh_dirty = true;
+        self.exclude_dirty = true;
+        self.thumb_dirty = true;
     }
 
     fn start_camera(&mut self, win: &AppWindow) {
@@ -318,7 +356,7 @@ impl Controller {
         let prof = self.config.active_profile();
 
         if st.print_state == "printing" {
-            let pct = (st.progress * 100.0).round() as u32;
+            let pct = (st.effective_progress() * 100.0).round() as u32;
             win.set_window_title(format!("LayerOne — {} ({pct}%)", prof.name).into());
         } else {
             win.set_window_title(format!("LayerOne — {}", prof.name).into());
@@ -413,7 +451,7 @@ impl Controller {
         } else {
             match st.print_state.as_str() {
                 "printing" => {
-                    let [r, g, b] = self.kde_theme.accent_rgb;
+                    let [r, g, b] = self.config.color_scheme.accent_rgb(self.kde_theme.accent_rgb);
                     Color::from_rgb_u8(r, g, b)
                 }
                 "paused" => Color::from_rgb_u8(251, 191, 36),
@@ -514,7 +552,9 @@ impl Controller {
                 temp_val: s.temperature,
             })
             .collect();
-        win.set_extra_sensors(ModelRc::new(VecModel::from(extras)));
+        set_model_if_changed(win.get_extra_sensors(), extras, |m| {
+            win.set_extra_sensors(m)
+        });
 
         if self.chart_dirty {
             let ext_vec: Vec<f32> = st.extruder_history.iter().copied().collect();
@@ -572,7 +612,9 @@ impl Controller {
                 }
             })
             .collect();
-        win.set_console_lines(ModelRc::new(VecModel::from(lines)));
+        set_model_if_changed(win.get_console_lines(), lines, |m| {
+            win.set_console_lines(m)
+        });
 
         // Camera name (live/status/image are pushed directly by the camera stream callback)
         win.set_webcam_name(st.webcam_name.to_uppercase().into());
@@ -646,7 +688,9 @@ impl Controller {
                 triggered: *trig,
             })
             .collect();
-        win.set_mmu_sensors(ModelRc::new(VecModel::from(sensors)));
+        set_model_if_changed(win.get_mmu_sensors(), sensors, |m| {
+            win.set_mmu_sensors(m)
+        });
 
         let gates: Vec<MmuGateItem> = mmu
             .gates
@@ -1275,7 +1319,7 @@ impl Controller {
             self.tray.update("LayerOne".into(), "Offline".into());
             return;
         }
-        let pct = (st.progress * 100.0).round() as u32;
+        let pct = (st.effective_progress() * 100.0).round() as u32;
         let ext = format!("{:.0}/{:.0}°C", st.extruder_temp, st.extruder_target);
         let bed = format!("{:.0}/{:.0}°C", st.bed_temp, st.bed_target);
         let mmu_tag = if st.mmu.present && st.mmu.active_tool >= 0 {
@@ -1301,6 +1345,9 @@ impl Controller {
             self.ui_dirty = true;
             match evt {
                 MoonrakerEvent::ConnectionChanged(conn) => {
+                    if !conn.is_connected() {
+                        win.set_config_busy(false);
+                    }
                     self.state.connection = conn;
                 }
                 MoonrakerEvent::KlippyReset => {
@@ -1379,6 +1426,7 @@ impl Controller {
                     self.config_is_image = false;
                     self.config_active_bytes = None;
                     self.config_original_content = content.clone();
+                    self.config_line_count = content.split('\n').count().max(1);
                     self.config_dirty = false;
                     let highlighted = tokenize_klipper_config(&content);
                     let line_nums = build_line_numbers(&content);
@@ -1424,16 +1472,27 @@ impl Controller {
                     win.set_config_busy(false);
                     self.sync_config_files_ui(win);
                 }
-                MoonrakerEvent::ConfigFileSaved { path, restarted } => {
-                    self.config_original_content = win.get_config_editor_text().to_string();
-                    self.config_dirty = false;
-                    win.set_config_dirty(false);
+                MoonrakerEvent::ConfigFileSaved {
+                    path,
+                    saved_content,
+                    restarted,
+                } => {
+                    self.config_original_content = saved_content;
+                    let still_dirty =
+                        win.get_config_editor_text().as_str() != self.config_original_content;
+                    self.config_dirty = still_dirty;
+                    win.set_config_dirty(still_dirty);
                     win.set_config_busy(false);
                     let msg = if restarted {
                         format!("Saved {path} & triggered Firmware Restart")
                     } else {
                         format!("Saved {path}")
                     };
+                    win.set_config_status_str(msg.clone().into());
+                    self.toast(win, msg);
+                }
+                MoonrakerEvent::ConfigOpFailed(msg) => {
+                    win.set_config_busy(false);
                     win.set_config_status_str(msg.clone().into());
                     self.toast(win, msg);
                 }
@@ -2270,6 +2329,7 @@ pub fn run(setup_flag: bool, url_override: Option<String>) -> Result<(), slint::
         config_is_image: false,
         config_active_bytes: None,
         config_original_content: String::new(),
+        config_line_count: 0,
         config_dirty: false,
         macro_search: String::new(),
         console_history: Vec::new(),
@@ -2413,26 +2473,37 @@ pub fn run(setup_flag: bool, url_override: Option<String>) -> Result<(), slint::
         let c = Rc::clone(&ctrl);
         let w = win.as_weak();
         win.on_upload_config_file(move || {
-            let Some(win) = w.upgrade() else { return };
-            let target_dir = c.borrow().config_selected_dir.clone();
-            if let Some(local_path) = rfd::FileDialog::new()
-                .set_title("Upload File to Klipper Config")
-                .add_filter("Config & Images", &["cfg", "conf", "txt", "png", "jpg", "jpeg", "json"])
-                .add_filter("All Files", &["*"])
-                .pick_file()
-            {
-                let mut ctrl = c.borrow_mut();
-                let name = local_path
-                    .file_name()
-                    .and_then(|n| n.to_str())
-                    .unwrap_or("file")
-                    .to_string();
-                ctrl.toast(&win, format!("Uploading {name}…"));
-                let _ = ctrl.cmd_tx.send(MoonrakerCommand::UploadConfigFile {
-                    local_path,
-                    target_dir,
-                });
-            }
+            let (tx, target_dir) = {
+                let ctrl = c.borrow();
+                (ctrl.cmd_tx.clone(), ctrl.config_selected_dir.clone())
+            };
+            let w2 = w.clone();
+            std::thread::spawn(move || {
+                if let Some(local_path) = rfd::FileDialog::new()
+                    .set_title("Upload File to Klipper Config")
+                    .add_filter(
+                        "Config & Images",
+                        &["cfg", "conf", "txt", "png", "jpg", "jpeg", "json"],
+                    )
+                    .add_filter("All Files", &["*"])
+                    .pick_file()
+                {
+                    let name = local_path
+                        .file_name()
+                        .and_then(|n| n.to_str())
+                        .unwrap_or("file")
+                        .to_string();
+                    let _ = tx.send(MoonrakerCommand::UploadConfigFile {
+                        local_path,
+                        target_dir,
+                    });
+                    let _ = slint::invoke_from_event_loop(move || {
+                        if let Some(win) = w2.upgrade() {
+                            win.set_toast_text(format!("Uploading {name}…").into());
+                        }
+                    });
+                }
+            });
         });
     }
     {
@@ -2451,30 +2522,44 @@ pub fn run(setup_flag: bool, url_override: Option<String>) -> Result<(), slint::
             if path.is_empty() {
                 return;
             }
-            let filename = path.rsplit('/').next().unwrap_or(&path);
-            if let Some(dest) = rfd::FileDialog::new()
-                .set_title("Save Config File")
-                .set_file_name(filename)
-                .save_file()
-            {
-                let res = if is_img {
-                    if let Some(bytes) = img_bytes {
-                        std::fs::write(&dest, bytes)
+            let filename = path.rsplit('/').next().unwrap_or(&path).to_string();
+            let text_payload = if is_img {
+                None
+            } else {
+                Some(win.get_config_editor_text().to_string())
+            };
+            let w2 = w.clone();
+            std::thread::spawn(move || {
+                if let Some(dest) = rfd::FileDialog::new()
+                    .set_title("Save Config File")
+                    .set_file_name(&filename)
+                    .save_file()
+                {
+                    let res = if is_img {
+                        if let Some(bytes) = img_bytes {
+                            std::fs::write(&dest, bytes)
+                        } else {
+                            Err(std::io::Error::new(
+                                std::io::ErrorKind::NotFound,
+                                "No image data loaded",
+                            ))
+                        }
+                    } else if let Some(txt) = text_payload {
+                        std::fs::write(&dest, txt)
                     } else {
-                        Err(std::io::Error::new(
-                            std::io::ErrorKind::NotFound,
-                            "No image data loaded",
-                        ))
-                    }
-                } else {
-                    std::fs::write(&dest, win.get_config_editor_text().as_str())
-                };
-                let mut ctrl = c.borrow_mut();
-                match res {
-                    Ok(()) => ctrl.toast(&win, format!("Downloaded {filename}")),
-                    Err(e) => ctrl.toast(&win, format!("Download failed: {e}")),
+                        Ok(())
+                    };
+                    let msg = match res {
+                        Ok(()) => format!("Downloaded {filename}"),
+                        Err(e) => format!("Download failed: {e}"),
+                    };
+                    let _ = slint::invoke_from_event_loop(move || {
+                        if let Some(win) = w2.upgrade() {
+                            win.set_toast_text(msg.into());
+                        }
+                    });
                 }
-            }
+            });
         });
     }
     {
@@ -2520,6 +2605,22 @@ pub fn run(setup_flag: bool, url_override: Option<String>) -> Result<(), slint::
             let Some(win) = w.upgrade() else { return };
             let mut ctrl = c.borrow_mut();
             let p = path.to_string();
+            if p == ctrl.config_active_path {
+                return;
+            }
+            if ctrl.config_dirty && !ctrl.config_active_path.is_empty() {
+                let cur = ctrl.config_active_path.clone();
+                ctrl.pending_modal = Some(ConfirmAction::DiscardConfigAndOpen(p));
+                win.set_modal_title("Discard Unsaved Changes?".into());
+                win.set_modal_body(
+                    format!("You have unsaved edits in \"{cur}\". Discard them and open the selected file?")
+                        .into(),
+                );
+                win.set_modal_confirm_label("Discard & Open".into());
+                win.set_modal_danger(true);
+                win.set_modal_visible(true);
+                return;
+            }
             ctrl.config_active_path = p.clone();
             ctrl.config_selected_dir = p
                 .rsplit_once('/')
@@ -2543,7 +2644,11 @@ pub fn run(setup_flag: bool, url_override: Option<String>) -> Result<(), slint::
                 ctrl.config_dirty = dirty;
                 win.set_config_dirty(dirty);
             }
-            win.set_config_line_numbers(build_line_numbers(s).into());
+            let lc = s.split('\n').count().max(1);
+            if lc != ctrl.config_line_count {
+                ctrl.config_line_count = lc;
+                win.set_config_line_numbers(build_line_numbers(s).into());
+            }
         });
     }
     {
@@ -2586,6 +2691,9 @@ pub fn run(setup_flag: bool, url_override: Option<String>) -> Result<(), slint::
                 return;
             }
             if restart_firmware && ctrl.state.print_state == "printing" {
+                drop(ctrl);
+                c.borrow_mut()
+                    .toast(&win, "Save & Restart disabled while printing (use Save instead)");
                 return;
             }
             let path = ctrl.config_active_path.clone();
@@ -2623,6 +2731,7 @@ pub fn run(setup_flag: bool, url_override: Option<String>) -> Result<(), slint::
                 .position(|p| p.id == ctrl.config.active_profile_id)
                 .unwrap_or(0);
             let next = (pos + 1) % ctrl.config.profiles.len();
+            ctrl.url_override = None;
             ctrl.config.active_profile_id = ctrl.config.profiles[next].id.clone();
             ctrl.config.save();
             ctrl.sync_profiles_ui(&win);
@@ -2765,7 +2874,28 @@ pub fn run(setup_flag: bool, url_override: Option<String>) -> Result<(), slint::
                             format!("Removed profile \"{clean}\" (use Save Config to persist)"),
                         );
                     }
+                    ConfirmAction::DiscardConfigAndOpen(p) => {
+                        ctrl.config_dirty = false;
+                        ctrl.config_active_path = p.clone();
+                        ctrl.config_selected_dir = p
+                            .rsplit_once('/')
+                            .map(|(d, _)| d.to_string())
+                            .unwrap_or_default();
+                        win.set_config_dirty(false);
+                        win.set_config_busy(true);
+                        win.set_config_status_str(format!("Loading {p}…").into());
+                        ctrl.sync_config_files_ui(&win);
+                        let _ = ctrl.cmd_tx.send(MoonrakerCommand::ReadConfigFile(p));
+                    }
+                    ConfirmAction::RunMacro(mac) => {
+                        let _ = ctrl.cmd_tx.send(MoonrakerCommand::SendGcode(mac.clone()));
+                        ctrl.toast(&win, format!("Running macro {mac}"));
+                    }
                     ConfirmAction::SaveConfig => {
+                        if ctrl.state.print_state == "printing" {
+                            ctrl.toast(&win, "Save Config disabled while printing");
+                            return;
+                        }
                         let _ = ctrl
                             .cmd_tx
                             .send(MoonrakerCommand::SendGcode("SAVE_CONFIG".into()));
@@ -2788,7 +2918,12 @@ pub fn run(setup_flag: bool, url_override: Option<String>) -> Result<(), slint::
         let w = win.as_weak();
         win.on_request_save_config(move || {
             let Some(win) = w.upgrade() else { return };
-            c.borrow_mut().pending_modal = Some(ConfirmAction::SaveConfig);
+            let mut ctrl = c.borrow_mut();
+            if ctrl.state.print_state == "printing" {
+                ctrl.toast(&win, "Save Config disabled while printing");
+                return;
+            }
+            ctrl.pending_modal = Some(ConfirmAction::SaveConfig);
             win.set_modal_title("Save Configuration & Restart?".into());
             win.set_modal_body(
                 "Write pending Klipper changes (Z-offset, bed mesh, PID, etc.) to printer.cfg and restart firmware now?"
@@ -2797,6 +2932,41 @@ pub fn run(setup_flag: bool, url_override: Option<String>) -> Result<(), slint::
             win.set_modal_confirm_label("Save & Restart".into());
             win.set_modal_danger(false);
             win.set_modal_visible(true);
+        });
+    }
+    {
+        let c = Rc::clone(&ctrl);
+        let w = win.as_weak();
+        win.on_run_macro(move |mac| {
+            let Some(win) = w.upgrade() else { return };
+            let mut ctrl = c.borrow_mut();
+            let m = mac.to_string();
+            if ctrl.state.print_state == "printing" {
+                ctrl.pending_modal = Some(ConfirmAction::RunMacro(m.clone()));
+                win.set_modal_title("Run Macro While Printing?".into());
+                win.set_modal_body(
+                    format!("A print is currently active. Are you sure you want to execute macro \"{m}\"?")
+                        .into(),
+                );
+                win.set_modal_confirm_label("Run Macro".into());
+                win.set_modal_danger(true);
+                win.set_modal_visible(true);
+            } else {
+                let _ = ctrl.cmd_tx.send(MoonrakerCommand::SendGcode(m));
+            }
+        });
+    }
+    {
+        let w = win.as_weak();
+        win.on_gate_edit_hex_changed(move |hex| {
+            let Some(win) = w.upgrade() else { return };
+            if let Some([r, g, b]) = parse_color_string(hex.as_str()) {
+                win.set_gate_edit_preview_color(Color::from_rgb_u8(
+                    (r * 255.0).round() as u8,
+                    (g * 255.0).round() as u8,
+                    (b * 255.0).round() as u8,
+                ));
+            }
         });
     }
     {
@@ -2899,47 +3069,36 @@ pub fn run(setup_flag: bool, url_override: Option<String>) -> Result<(), slint::
             let Some(win) = w.upgrade() else { return };
             let mut ctrl = c.borrow_mut();
             let idx = win.get_gate_edit_index();
-            let name = win.get_gate_edit_name().trim().replace('"', "");
-            let mat = win.get_gate_edit_material().trim().replace('"', "");
+            let clean_tok = |s: &str| {
+                s.trim()
+                    .replace(['"', '\r', '\n'], "")
+            };
+            let name = clean_tok(win.get_gate_edit_name().as_str());
+            let mat = clean_tok(win.get_gate_edit_material().as_str());
             let temp = win
                 .get_gate_edit_temp()
                 .trim()
                 .parse::<i32>()
                 .unwrap_or(210);
-            let hex = win
-                .get_gate_edit_color_hex()
-                .trim()
-                .trim_start_matches('#')
-                .replace('"', "");
+            let hex = clean_tok(win.get_gate_edit_color_hex().trim().trim_start_matches('#'));
             let status = win.get_gate_edit_status();
             let es_group = win.get_gate_edit_endless_group();
 
             // Happy Hare v3/v4 MMU_GATE_MAP syntax (matches Mainsail):
-            // uses AVAILABLE= (not STATUS=), unquoted single-word tokens
-            let mut parts = vec![
-                format!("MMU_GATE_MAP GATE={idx}"),
-                format!("AVAILABLE={status}"),
-                format!("TEMP={temp}"),
-            ];
-            if !mat.is_empty() {
-                if mat.contains(' ') {
-                    parts.push(format!("MATERIAL=\"{mat}\""));
+            // uses AVAILABLE= (not STATUS=), sends explicit empty strings when cleared
+            let fmt_val = |v: &str| {
+                if v.is_empty() || v.contains(' ') {
+                    format!("\"{v}\"")
                 } else {
-                    parts.push(format!("MATERIAL={mat}"));
+                    v.to_string()
                 }
-            }
-            if !hex.is_empty() {
-                parts.push(format!("COLOR={hex}"));
-            }
-            if !name.is_empty() {
-                if name.contains(' ') {
-                    parts.push(format!("NAME=\"{name}\""));
-                } else {
-                    parts.push(format!("NAME={name}"));
-                }
-            }
-            parts.push("QUIET=1".to_string());
-            let cmd = parts.join(" ");
+            };
+            let cmd = format!(
+                "MMU_GATE_MAP GATE={idx} AVAILABLE={status} TEMP={temp} MATERIAL={} COLOR={} NAME={} QUIET=1",
+                fmt_val(&mat),
+                fmt_val(&hex),
+                fmt_val(&name),
+            );
             let _ = ctrl.cmd_tx.send(MoonrakerCommand::SendGcode(cmd));
 
             // Only update Endless Spool groups if this gate's group actually changed
@@ -3180,9 +3339,16 @@ pub fn run(setup_flag: bool, url_override: Option<String>) -> Result<(), slint::
     }
     {
         let c = Rc::clone(&ctrl);
+        let w = win.as_weak();
         win.on_trigger_update(move |name| {
-            let _ = c
-                .borrow()
+            let mut ctrl = c.borrow_mut();
+            if ctrl.state.print_state == "printing" {
+                if let Some(win) = w.upgrade() {
+                    ctrl.toast(&win, "Updates disabled while printing");
+                }
+                return;
+            }
+            let _ = ctrl
                 .cmd_tx
                 .send(MoonrakerCommand::TriggerUpdate(name.to_string()));
         });
@@ -3552,7 +3718,9 @@ pub fn run(setup_flag: bool, url_override: Option<String>) -> Result<(), slint::
             let Some(win) = w.upgrade() else { return };
             let mut ctrl = c.borrow_mut();
             // Mainsail rule: apply babystepping to probe or endstop FIRST (never raw SAVE_CONFIG!)
-            let cmd = if ctrl.state.z_offset_uses_probe || ctrl.state.has_z_offset_apply_probe {
+            let cmd = if ctrl.state.z_offset_uses_probe
+                || (!ctrl.state.has_axis_bounds && ctrl.state.has_z_offset_apply_probe)
+            {
                 "Z_OFFSET_APPLY_PROBE"
             } else {
                 "Z_OFFSET_APPLY_ENDSTOP"
@@ -3718,7 +3886,11 @@ pub fn run(setup_flag: bool, url_override: Option<String>) -> Result<(), slint::
         win.on_apply_ext_target(move |val| {
             if let Ok(t) = val.trim().parse::<f32>() {
                 let ctrl = c.borrow();
-                let max_t = ctrl.state.extruder_max_temp.max(250.0);
+                let max_t = if ctrl.state.extruder_max_temp > 0.0 {
+                    ctrl.state.extruder_max_temp
+                } else {
+                    250.0
+                };
                 let clamped = if t <= 0.0 { 0.0 } else { t.clamp(0.0, max_t) };
                 let _ = ctrl.cmd_tx.send(MoonrakerCommand::SendGcode(format!(
                     "SET_HEATER_TEMPERATURE HEATER=extruder TARGET={clamped:.0}"
@@ -3731,7 +3903,11 @@ pub fn run(setup_flag: bool, url_override: Option<String>) -> Result<(), slint::
         win.on_apply_bed_target(move |val| {
             if let Ok(t) = val.trim().parse::<f32>() {
                 let ctrl = c.borrow();
-                let max_t = ctrl.state.bed_max_temp.max(100.0);
+                let max_t = if ctrl.state.bed_max_temp > 0.0 {
+                    ctrl.state.bed_max_temp
+                } else {
+                    100.0
+                };
                 let clamped = if t <= 0.0 { 0.0 } else { t.clamp(0.0, max_t) };
                 let _ = ctrl.cmd_tx.send(MoonrakerCommand::SendGcode(format!(
                     "SET_HEATER_TEMPERATURE HEATER=heater_bed TARGET={clamped:.0}"
@@ -3745,8 +3921,22 @@ pub fn run(setup_flag: bool, url_override: Option<String>) -> Result<(), slint::
         win.on_apply_preset(move |ext, bed| {
             let Some(win) = w.upgrade() else { return };
             let mut ctrl = c.borrow_mut();
-            let e_clamped = ext.clamp(0.0, ctrl.state.extruder_max_temp.max(250.0));
-            let b_clamped = bed.clamp(0.0, ctrl.state.bed_max_temp.max(100.0));
+            if ctrl.state.print_state == "printing" {
+                ctrl.toast(&win, "Preheat presets disabled while printing");
+                return;
+            }
+            let max_e = if ctrl.state.extruder_max_temp > 0.0 {
+                ctrl.state.extruder_max_temp
+            } else {
+                250.0
+            };
+            let max_b = if ctrl.state.bed_max_temp > 0.0 {
+                ctrl.state.bed_max_temp
+            } else {
+                100.0
+            };
+            let e_clamped = ext.clamp(0.0, max_e);
+            let b_clamped = bed.clamp(0.0, max_b);
             let _ = ctrl.cmd_tx.send(MoonrakerCommand::SendGcode(format!(
                 "SET_HEATER_TEMPERATURE HEATER=extruder TARGET={e_clamped:.0}\nSET_HEATER_TEMPERATURE HEATER=heater_bed TARGET={b_clamped:.0}"
             )));
@@ -3873,6 +4063,7 @@ pub fn run(setup_flag: bool, url_override: Option<String>) -> Result<(), slint::
             let mut ctrl = c.borrow_mut();
             let id_s = id.to_string();
             if ctrl.config.active_profile_id != id_s {
+                ctrl.url_override = None;
                 ctrl.config.active_profile_id = id_s;
                 ctrl.config.save();
                 ctrl.sync_profiles_ui(&win);
@@ -4049,9 +4240,6 @@ pub fn run(setup_flag: bool, url_override: Option<String>) -> Result<(), slint::
 
         ctrl.sample_counter = ctrl.sample_counter.wrapping_add(1);
         if ctrl.sample_counter % 10 == 0 && ctrl.state.connection.is_connected() {
-            if ctrl.state.extruder_history.len() > MAX_TEMP_HISTORY {
-                ctrl.state.extruder_history.pop_front();
-            }
             ctrl.state.push_temp_sample();
             ctrl.chart_dirty = true;
             ctrl.ui_dirty = true;
@@ -4158,10 +4346,16 @@ fn parse_z_matrix(val: &Value) -> Option<(Vec<Vec<f32>>, f32, f32)> {
         }
     }
     if matrix.is_empty() {
-        None
-    } else {
-        Some((matrix, min_z, max_z))
+        return None;
     }
+    let min_cols = matrix.iter().map(|r| r.len()).min().unwrap_or(0);
+    if min_cols == 0 {
+        return None;
+    }
+    for r in &mut matrix {
+        r.truncate(min_cols);
+    }
+    Some((matrix, min_z, max_z))
 }
 
 #[allow(dead_code)]
@@ -4186,7 +4380,8 @@ pub fn parse_bed_mesh_patch_with_bed(
         if arr.len() >= 2 {
             if let (Some(x), Some(y)) = (arr[0].as_f64(), arr[1].as_f64()) {
                 mesh.mesh_min = [x as f32, y as f32];
-                mesh.has_bounds = x != 0.0 || y != 0.0 || mesh.mesh_max[0] > 0.0;
+                mesh.has_bounds = mesh.mesh_max[0] > mesh.mesh_min[0] + 1.0
+                    && mesh.mesh_max[1] > mesh.mesh_min[1] + 1.0;
             }
         }
     }
@@ -4194,7 +4389,8 @@ pub fn parse_bed_mesh_patch_with_bed(
         if arr.len() >= 2 {
             if let (Some(x), Some(y)) = (arr[0].as_f64(), arr[1].as_f64()) {
                 mesh.mesh_max = [x as f32, y as f32];
-                mesh.has_bounds = x > 0.0 && y > 0.0;
+                mesh.has_bounds = mesh.mesh_max[0] > mesh.mesh_min[0] + 1.0
+                    && mesh.mesh_max[1] > mesh.mesh_min[1] + 1.0;
             }
         }
     }
@@ -4558,8 +4754,10 @@ pub fn parse_mmu_patch(mmu: &mut MmuState, val: &Value) {
     let inferred = status_arr.map(|a| a.len()).unwrap_or(0);
     let count = mmu.num_gates.max(inferred);
     if count > 0 && mmu.gates.len() != count {
-        mmu.gates = (0..count)
-            .map(|i| MmuGate {
+        mmu.gates.truncate(count);
+        while mmu.gates.len() < count {
+            let i = mmu.gates.len();
+            mmu.gates.push(MmuGate {
                 index: i,
                 status: -1,
                 has_color: false,
@@ -4569,8 +4767,8 @@ pub fn parse_mmu_patch(mmu: &mut MmuState, val: &Value) {
                 spool_id: -1,
                 temperature: 0,
                 endless_spool_group: i as i32,
-            })
-            .collect();
+            });
+        }
     }
 
     if let Some(arr) = status_arr {
@@ -4690,7 +4888,7 @@ fn parse_probe_console_line(state: &mut PrinterState, raw: &str) {
     // Individual PROBE_ACCURACY sample: "probe at 117.500,117.500 is z=0.012500"
     if lower.starts_with("probe at ") {
         if let Some(idx) = lower.find("is z=") {
-            let num_str = clean[idx + 5..]
+            let num_str = lower[idx + 5..]
                 .split_whitespace()
                 .next()
                 .unwrap_or("");
@@ -4712,7 +4910,7 @@ fn parse_probe_console_line(state: &mut PrinterState, raw: &str) {
     if lower.starts_with("probe accuracy results:") {
         let extract = |key: &str| -> Option<f32> {
             let pos = lower.find(key)?;
-            let rest = clean[pos + key.len()..].trim_start();
+            let rest = lower[pos + key.len()..].trim_start();
             let tok = rest.split([',', ' ']).next()?;
             tok.parse::<f32>().ok()
         };
