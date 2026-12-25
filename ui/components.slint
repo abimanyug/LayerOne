@@ -469,21 +469,21 @@ export component ThermalArcGauge inherits Rectangle {
 
         // Circular 270° Gauge Ring (only crisp temp + target inside!)
         Rectangle {
-            height: 86px;
+            height: 100px;
             background: transparent;
 
             // Background track arc (270°)
             Path {
-                width: 86px;
-                height: 86px;
+                width: 104px;
+                height: 104px;
                 x: (parent.width - self.width) / 2;
-                y: 0;
+                y: -2px;
                 viewbox-x: 0;
                 viewbox-y: 0;
                 viewbox-width: 100;
                 viewbox-height: 100;
                 stroke: Theme.text.with-alpha(0.10);
-                stroke-width: 7px;
+                stroke-width: 6.5px;
                 stroke-line-cap: round;
                 MoveTo { x: 21.7; y: 78.3; }
                 ArcTo {
@@ -499,16 +499,16 @@ export component ThermalArcGauge inherits Rectangle {
 
             // Active temperature arc
             if progress > 0.01: Path {
-                width: 86px;
-                height: 86px;
+                width: 104px;
+                height: 104px;
                 x: (parent.width - self.width) / 2;
-                y: 0;
+                y: -2px;
                 viewbox-x: 0;
                 viewbox-y: 0;
                 viewbox-width: 100;
                 viewbox-height: 100;
                 stroke: root.tint;
-                stroke-width: 7px;
+                stroke-width: 6.5px;
                 stroke-line-cap: round;
                 MoveTo { x: 21.7; y: 78.3; }
                 ArcTo {
@@ -524,8 +524,8 @@ export component ThermalArcGauge inherits Rectangle {
 
             // Center readout inside ring
             VerticalLayout {
-                width: 86px;
-                height: 86px;
+                width: 104px;
+                height: 100px;
                 x: (parent.width - self.width) / 2;
                 y: 2px;
                 alignment: center;
@@ -533,7 +533,7 @@ export component ThermalArcGauge inherits Rectangle {
 
                 Text {
                     text: root.temp-str;
-                    font-size: 20px;
+                    font-size: 16.5px;
                     font-weight: 700;
                     font-family: "monospace";
                     color: Theme.text;
@@ -541,7 +541,7 @@ export component ThermalArcGauge inherits Rectangle {
                 }
                 Text {
                     text: root.target-str;
-                    font-size: 10.5px;
+                    font-size: 10px;
                     font-family: "monospace";
                     color: Theme.text-muted;
                     horizontal-alignment: center;
