@@ -25,13 +25,25 @@ export component MmuPageView inherits ScrollView {
     in property <int> filament-pos: 0;
     in property <int> bowden-progress: -1;
     in property <bool> paused: false;
+    in property <bool> locked: false;
+    in property <bool> loaded: false;
+    in property <bool> busy: false;
+    in property <string> activity-str: "";
+    in property <string> print-state: "STANDBY";
+    in property <string> nozzle-temp-str: "0.0° / 0°C";
+    in property <bool> can-extrude: false;
     in property <string> pause-reason: "";
+    in property <string> pause-hint: "";
+    in property <string> feedback-str: "";
+    in property <int> feedback-kind: 0;
     in-out property <bool> endless-spool: false;
     in property <[MmuSensorItem]> sensors: [];
     in property <[MmuGateItem]> gates: [];
     in property <[TtgMapItem]> ttg-map: [];
 
     callback send-gcode(string);
+    callback resume-print();
+    callback open-fix-state();
     callback toggle-endless-spool(bool);
     callback edit-gate(int);
     callback cycle-ttg(int);
@@ -55,22 +67,95 @@ export component MmuPageView inherits ScrollView {
             }
         }
 
-        if present && paused: Rectangle {
+        if present && (paused || locked): Rectangle {
             border-radius: 12px;
-            background: Theme.danger.with-alpha(0.14);
+            background: (locked ? Theme.danger : Theme.warning).with-alpha(0.14);
             border-width: 1px;
-            border-color: Theme.danger.with-alpha(0.4);
-            HorizontalLayout {
+            border-color: (locked ? Theme.danger : Theme.warning).with-alpha(0.45);
+            VerticalLayout {
                 padding: 14px;
-                spacing: 12px;
-                VerticalLayout {
-                    horizontal-stretch: 1;
-                    spacing: 3px;
-                    Text { text: "MMU PAUSED / INTERVENTION REQUIRED"; font-size: 13px; font-weight: 700; color: Theme.danger; }
-                    Text { text: pause-reason == "" ? "Check filament path and run MMU_RECOVER." : pause-reason; font-size: 12px; color: Theme.text; }
+                spacing: 10px;
+                HorizontalLayout {
+                    spacing: 10px;
+                    StatusPill {
+                        horizontal-stretch: 0;
+                        height: 22px;
+                        label: locked ? "STEP 1 · LOCKED" : (loaded ? "STEP 4 · READY TO RESUME" : "STEP 2–3 · FIX & LOAD");
+                        tint: locked ? Theme.danger : (loaded ? Theme.positive : Theme.warning);
+                        show-dot: true;
+                        y: (parent.height - self.height) / 2;
+                    }
+                    if busy && activity-str != "": StatusPill {
+                        horizontal-stretch: 0;
+                        height: 22px;
+                        label: activity-str;
+                        tint: Theme.accent;
+                        show-dot: true;
+                        y: (parent.height - self.height) / 2;
+                    }
+                    VerticalLayout {
+                        horizontal-stretch: 1;
+                        spacing: 2px;
+                        Text {
+                            text: locked
+                                ? "MMU PAUSED & LOCKED — UNLOCK TO BEGIN RECOVERY"
+                                : (loaded
+                                    ? "FILAMENT LOADED — READY TO RESUME PRINT"
+                                    : "MMU UNLOCKED — FIX FILAMENT, RESET STATE & LOAD");
+                            font-size: 12.5px;
+                            font-weight: 700;
+                            color: locked ? Theme.danger : (loaded ? Theme.positive : Theme.warning);
+                        }
+                        Text {
+                            text: pause-reason != ""
+                                ? pause-reason
+                                : (locked
+                                    ? "Click Unlock MMU to release pause lock (reheats nozzle if cooled) before clearing filament."
+                                    : "Release MMU motors if needed, clear filament, set state (Unloaded / Auto Recover), load gate, then Resume Print.");
+                            font-size: 11.5px;
+                            color: Theme.text;
+                            wrap: word-wrap;
+                        }
+                        if pause-hint != "": Text {
+                            text: "Hint: " + pause-hint;
+                            font-size: 11px;
+                            color: Theme.text-muted;
+                            wrap: word-wrap;
+                        }
+                    }
                 }
-                ModernButton { label: "MMU_RECOVER"; variant: "danger"; clicked => { root.send-gcode("MMU_RECOVER"); } }
-                ModernButton { label: "MMU_UNLOCK"; variant: "secondary"; clicked => { root.send-gcode("MMU_UNLOCK"); } }
+                // Live 4-step recovery progress chips
+                HorizontalLayout {
+                    spacing: 6px;
+                    StatusPill { horizontal-stretch: 0; height: 20px; label: !locked ? "✓ 1. Unlocked" : "1. Unlock MMU"; tint: !locked ? Theme.positive : Theme.danger; }
+                    Text { text: "→"; font-size: 11px; color: Theme.text-dim; vertical-alignment: center; }
+                    StatusPill { horizontal-stretch: 0; height: 20px; label: (!locked && loaded) ? "✓ 2. Fixed" : "2. Fix & Reset"; tint: (!locked && loaded) ? Theme.positive : (!locked ? Theme.warning : Theme.text-dim); }
+                    Text { text: "→"; font-size: 11px; color: Theme.text-dim; vertical-alignment: center; }
+                    StatusPill { horizontal-stretch: 0; height: 20px; label: (!locked && loaded) ? "✓ 3. Loaded" : "3. Load Gate"; tint: (!locked && loaded) ? Theme.positive : (!locked ? Theme.accent : Theme.text-dim); }
+                    Text { text: "→"; font-size: 11px; color: Theme.text-dim; vertical-alignment: center; }
+                    StatusPill { horizontal-stretch: 0; height: 20px; label: "4. Resume Print"; tint: (!locked && loaded && print-state == "PAUSED") ? Theme.positive : Theme.text-dim; }
+                    Rectangle { horizontal-stretch: 1; }
+                }
+                HorizontalLayout {
+                    spacing: 7px;
+                    if locked: ModernButton {
+                        horizontal-stretch: 0;
+                        label: busy ? "Unlocking…" : "Unlock MMU";
+                        variant: "danger-solid";
+                        enabled: !root.busy;
+                        pad-x: 16px; pad-y: 6px;
+                        clicked => { root.send-gcode("MMU_UNLOCK"); }
+                    }
+                    if !locked: ModernButton { horizontal-stretch: 0; label: "MMU Motors Off"; variant: "secondary"; enabled: !root.busy; pad-x: 11px; pad-y: 6px; font-sz: 11.5px; clicked => { root.send-gcode("MMU_MOTORS_OFF"); } }
+                    if !locked: ModernButton { horizontal-stretch: 0; label: "Unload"; variant: "secondary"; enabled: !root.busy; pad-x: 11px; pad-y: 6px; font-sz: 11.5px; clicked => { root.send-gcode("MMU_UNLOAD"); } }
+                    if !locked: ModernButton { horizontal-stretch: 0; label: "Fix State…"; variant: "tinted"; tint: Theme.warning; enabled: !root.busy; pad-x: 11px; pad-y: 6px; font-sz: 11.5px; clicked => { root.open-fix-state(); } }
+                    if !locked: ModernButton { horizontal-stretch: 0; label: "Set Unloaded"; variant: "secondary"; enabled: !root.busy; pad-x: 11px; pad-y: 6px; font-sz: 11.5px; clicked => { root.send-gcode("MMU_RECOVER LOADED=0"); } }
+                    if !locked: ModernButton { horizontal-stretch: 0; label: "Set Loaded"; variant: "secondary"; enabled: !root.busy; pad-x: 11px; pad-y: 6px; font-sz: 11.5px; clicked => { root.send-gcode("MMU_RECOVER LOADED=1"); } }
+                    if !locked: ModernButton { horizontal-stretch: 0; label: "Auto Recover"; variant: "secondary"; enabled: !root.busy; pad-x: 11px; pad-y: 6px; font-sz: 11.5px; clicked => { root.send-gcode("MMU_RECOVER"); } }
+                    if !locked: ModernButton { horizontal-stretch: 0; label: "Load Active"; variant: "tinted"; tint: Theme.accent; enabled: !root.busy; pad-x: 12px; pad-y: 6px; font-sz: 11.5px; clicked => { root.send-gcode("MMU_LOAD"); } }
+                    Rectangle { horizontal-stretch: 1; }
+                    if !locked && print-state == "PAUSED": ModernButton { horizontal-stretch: 0; label: "Resume Print"; variant: "primary"; enabled: !root.busy; pad-x: 16px; pad-y: 6px; clicked => { root.resume-print(); } }
+                }
             }
         }
 
@@ -82,8 +167,16 @@ export component MmuPageView inherits ScrollView {
                 HorizontalLayout {
                     spacing: 10px;
                     Text { text: unit-name; font-size: 17px; font-weight: 700; color: Theme.text; vertical-alignment: center; }
-                    StatusPill { label: active-label; tint: active-color; y: (parent.height - self.height) / 2; }
-                    StatusPill { label: status-label; tint: Theme.accent; y: (parent.height - self.height) / 2; }
+                    StatusPill { horizontal-stretch: 0; height: 22px; label: active-label; tint: active-color; y: (parent.height - self.height) / 2; }
+                    StatusPill { horizontal-stretch: 0; height: 22px; label: status-label; tint: Theme.accent; y: (parent.height - self.height) / 2; }
+                    StatusPill {
+                        horizontal-stretch: 0;
+                        height: 22px;
+                        label: "Nozzle " + nozzle-temp-str + (can-extrude ? "" : " · Cold");
+                        tint: can-extrude ? Theme.positive : Theme.warning;
+                        show-dot: true;
+                        y: (parent.height - self.height) / 2;
+                    }
                     Rectangle { horizontal-stretch: 1; }
                     Text { text: encoder-str; font-size: 12px; font-family: "monospace"; color: Theme.text-muted; vertical-alignment: center; }
                 }
@@ -129,11 +222,49 @@ export component MmuPageView inherits ScrollView {
                     }
                     if sensors.length == 0: Rectangle { horizontal-stretch: 1; }
                     HorizontalLayout {
+                        horizontal-stretch: 0;
                         spacing: 8px;
                         Text { text: "Endless Spool"; font-size: 12px; color: Theme.text-muted; vertical-alignment: center; }
                         ToggleSwitch {
+                            height: 22px;
+                            y: (parent.height - self.height) / 2;
                             checked <=> root.endless-spool;
                             toggled(on) => { root.toggle-endless-spool(on); }
+                        }
+                    }
+                }
+
+                // Live MMU Activity & Status Strip
+                if busy || feedback-str != "": Well {
+                    HorizontalLayout {
+                        padding-left: 10px; padding-right: 10px;
+                        padding-top: 7px; padding-bottom: 7px;
+                        spacing: 8px;
+                        StatusPill {
+                            horizontal-stretch: 0;
+                            height: 20px;
+                            label: busy ? (activity-str != "" ? activity-str : "WORKING…")
+                                : feedback-kind == 1 ? "OK"
+                                : feedback-kind == 3 ? "ERROR"
+                                : "STATUS";
+                            tint: busy ? Theme.accent
+                                : feedback-kind == 1 ? Theme.positive
+                                : feedback-kind == 3 ? Theme.danger
+                                : Theme.text-muted;
+                            show-dot: busy;
+                            y: (parent.height - self.height) / 2;
+                        }
+                        Text {
+                            text: feedback-str != "" ? feedback-str : activity-str;
+                            font-size: 11.5px;
+                            font-weight: 600;
+                            color: feedback-kind == 3 ? Theme.danger
+                                : feedback-kind == 1 ? Theme.positive
+                                : feedback-kind == 2 ? Theme.warning
+                                : Theme.text;
+                            vertical-alignment: center;
+                            horizontal-stretch: 1;
+                            overflow: elide;
                         }
                     }
                 }
@@ -169,12 +300,15 @@ export component MmuPageView inherits ScrollView {
                     spool-color: g.color;
                     legible-color: g.legible-color;
                     active: g.active;
+                    loaded: g.active && root.loaded;
                     temp: g.temp;
                     endless-group: g.endless-group;
                     endless-spool-enabled: root.endless-spool;
                     can-send: root.can-send;
-                    load-gate => { root.send-gcode("MMU_CHANGE_TOOL GATE=" + g.index); }
+                    load-gate => { root.send-gcode(g.active ? "MMU_LOAD" : ("MMU_CHANGE_TOOL GATE=" + g.index)); }
+                    unload-gate => { root.send-gcode("MMU_UNLOAD"); }
                     select-gate => { root.send-gcode("MMU_SELECT GATE=" + g.index); }
+                    check-gate => { root.send-gcode("MMU_CHECK_GATE GATE=" + g.index); }
                     edit-gate => { root.edit-gate(g.index); }
                 }
             }
@@ -197,12 +331,15 @@ export component MmuPageView inherits ScrollView {
                         spool-color: g.color;
                         legible-color: g.legible-color;
                         active: g.active;
+                        loaded: g.active && root.loaded;
                         temp: g.temp;
                         endless-group: g.endless-group;
                         endless-spool-enabled: root.endless-spool;
                         can-send: root.can-send;
-                        load-gate => { root.send-gcode("MMU_CHANGE_TOOL GATE=" + g.index); }
+                        load-gate => { root.send-gcode(g.active ? "MMU_LOAD" : ("MMU_CHANGE_TOOL GATE=" + g.index)); }
+                        unload-gate => { root.send-gcode("MMU_UNLOAD"); }
                         select-gate => { root.send-gcode("MMU_SELECT GATE=" + g.index); }
+                        check-gate => { root.send-gcode("MMU_CHECK_GATE GATE=" + g.index); }
                         edit-gate => { root.edit-gate(g.index); }
                     }
                 }
@@ -230,13 +367,14 @@ export component MmuPageView inherits ScrollView {
                         ModernButton { horizontal-stretch: 1; label: "Eject"; variant: "secondary"; enabled: root.can-send; pad-y: 6px; clicked => { root.send-gcode("MMU_EJECT"); } }
                         ModernButton { horizontal-stretch: 1; label: "Home MMU"; variant: "secondary"; enabled: root.can-send; pad-y: 6px; clicked => { root.send-gcode("MMU_HOME"); } }
                         ModernButton { horizontal-stretch: 1; label: "Check Gates"; variant: "secondary"; enabled: root.can-send; pad-y: 6px; clicked => { root.send-gcode("MMU_CHECK_GATES"); } }
-                        ModernButton { horizontal-stretch: 1; label: "Recover"; variant: "secondary"; enabled: root.can-send; pad-y: 6px; clicked => { root.send-gcode("MMU_RECOVER"); } }
-                        ModernButton { horizontal-stretch: 1; label: "Bypass"; variant: "tinted"; tint: Theme.warning; enabled: root.can-send; pad-y: 6px; clicked => { root.send-gcode("MMU_SELECT_BYPASS"); } }
+                        ModernButton { horizontal-stretch: 1; label: "Fix State"; variant: "tinted"; tint: Theme.warning; enabled: root.can-send; pad-y: 6px; clicked => { root.open-fix-state(); } }
+                        ModernButton { horizontal-stretch: 1; label: "Bypass"; variant: "secondary"; enabled: root.can-send; pad-y: 6px; clicked => { root.send-gcode("MMU_SELECT_BYPASS"); } }
                     }
 
                     HorizontalLayout {
                         spacing: 6px;
                         SectionTitle { text: "MAINTENANCE"; vertical-alignment: center; }
+                        ModernButton { label: "Motors Off"; variant: "secondary"; enabled: root.can-send; pad-x: 8px; pad-y: 4px; font-sz: 11px; clicked => { root.send-gcode("MMU_MOTORS_OFF"); } }
                         ModernButton { label: "Servo Up"; variant: "secondary"; enabled: root.can-send; pad-x: 8px; pad-y: 4px; font-sz: 11px; clicked => { root.send-gcode("MMU_SERVO POS=up"); } }
                         ModernButton { label: "Servo Down"; variant: "secondary"; enabled: root.can-send; pad-x: 8px; pad-y: 4px; font-sz: 11px; clicked => { root.send-gcode("MMU_SERVO POS=down"); } }
                         ModernButton { label: "Test Grip"; variant: "secondary"; enabled: root.can-send; pad-x: 8px; pad-y: 4px; font-sz: 11px; clicked => { root.send-gcode("MMU_TEST_GRIP"); } }

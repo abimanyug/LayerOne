@@ -88,6 +88,7 @@ export component ModernButton inherits Rectangle {
 
     border-radius: 9px;
     opacity: enabled ? 1.0 : 0.45;
+    property <bool> tint-is-light: (tint.red * 299 + tint.green * 587 + tint.blue * 114) > 165000;
 
     background: variant == "primary"
         ? (ta.pressed ? @linear-gradient(180deg, tint.darker(0.15) 0%, tint.darker(0.25) 100%)
@@ -128,7 +129,8 @@ export component ModernButton inherits Rectangle {
             text: label;
             font-size: font-sz;
             font-weight: (variant == "primary" || variant == "danger" || variant == "danger-solid") ? 600 : 500;
-            color: (variant == "primary" || variant == "danger-solid") ? #ffffff
+            color: variant == "primary" ? (tint-is-light ? #0b1018 : #ffffff)
+                : variant == "danger-solid" ? #ffffff
                 : variant == "danger" ? Theme.danger
                 : variant == "tinted" ? tint
                 : Theme.text;
@@ -904,13 +906,16 @@ export component MmuSpoolCard inherits Rectangle {
     in property <color> spool-color: Theme.accent;
     in property <color> legible-color: Theme.accent;
     in property <bool> active: false;
+    in property <bool> loaded: false;
     in property <int> temp: 200;
     in property <int> endless-group: 0;
     in property <bool> endless-spool-enabled: false;
     in property <bool> can-send: true;
 
     callback load-gate();
+    callback unload-gate();
     callback select-gate();
+    callback check-gate();
     callback edit-gate();
 
     min-width: 0px;
@@ -956,6 +961,7 @@ export component MmuSpoolCard inherits Rectangle {
             }
             Rectangle { horizontal-stretch: 1; }
             Rectangle {
+                horizontal-stretch: 0;
                 height: 19px;
                 border-radius: 999px;
                 y: (parent.height - self.height) / 2;
@@ -1117,13 +1123,19 @@ export component MmuSpoolCard inherits Rectangle {
         VerticalLayout {
             spacing: 5px;
             ModernButton {
-                label: root.active ? "Active" : ("Load " + root.label);
-                variant: root.active ? "tinted" : "primary";
+                label: (root.active && root.loaded) ? ("Unload " + root.label) : ("Load " + root.label);
+                variant: (root.active && !root.loaded) ? "primary" : "tinted";
                 tint: root.legible-color;
                 enabled: root.can-send;
                 pad-y: 6px;
                 font-sz: 11.5px;
-                clicked => { root.load-gate(); }
+                clicked => {
+                    if (root.active && root.loaded) {
+                        root.unload-gate();
+                    } else {
+                        root.load-gate();
+                    }
+                }
             }
             HorizontalLayout {
                 spacing: 5px;
@@ -1132,14 +1144,22 @@ export component MmuSpoolCard inherits Rectangle {
                     label: "Select";
                     variant: "secondary";
                     enabled: root.can-send;
-                    pad-x: 6px; pad-y: 5px; font-sz: 11px;
+                    pad-x: 5px; pad-y: 5px; font-sz: 10.5px;
                     clicked => { root.select-gate(); }
+                }
+                ModernButton {
+                    horizontal-stretch: 1;
+                    label: "Check";
+                    variant: "secondary";
+                    enabled: root.can-send;
+                    pad-x: 5px; pad-y: 5px; font-sz: 10.5px;
+                    clicked => { root.check-gate(); }
                 }
                 ModernButton {
                     horizontal-stretch: 1;
                     label: "Edit";
                     variant: "secondary";
-                    pad-x: 6px; pad-y: 5px; font-sz: 11px;
+                    pad-x: 5px; pad-y: 5px; font-sz: 10.5px;
                     clicked => { root.edit-gate(); }
                 }
             }

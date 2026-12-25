@@ -65,6 +65,10 @@ export component CockpitView inherits Rectangle {
     // Happy Hare v4 MMU
     in property <bool> mmu-present: false;
     in property <bool> mmu-paused: false;
+    in property <bool> mmu-locked: false;
+    in property <bool> mmu-loaded: false;
+    in property <bool> mmu-busy: false;
+    in property <string> mmu-activity-str: "";
     in property <string> mmu-pause-reason: "";
     in property <string> mmu-tool-badge: "NONE";
     in property <color> mmu-active-color: Theme.accent;
@@ -148,32 +152,63 @@ export component CockpitView inherits Rectangle {
         padding: 12px;
         spacing: 10px;
 
-        // 1. Optional MMU Pause or Connection Alert Banner
-        if mmu-paused: Rectangle {
-            height: 36px;
+        // 1. Optional MMU Pause / Lock or Connection Alert Banner
+        if mmu-paused || mmu-locked: Rectangle {
             border-radius: 11px;
-            background: @linear-gradient(90deg, Theme.danger.with-alpha(0.22) 0%, Theme.danger.with-alpha(0.10) 100%);
+            background: @linear-gradient(90deg, (mmu-locked ? Theme.danger : Theme.warning).with-alpha(0.22) 0%, (mmu-locked ? Theme.danger : Theme.warning).with-alpha(0.10) 100%);
             border-width: 1px;
-            border-color: Theme.danger.with-alpha(0.45);
+            border-color: (mmu-locked ? Theme.danger : Theme.warning).with-alpha(0.45);
             HorizontalLayout {
                 padding-left: 14px;
                 padding-right: 10px;
-                spacing: 10px;
+                padding-top: 6px;
+                padding-bottom: 6px;
+                spacing: 8px;
+                StatusPill {
+                    horizontal-stretch: 0;
+                    height: 22px;
+                    label: mmu-locked ? "MMU LOCKED" : "MMU PAUSED";
+                    tint: mmu-locked ? Theme.danger : Theme.warning;
+                    show-dot: true;
+                    y: (parent.height - self.height) / 2;
+                }
+                if mmu-busy && mmu-activity-str != "": StatusPill {
+                    horizontal-stretch: 0;
+                    height: 22px;
+                    label: mmu-activity-str;
+                    tint: Theme.accent;
+                    show-dot: true;
+                    y: (parent.height - self.height) / 2;
+                }
                 Text {
-                    text: "MMU PAUSED: " + (mmu-pause-reason == "" ? "Intervention required" : mmu-pause-reason);
+                    text: mmu-pause-reason != ""
+                        ? mmu-pause-reason
+                        : (mmu-locked ? "Unlock MMU first to clear jam, reset gate & resume" : "Fix filament, load gate, then resume print");
                     font-size: 12px;
                     font-weight: 600;
-                    color: Theme.danger;
+                    color: Theme.text;
                     vertical-alignment: center;
                     horizontal-stretch: 1;
                     overflow: elide;
                 }
-                ModernButton { label: "MMU Recover"; variant: "danger-solid"; pad-y: 4px; clicked => { root.send-gcode("MMU_RECOVER"); } }
-                ModernButton { label: "Open MMU"; variant: "secondary"; pad-y: 4px; clicked => { root.open-page(1); } }
+                if mmu-locked: ModernButton {
+                    horizontal-stretch: 0;
+                    label: mmu-busy ? "Unlocking…" : "Unlock MMU";
+                    variant: "danger-solid";
+                    enabled: !root.mmu-busy;
+                    pad-x: 12px; pad-y: 4px;
+                    clicked => { root.send-gcode("MMU_UNLOCK"); }
+                }
+                if !mmu-locked: ModernButton { horizontal-stretch: 0; label: "Motors Off"; variant: "secondary"; pad-x: 9px; pad-y: 4px; font-sz: 11px; clicked => { root.send-gcode("MMU_MOTORS_OFF"); } }
+                if !mmu-locked: ModernButton { horizontal-stretch: 0; label: "Set Unloaded"; variant: "secondary"; pad-x: 9px; pad-y: 4px; font-sz: 11px; clicked => { root.send-gcode("MMU_RECOVER LOADED=0"); } }
+                if !mmu-locked: ModernButton { horizontal-stretch: 0; label: "Recover"; variant: "secondary"; pad-x: 9px; pad-y: 4px; font-sz: 11px; clicked => { root.send-gcode("MMU_RECOVER"); } }
+                if !mmu-locked && !mmu-loaded: ModernButton { horizontal-stretch: 0; label: "Load"; variant: "tinted"; tint: Theme.accent; pad-x: 10px; pad-y: 4px; font-sz: 11px; clicked => { root.send-gcode("MMU_LOAD"); } }
+                if !mmu-locked && print-state == "PAUSED": ModernButton { horizontal-stretch: 0; label: "Resume"; variant: "primary"; pad-x: 11px; pad-y: 4px; font-sz: 11px; clicked => { root.resume-print(); } }
+                ModernButton { horizontal-stretch: 0; label: "Open MMU"; variant: "secondary"; pad-x: 9px; pad-y: 4px; font-sz: 11px; clicked => { root.open-page(1); } }
             }
         }
 
-        if !mmu-paused && show-connection-banner: Rectangle {
+        if !mmu-paused && !mmu-locked && show-connection-banner: Rectangle {
             height: 34px;
             border-radius: 10px;
             background: Theme.warning.with-alpha(0.12);
@@ -329,7 +364,8 @@ export component CockpitView inherits Rectangle {
                         }
                         if print-state == "PAUSED": HorizontalLayout {
                             spacing: 6px;
-                            ModernButton { horizontal-stretch: 0; label: "Resume"; variant: "primary"; pad-y: 5px; clicked => { root.resume-print(); } }
+                            if mmu-locked: ModernButton { horizontal-stretch: 0; label: mmu-busy ? "Unlocking…" : "Unlock MMU"; variant: "danger-solid"; enabled: !root.mmu-busy; pad-y: 5px; clicked => { root.send-gcode("MMU_UNLOCK"); } }
+                            if !mmu-locked: ModernButton { horizontal-stretch: 0; label: "Resume"; variant: "primary"; pad-y: 5px; clicked => { root.resume-print(); } }
                             ModernButton { horizontal-stretch: 0; label: "Cancel"; variant: "danger"; pad-y: 5px; clicked => { root.request-cancel-print(); } }
                         }
                         if print-state != "PRINTING" && print-state != "PAUSED": ModernButton {
@@ -808,6 +844,7 @@ export component CockpitView inherits Rectangle {
                                 overflow: elide;
                             }
                             Rectangle { horizontal-stretch: 1; }
+                            ModernButton { label: "Load"; variant: "tinted"; tint: Theme.accent; enabled: root.mmu-can-send; pad-x: 10px; pad-y: 4px; font-sz: 11px; clicked => { root.send-gcode("MMU_LOAD"); } }
                             ModernButton { label: "Unload"; variant: "secondary"; enabled: root.mmu-can-send; pad-x: 10px; pad-y: 4px; font-sz: 11px; clicked => { root.send-gcode("MMU_UNLOAD"); } }
                             ModernButton { label: "Eject"; variant: "secondary"; enabled: root.mmu-can-send; pad-x: 10px; pad-y: 4px; font-sz: 11px; clicked => { root.send-gcode("MMU_EJECT"); } }
                             ModernButton { label: "Full MMU ›"; variant: "tinted"; pad-x: 10px; pad-y: 4px; font-sz: 11px; clicked => { root.open-page(1); } }
@@ -839,7 +876,7 @@ export component CockpitView inherits Rectangle {
                                 enabled: root.mmu-can-send;
                                 clicked => {
                                     if root.mmu-can-send {
-                                        root.send-gcode("MMU_CHANGE_TOOL GATE=" + g.index);
+                                        root.send-gcode(g.active && !root.mmu-loaded ? "MMU_LOAD" : ("MMU_CHANGE_TOOL GATE=" + g.index));
                                     }
                                 }
                             }
@@ -867,7 +904,7 @@ export component CockpitView inherits Rectangle {
                                     enabled: root.mmu-can-send;
                                     clicked => {
                                         if root.mmu-can-send {
-                                            root.send-gcode("MMU_CHANGE_TOOL GATE=" + g.index);
+                                            root.send-gcode(g.active && !root.mmu-loaded ? "MMU_LOAD" : ("MMU_CHANGE_TOOL GATE=" + g.index));
                                         }
                                     }
                                 }

@@ -73,6 +73,10 @@ struct Controller {
     console_hist_idx: Option<usize>,
     hide_temp_spam: bool,
     ttg_draft: Vec<i32>,
+    mmu_busy_label: Option<String>,
+    mmu_busy_cmd: Option<String>,
+    mmu_feedback_text: String,
+    mmu_feedback_kind: i32,
     pending_modal: Option<ConfirmAction>,
     toast_ttl: u8,
     sample_counter: u8,
@@ -152,6 +156,10 @@ impl Controller {
         self.config_line_count = 0;
         self.config_dirty = false;
         self.ttg_draft.clear();
+        self.mmu_busy_label = None;
+        self.mmu_busy_cmd = None;
+        self.mmu_feedback_text.clear();
+        self.mmu_feedback_kind = 0;
         self.pending_modal = None;
 
         win.set_modal_visible(false);
@@ -486,10 +494,13 @@ impl Controller {
         win.set_is_homed(!st.homed_axes.is_empty());
         win.set_steppers_enabled(st.steppers_enabled);
         win.set_can_extrude(st.can_extrude);
+        let mmu_locked = st.mmu.is_locked || st.mmu.print_state == "pause_locked";
+        let mmu_paused_or_print_paused = st.print_state == "paused" || st.mmu.is_paused;
         win.set_mmu_can_send(
             st.klippy_state == "ready"
-                && st.print_state != "printing"
-                && st.idle_timeout_state != "Printing",
+                && !mmu_locked
+                && (mmu_paused_or_print_paused
+                    || (st.print_state != "printing" && st.idle_timeout_state != "Printing")),
         );
         win.set_save_config_pending(st.save_config_pending);
         win.set_has_z_tilt(st.has_z_tilt);
@@ -627,8 +638,33 @@ impl Controller {
         if !mmu.present && win.get_active_page() == 1 {
             win.set_active_page(0);
         }
+        let mmu_locked = mmu.is_locked || mmu.print_state == "pause_locked";
+        let mmu_action_active = !mmu.action.is_empty() && !mmu.action.eq_ignore_ascii_case("idle");
+        let mmu_busy = self.mmu_busy_label.is_some() || mmu_action_active;
+        let mmu_activity_str = if mmu.action.eq_ignore_ascii_case("heating") {
+            format!(
+                "Heating ({:.1}° / {:.0}°C)…",
+                st.extruder_temp, st.extruder_target
+            )
+        } else if mmu_action_active {
+            format!("{} · {}…", mmu.action, mmu.filament_pos_label())
+        } else if let Some(lbl) = &self.mmu_busy_label {
+            lbl.clone()
+        } else {
+            String::new()
+        };
         win.set_mmu_paused(mmu.is_paused);
+        win.set_mmu_locked(mmu_locked);
+        win.set_mmu_loaded(mmu.filament.eq_ignore_ascii_case("loaded"));
+        win.set_mmu_busy(mmu_busy);
+        win.set_mmu_activity_str(mmu_activity_str.into());
         win.set_mmu_pause_reason(mmu.reason_for_pause.clone().into());
+        win.set_mmu_pause_hint(mmu.pause_hint.clone().into());
+        win.set_mmu_feedback_str(self.mmu_feedback_text.clone().into());
+        win.set_mmu_feedback_kind(self.mmu_feedback_kind);
+        if !win.get_mmu_fix_modal_visible() && mmu.active_gate >= 0 {
+            win.set_mmu_fix_gate(mmu.active_gate);
+        }
         win.set_mmu_has_blobifier(mmu.has_blobifier);
         win.set_mmu_has_cutter(mmu.has_cutter);
         let unit_base = if mmu.current_unit.is_empty() {
@@ -1368,6 +1404,10 @@ impl Controller {
                 }
                 MoonrakerEvent::KlippyReset => {
                     self.state.reset_klippy_session();
+                    self.mmu_busy_label = None;
+                    self.mmu_busy_cmd = None;
+                    self.mmu_feedback_text.clear();
+                    self.mmu_feedback_kind = 0;
                     self.mesh_dirty = true;
                     self.exclude_dirty = true;
                 }
@@ -1376,7 +1416,63 @@ impl Controller {
                     self.state.klippy_message = message;
                 }
                 MoonrakerEvent::StatusPatch(patch) => {
+                    let was_locked =
+                        self.state.mmu.is_locked || self.state.mmu.print_state == "pause_locked";
+                    let was_paused = self.state.mmu.is_paused;
+                    let was_filament = self.state.mmu.filament.clone();
                     self.apply_status_patch(&patch);
+                    let now_locked =
+                        self.state.mmu.is_locked || self.state.mmu.print_state == "pause_locked";
+                    if was_locked && !now_locked {
+                        self.mmu_busy_label = None;
+                        self.mmu_busy_cmd = None;
+                        self.mmu_feedback_text =
+                            "MMU unlocked — heaters & recovery controls ready".into();
+                        self.mmu_feedback_kind = 1;
+                        self.toast(win, "MMU Unlocked — ready for recovery");
+                    } else if !was_locked && now_locked {
+                        self.mmu_feedback_text =
+                            "MMU locked — click Unlock MMU to begin recovery".into();
+                        self.mmu_feedback_kind = 3;
+                        self.toast(win, "MMU Locked — click Unlock MMU");
+                    }
+                    if was_paused && !self.state.mmu.is_paused {
+                        self.mmu_feedback_text = "MMU pause cleared".into();
+                        self.mmu_feedback_kind = 1;
+                        self.toast(win, "MMU pause cleared");
+                    }
+                    if was_filament != self.state.mmu.filament && !self.state.mmu.filament.is_empty()
+                    {
+                        let msg = format!("MMU filament → {}", self.state.mmu.filament);
+                        self.mmu_feedback_text = msg.clone();
+                        self.mmu_feedback_kind =
+                            if self.state.mmu.filament.eq_ignore_ascii_case("loaded") {
+                                1
+                            } else {
+                                0
+                            };
+                    }
+                }
+                MoonrakerEvent::GcodeFinished { script, ok, error } => {
+                    let trimmed = script.trim();
+                    let upper = trimmed.to_uppercase();
+                    if upper.starts_with("MMU_") {
+                        if self.mmu_busy_cmd.as_deref() == Some(trimmed) {
+                            self.mmu_busy_label = None;
+                            self.mmu_busy_cmd = None;
+                        }
+                        if ok {
+                            if self.mmu_feedback_kind == 2 {
+                                self.mmu_feedback_text = format!("Done: {trimmed}");
+                                self.mmu_feedback_kind = 1;
+                                self.toast(win, format!("{trimmed} completed"));
+                            }
+                        } else {
+                            let msg = error.unwrap_or_else(|| "Command failed".into());
+                            self.mmu_feedback_text = format!("Failed ({trimmed}): {msg}");
+                            self.mmu_feedback_kind = 3;
+                        }
+                    }
                 }
                 MoonrakerEvent::GcodeStoreLoaded(entries) => {
                     if self.state.console.len() <= 2 {
@@ -2352,6 +2448,10 @@ pub fn run(setup_flag: bool, url_override: Option<String>) -> Result<(), slint::
         console_hist_idx: None,
         hide_temp_spam: true,
         ttg_draft: Vec::new(),
+        mmu_busy_label: None,
+        mmu_busy_cmd: None,
+        mmu_feedback_text: String::new(),
+        mmu_feedback_kind: 0,
         pending_modal: None,
         toast_ttl: 0,
         sample_counter: 0,
@@ -3817,6 +3917,7 @@ pub fn run(setup_flag: bool, url_override: Option<String>) -> Result<(), slint::
     }
     {
         let c = Rc::clone(&ctrl);
+        let w = win.as_weak();
         win.on_send_gcode(move |cmd| {
             let s = cmd.trim();
             if !s.is_empty() {
@@ -3847,6 +3948,17 @@ pub fn run(setup_flag: bool, url_override: Option<String>) -> Result<(), slint::
                     || upper.starts_with("BED_MESH_CALIBRATE")
                 {
                     ctrl.state.bed_mesh.user_cleared = false;
+                } else if upper.starts_with("MMU_") {
+                    let lbl = mmu_command_label(&upper, s);
+                    ctrl.mmu_busy_label = Some(lbl.clone());
+                    ctrl.mmu_busy_cmd = Some(s.to_string());
+                    ctrl.mmu_feedback_text = lbl.clone();
+                    ctrl.mmu_feedback_kind = 2;
+                    ctrl.ui_dirty = true;
+                    if let Some(win) = w.upgrade() {
+                        ctrl.toast(&win, lbl);
+                        ctrl.sync_ui(&win);
+                    }
                 }
                 let _ = ctrl
                     .cmd_tx
@@ -4676,6 +4788,42 @@ pub fn parse_mmu_machine_patch(mmu: &mut MmuState, val: &Value) {
 }
 
 /// Parses Happy Hare v3/v4 `printer.mmu` JSON updates into `MmuState`.
+fn mmu_command_label(upper: &str, raw: &str) -> String {
+    if upper.starts_with("MMU_UNLOCK") {
+        "Unlocking MMU…".into()
+    } else if upper.starts_with("MMU_LOAD") {
+        "Loading filament…".into()
+    } else if upper.starts_with("MMU_UNLOAD") {
+        "Unloading filament…".into()
+    } else if upper.starts_with("MMU_EJECT") {
+        "Ejecting filament…".into()
+    } else if upper.starts_with("MMU_MOTORS_OFF") {
+        "Releasing MMU motors…".into()
+    } else if upper.starts_with("MMU_RECOVER") {
+        if upper.contains("LOADED=0") {
+            "Resetting state → Unloaded…".into()
+        } else if upper.contains("LOADED=1") {
+            "Resetting state → Loaded…".into()
+        } else {
+            "Auto-recovering MMU state…".into()
+        }
+    } else if upper.starts_with("MMU_CHECK_GATES") {
+        "Checking all gates…".into()
+    } else if upper.starts_with("MMU_CHECK_GATE") {
+        "Checking gate…".into()
+    } else if upper.starts_with("MMU_CHANGE_TOOL") {
+        "Changing tool…".into()
+    } else if upper.starts_with("MMU_SELECT") {
+        "Selecting gate…".into()
+    } else if upper.starts_with("MMU_HOME") {
+        "Homing MMU…".into()
+    } else if upper.starts_with("MMU_SERVO") {
+        "Moving MMU servo…".into()
+    } else {
+        format!("Running {raw}…")
+    }
+}
+
 pub fn parse_mmu_patch(mmu: &mut MmuState, val: &Value) {
     mmu.present = true;
 
@@ -4715,8 +4863,14 @@ pub fn parse_mmu_patch(mmu: &mut MmuState, val: &Value) {
     if let Some(b) = val.get("is_locked").and_then(|v| v.as_bool()) {
         mmu.is_locked = b;
     }
+    if let Some(ps) = val.get("print_state").and_then(|v| v.as_str()) {
+        mmu.print_state = ps.to_string();
+    }
     if let Some(r) = val.get("reason_for_pause").and_then(|v| v.as_str()) {
         mmu.reason_for_pause = r.to_string();
+    }
+    if let Some(h) = val.get("pause_hint").and_then(|v| v.as_str()) {
+        mmu.pause_hint = h.to_string();
     }
     if let Some(b) = val
         .get("endless_spool_enabled")

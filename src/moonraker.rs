@@ -84,6 +84,11 @@ pub enum MoonrakerEvent {
         kind: ConsoleKind,
         text: String,
     },
+    GcodeFinished {
+        script: String,
+        ok: bool,
+        error: Option<String>,
+    },
     GcodeStoreLoaded(Vec<(String, ConsoleKind, String)>),
     FilesUpdated(Vec<GcodeFile>),
     MacrosUpdated(Vec<String>),
@@ -439,7 +444,7 @@ async fn run_moonraker_loop(
                                         });
                                         let id = rpc_id;
                                         rpc_id += 1;
-                                        pending.insert(id, "printer.gcode.script".into());
+                                        pending.insert(id, format!("printer.gcode.script:{script}"));
                                         let msg = json!({
                                             "jsonrpc": "2.0",
                                             "method": "printer.gcode.script",
@@ -1019,7 +1024,14 @@ async fn handle_ws_json<S>(
             kind: ConsoleKind::Error,
             text: format!("RPC {method}: {msg}"),
         });
-        if method.starts_with("server.files.delete_file:")
+        if let Some(script) = method.strip_prefix("printer.gcode.script:") {
+            let _ = evt_tx.send(MoonrakerEvent::GcodeFinished {
+                script: script.to_string(),
+                ok: false,
+                error: Some(msg.to_string()),
+            });
+            let _ = evt_tx.send(MoonrakerEvent::Toast(format!("Error: {msg}")));
+        } else if method.starts_with("server.files.delete_file:")
             || method.starts_with("machine.services.restart:")
             || method == "machine.device_power.post_device"
             || method.starts_with("machine.update.")
@@ -1032,6 +1044,15 @@ async fn handle_ws_json<S>(
     let Some(result) = val.get("result") else {
         return;
     };
+
+    if let Some(script) = method.strip_prefix("printer.gcode.script:") {
+        let _ = evt_tx.send(MoonrakerEvent::GcodeFinished {
+            script: script.to_string(),
+            ok: true,
+            error: None,
+        });
+        return;
+    }
 
     if let Some(path) = method.strip_prefix("server.files.delete_file:") {
         let _ = evt_tx.send(MoonrakerEvent::Toast(format!("Deleted {path}")));

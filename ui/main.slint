@@ -4,7 +4,7 @@ import {
     TtgMapItem, ExcludeObjectItem, ScrewTiltItem, ProbeSampleItem, CalStatusItem, OutputPinItem,
     ExtraFanItem, HistoryJobItem, UpdateItem, FilamentSensorItem, QueuedJobItem
 } from "theme.slint";
-import { SurfaceCard, SegmentedTrack, SegBtn, ModernButton, ModernInput } from "components.slint";
+import { SurfaceCard, SegmentedTrack, SegBtn, ModernButton, ModernInput, StatusPill } from "components.slint";
 import { SetupScreen } from "setup.slint";
 import { CockpitView } from "cockpit.slint";
 import { CalibrationPageView } from "calibration.slint";
@@ -99,7 +99,14 @@ export component AppWindow inherits Window {
     // MMU bindings
     in property <bool> mmu-present: false;
     in property <bool> mmu-paused: false;
+    in property <bool> mmu-locked: false;
+    in property <bool> mmu-loaded: false;
+    in property <bool> mmu-busy: false;
+    in property <string> mmu-activity-str: "";
     in property <string> mmu-pause-reason: "";
+    in property <string> mmu-pause-hint: "";
+    in property <string> mmu-feedback-str: "";
+    in property <int> mmu-feedback-kind: 0;
     in property <string> mmu-unit-name: "Happy Hare v4 MMU";
     in property <string> mmu-tool-badge: "NONE";
     in property <color> mmu-active-color: Theme.accent;
@@ -115,8 +122,10 @@ export component AppWindow inherits Window {
     in property <[MmuGateItem]> mmu-gates: [];
     in property <[TtgMapItem]> mmu-ttg-map: [];
 
-    // Gate Editor Modal
+    // Gate Editor & Fix MMU State Modals
     in-out property <bool> gate-editor-visible: false;
+    in-out property <bool> mmu-fix-modal-visible: false;
+    in-out property <int> mmu-fix-gate: 0;
     in-out property <int> gate-edit-index: 0;
     in-out property <string> gate-edit-name: "";
     in-out property <string> gate-edit-material: "PLA";
@@ -416,6 +425,11 @@ export component AppWindow inherits Window {
             overlay-keys.focus();
         }
     }
+    changed mmu-fix-modal-visible => {
+        if mmu-fix-modal-visible {
+            overlay-keys.focus();
+        }
+    }
 
     // Persistent top-level Escape key handler for all modal overlays & fullscreen camera
     overlay-keys := FocusScope {
@@ -433,6 +447,10 @@ export component AppWindow inherits Window {
                 }
                 if root.gate-editor-visible {
                     root.gate-editor-visible = false;
+                    return accept;
+                }
+                if root.mmu-fix-modal-visible {
+                    root.mmu-fix-modal-visible = false;
                     return accept;
                 }
             }
@@ -511,7 +529,7 @@ export component AppWindow inherits Window {
                         padding: 3px;
                         spacing: 2px;
                         SegBtn { label: "Cockpit"; active: root.active-page == 0; pad-x: 10px; clicked => { root.active-page = 0; root.page-selected(0); } }
-                        if mmu-present: SegBtn { label: mmu-paused ? "MMU !" : "MMU"; active: root.active-page == 1; alert: root.mmu-paused; pad-x: 10px; clicked => { root.active-page = 1; root.page-selected(1); } }
+                        if mmu-present: SegBtn { label: (mmu-paused || mmu-locked) ? "MMU !" : "MMU"; active: root.active-page == 1; alert: root.mmu-paused || root.mmu-locked; pad-x: 10px; clicked => { root.active-page = 1; root.page-selected(1); } }
                         SegBtn { label: "Calibration"; active: root.active-page == 2; pad-x: 10px; clicked => { root.active-page = 2; root.page-selected(2); } }
                         SegBtn { label: "Tuning"; active: root.active-page == 3; pad-x: 10px; clicked => { root.active-page = 3; root.page-selected(3); } }
                         SegBtn { label: "Files"; active: root.active-page == 4; pad-x: 10px; clicked => { root.active-page = 4; root.page-selected(4); } }
@@ -594,6 +612,10 @@ export component AppWindow inherits Window {
                 exclude-object-count: root.exclude-objects.length;
                 mmu-present: root.mmu-present;
                 mmu-paused: root.mmu-paused;
+                mmu-locked: root.mmu-locked;
+                mmu-loaded: root.mmu-loaded;
+                mmu-busy: root.mmu-busy;
+                mmu-activity-str: root.mmu-activity-str;
                 mmu-pause-reason: root.mmu-pause-reason;
                 mmu-tool-badge: root.mmu-tool-badge;
                 mmu-active-color: root.mmu-active-color;
@@ -673,12 +695,26 @@ export component AppWindow inherits Window {
                 filament-pos: root.mmu-filament-pos;
                 bowden-progress: root.mmu-bowden-progress;
                 paused: root.mmu-paused;
+                locked: root.mmu-locked;
+                loaded: root.mmu-loaded;
+                busy: root.mmu-busy;
+                activity-str: root.mmu-activity-str;
+                print-state: root.print-state;
+                nozzle-temp-str: root.ext-temp-str + " " + root.ext-target-str;
+                can-extrude: root.can-extrude;
                 pause-reason: root.mmu-pause-reason;
+                pause-hint: root.mmu-pause-hint;
+                feedback-str: root.mmu-feedback-str;
+                feedback-kind: root.mmu-feedback-kind;
                 endless-spool <=> root.mmu-endless-spool;
                 sensors: root.mmu-sensors;
                 gates: root.mmu-gates;
                 ttg-map: root.mmu-ttg-map;
                 send-gcode(s) => { root.send-gcode(s); }
+                resume-print => { root.resume-print(); }
+                open-fix-state => {
+                    root.mmu-fix-modal-visible = true;
+                }
                 toggle-endless-spool(on) => { root.send-gcode("MMU_ENDLESS_SPOOL ENABLE=" + (on ? "1" : "0")); }
                 edit-gate(idx) => { root.edit-gate(idx); }
                 cycle-ttg(t) => { root.cycle-ttg(t); }
@@ -914,6 +950,150 @@ export component AppWindow inherits Window {
                 toggle-notify-error(v) => { root.toggle-notify-error(v); }
                 toggle-notify-paused(v) => { root.toggle-notify-paused(v); }
                 open-setup => { root.open-setup(); }
+            }
+        }
+    }
+
+    // Happy Hare v4 Fix MMU State Modal (sync Happy Hare with physical filament state)
+    if mmu-fix-modal-visible: Rectangle {
+        width: parent.width;
+        height: parent.height;
+        background: #0000008c;
+        TouchArea {
+            clicked => { root.mmu-fix-modal-visible = false; }
+        }
+
+        SurfaceCard {
+            width: 510px;
+            height: fcol.preferred-height;
+            x: (parent.width - self.width) / 2;
+            y: (parent.height - self.height) / 2;
+            TouchArea {}
+
+            fcol := VerticalLayout {
+                padding: 22px;
+                spacing: 14px;
+
+                HorizontalLayout {
+                    spacing: 10px;
+                    VerticalLayout {
+                        horizontal-stretch: 1;
+                        spacing: 3px;
+                        Text { text: "Fix MMU State"; font-size: 16.5px; font-weight: 700; color: Theme.text; }
+                        Text {
+                            text: "Currently: " + root.mmu-tool-badge + "  ·  " + root.mmu-status-sub;
+                            font-size: 12px;
+                            font-family: "monospace";
+                            color: Theme.text-muted;
+                        }
+                    }
+                    StatusPill {
+                        horizontal-stretch: 0;
+                        height: 22px;
+                        label: root.mmu-loaded ? "LOADED" : "NOT LOADED";
+                        tint: root.mmu-loaded ? Theme.positive : Theme.warning;
+                        y: (parent.height - self.height) / 2;
+                    }
+                }
+
+                // Step 1: Select Gate to apply state to
+                VerticalLayout {
+                    spacing: 6px;
+                    Text { text: "1. SELECT GATE"; font-size: 10px; font-weight: 700; letter-spacing: 0.7px; color: Theme.text-muted; }
+                    HorizontalLayout {
+                        spacing: 6px;
+                        for g in root.mmu-gates: ModernButton {
+                            horizontal-stretch: 1;
+                            label: g.label;
+                            variant: root.mmu-fix-gate == g.index ? "primary" : "tinted";
+                            tint: g.legible-color;
+                            pad-x: 8px;
+                            pad-y: 7px;
+                            font-sz: 12px;
+                            clicked => { root.mmu-fix-gate = g.index; }
+                        }
+                    }
+                }
+
+                // Step 2: Tell Happy Hare the actual physical state
+                VerticalLayout {
+                    spacing: 7px;
+                    Text { text: "2. SET ACTUAL PHYSICAL FILAMENT STATE"; font-size: 10px; font-weight: 700; letter-spacing: 0.7px; color: Theme.text-muted; }
+
+                    HorizontalLayout {
+                        spacing: 8px;
+                        ModernButton {
+                            horizontal-stretch: 1;
+                            label: "Mark Unloaded";
+                            variant: "tinted";
+                            tint: Theme.warning;
+                            pad-y: 9px;
+                            clicked => {
+                                root.send-gcode("MMU_RECOVER LOADED=0 GATE=" + root.mmu-fix-gate);
+                                root.mmu-fix-modal-visible = false;
+                            }
+                        }
+                        ModernButton {
+                            horizontal-stretch: 1;
+                            label: "Mark Loaded (G" + root.mmu-fix-gate + ")";
+                            variant: "tinted";
+                            tint: Theme.positive;
+                            pad-y: 9px;
+                            clicked => {
+                                root.send-gcode("MMU_RECOVER LOADED=1 GATE=" + root.mmu-fix-gate);
+                                root.mmu-fix-modal-visible = false;
+                            }
+                        }
+                    }
+
+                    ModernButton {
+                        label: "Auto-Detect State via Sensors (MMU_RECOVER)";
+                        variant: "secondary";
+                        pad-y: 8px;
+                        clicked => {
+                            root.send-gcode("MMU_RECOVER");
+                            root.mmu-fix-modal-visible = false;
+                        }
+                    }
+                }
+
+                // Quick physical helpers
+                VerticalLayout {
+                    spacing: 6px;
+                    Text { text: "HARDWARE HELPERS"; font-size: 10px; font-weight: 700; letter-spacing: 0.7px; color: Theme.text-muted; }
+                    HorizontalLayout {
+                        spacing: 7px;
+                        ModernButton {
+                            horizontal-stretch: 1;
+                            label: "MMU Motors Off";
+                            variant: "secondary";
+                            pad-y: 6px;
+                            font-sz: 11.5px;
+                            clicked => { root.send-gcode("MMU_MOTORS_OFF"); }
+                        }
+                        ModernButton {
+                            horizontal-stretch: 1;
+                            label: "Check Gate " + root.mmu-fix-gate;
+                            variant: "secondary";
+                            pad-y: 6px;
+                            font-sz: 11.5px;
+                            clicked => { root.send-gcode("MMU_CHECK_GATE GATE=" + root.mmu-fix-gate); }
+                        }
+                        ModernButton {
+                            horizontal-stretch: 1;
+                            label: "Home MMU";
+                            variant: "secondary";
+                            pad-y: 6px;
+                            font-sz: 11.5px;
+                            clicked => { root.send-gcode("MMU_HOME"); }
+                        }
+                    }
+                }
+
+                HorizontalLayout {
+                    alignment: end;
+                    ModernButton { label: "Close"; variant: "secondary"; pad-x: 16px; pad-y: 7px; clicked => { root.mmu-fix-modal-visible = false; } }
+                }
             }
         }
     }
