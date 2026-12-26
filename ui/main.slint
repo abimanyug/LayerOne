@@ -177,6 +177,13 @@ export component AppWindow inherits Window {
     in property <int> accuracy-tier: 0;
     in property <[CalStatusItem]> cal-status-items: [];
     in property <[string]> probe-log: [];
+    in property <bool> probe-cal-busy: false;
+    in property <string> probe-cal-status: "";
+    in property <int> probe-cal-kind: 0;
+    in property <int> probe-cal-step-seq: 0;
+    in property <int> probe-cal-target-step: 0;
+    in property <bool> probe-drift-active: false;
+    in property <bool> probe-drive-done: false;
     in property <string> mesh-profile: "None";
     in property <bool> mesh-is-preview: false;
     in property <string> mesh-min: "0.000";
@@ -360,6 +367,7 @@ export component AppWindow inherits Window {
     callback save-z-offset();
     callback request-remove-mesh(string);
     callback clear-probe-accuracy();
+    callback probe-cal-action(string);
     callback set-fan(float);
     callback set-speed(float);
     callback set-flow(float);
@@ -825,6 +833,14 @@ export component AppWindow inherits Window {
                 accuracy-tier: root.accuracy-tier;
                 cal-status-items: root.cal-status-items;
                 probe-log: root.probe-log;
+                is-homed: root.is-homed;
+                probe-cal-busy: root.probe-cal-busy;
+                probe-cal-status: root.probe-cal-status;
+                probe-cal-kind: root.probe-cal-kind;
+                probe-cal-step-seq: root.probe-cal-step-seq;
+                probe-cal-target-step: root.probe-cal-target-step;
+                probe-drift-active: root.probe-drift-active;
+                probe-drive-done: root.probe-drive-done;
                 screws-tilt: root.screws-tilt-items;
                 exclude-objects: root.exclude-objects;
                 exclude-map-image: root.exclude-map-image;
@@ -834,6 +850,7 @@ export component AppWindow inherits Window {
                 request-remove-mesh(p) => { root.request-remove-mesh(p); }
                 request-save-config => { root.request-save-config(); }
                 clear-probe-accuracy => { root.clear-probe-accuracy(); }
+                probe-cal-action(a) => { root.probe-cal-action(a); }
                 hm-set-mode(v) => { root.hm-set-mode(v); }
                 hm-preset-camera(p) => { root.hm-preset-camera(p); }
                 hm-toggle-wireframe => { root.hm-toggle-wireframe(); }

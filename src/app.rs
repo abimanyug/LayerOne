@@ -80,6 +80,12 @@ struct Controller {
     mmu_pending_cmds: std::collections::VecDeque<(String, String)>, // (raw_cmd, display_label)
     mmu_feedback_text: String,
     mmu_feedback_kind: i32,
+    probe_cal_active_action: Option<(String, String)>, // (action_id, sent_gcode)
+    probe_cal_busy: bool,
+    probe_cal_status: String,
+    probe_cal_kind: i32,
+    probe_drift_active: bool,
+    probe_drive_done: bool,
     pending_modal: Option<ConfirmAction>,
     toast_ttl: u8,
     sample_counter: u8,
@@ -170,6 +176,12 @@ impl Controller {
         self.mmu_pending_cmds.clear();
         self.mmu_feedback_text.clear();
         self.mmu_feedback_kind = 0;
+        self.probe_cal_active_action = None;
+        self.probe_cal_busy = false;
+        self.probe_cal_status.clear();
+        self.probe_cal_kind = 0;
+        self.probe_drift_active = false;
+        self.probe_drive_done = false;
         self.pending_modal = None;
 
         win.set_modal_visible(false);
@@ -1097,6 +1109,11 @@ impl Controller {
 
         let plog: Vec<SharedString> = st.probe_log.iter().map(|s| s.clone().into()).collect();
         set_model_if_changed(win.get_probe_log(), plog, |m| win.set_probe_log(m));
+        win.set_probe_cal_busy(self.probe_cal_busy);
+        win.set_probe_cal_status(self.probe_cal_status.clone().into());
+        win.set_probe_cal_kind(self.probe_cal_kind);
+        win.set_probe_drift_active(self.probe_drift_active);
+        win.set_probe_drive_done(self.probe_drive_done);
 
         // Calibration Status Strip (shows what's already calibrated vs pending)
         let mut cal_items: Vec<CalStatusItem> = Vec::new();
@@ -1523,6 +1540,9 @@ impl Controller {
                         win.set_config_busy(false);
                         self.state.action_prompt.clear();
                         self.mmu_pending_cmds.clear();
+                        self.probe_cal_active_action = None;
+                        self.probe_cal_busy = false;
+                        self.probe_drift_active = false;
                     }
                     self.state.connection = conn;
                 }
@@ -1531,6 +1551,12 @@ impl Controller {
                     self.mmu_pending_cmds.clear();
                     self.mmu_feedback_text.clear();
                     self.mmu_feedback_kind = 0;
+                    self.probe_cal_active_action = None;
+                    self.probe_cal_busy = false;
+                    self.probe_cal_status.clear();
+                    self.probe_cal_kind = 0;
+                    self.probe_drift_active = false;
+                    self.probe_drive_done = false;
                     self.ttg_draft.clear();
                     self.thumb_dirty = true;
                     self.mesh_dirty = true;
@@ -1608,9 +1634,79 @@ impl Controller {
                                 self.toast(win, format!("{trimmed} completed"));
                             }
                         } else {
-                            let msg = error.unwrap_or_else(|| "Command failed".into());
+                            let msg = error.clone().unwrap_or_else(|| "Command failed".into());
                             self.mmu_feedback_text = format!("Failed ({trimmed}): {msg}");
                             self.mmu_feedback_kind = 3;
+                        }
+                    }
+                    if let Some((action_id, expected)) = self.probe_cal_active_action.clone() {
+                        if trimmed == expected.trim() {
+                            self.probe_cal_active_action = None;
+                            self.probe_cal_busy = false;
+                            if ok {
+                                self.probe_cal_kind = 1;
+                                let mut advance_to: Option<i32> = None;
+                                match action_id.as_str() {
+                                    "tap_prepare" => {
+                                        self.probe_cal_status = "Nozzle positioned at center (Z = 5 mm). Verify tip is clean, then click Start Initial Tap.".into();
+                                    }
+                                    "tap_guess" => {
+                                        self.probe_cal_status = "Initial tap succeeded! Ready to Refine & Verify.".into();
+                                        advance_to = Some(1);
+                                    }
+                                    "tap_refine_verify" => {
+                                        self.probe_cal_status = "5× tap verification passed! Click Save & Restart to apply.".into();
+                                        advance_to = Some(2);
+                                    }
+                                    "eddy_pos_20" => {
+                                        self.probe_cal_status = "Sensor positioned at center (Z = 20 mm). Click Calibrate Drive Current.".into();
+                                    }
+                                    "eddy_drive" => {
+                                        self.probe_drive_done = true;
+                                        self.probe_cal_status = "Drive current calibrated! Click Save & Restart before Step 2.".into();
+                                    }
+                                    "eddy_z_paper" => {
+                                        self.probe_cal_status = "Paper test started — adjust Z until paper drags lightly, then Accept.".into();
+                                    }
+                                    "eddy_z_tap" => {
+                                        self.probe_cal_status = "Eddy Z-height curve calibrated via Tap! Click Save & Restart.".into();
+                                        advance_to = Some(3);
+                                    }
+                                    "eddy_drift_tap" | "eddy_drift_manual" => {
+                                        if self.probe_drift_active {
+                                            self.probe_cal_status = "Thermal drift calibration running — wait for samples or use Finish Early.".into();
+                                        }
+                                    }
+                                    "eddy_drift_complete" => {
+                                        self.probe_drift_active = false;
+                                        self.probe_cal_status = "Thermal drift calibration finished! Click Save & Restart.".into();
+                                        advance_to = Some(3);
+                                    }
+                                    "eddy_drift_abort" => {
+                                        self.probe_drift_active = false;
+                                        self.probe_cal_status = "Calibration aborted.".into();
+                                    }
+                                    _ => {
+                                        self.probe_cal_status = "Calibration step completed.".into();
+                                    }
+                                }
+                                if let Some(step) = advance_to {
+                                    win.set_probe_cal_target_step(step);
+                                    win.set_probe_cal_step_seq(
+                                        win.get_probe_cal_step_seq().wrapping_add(1),
+                                    );
+                                }
+                            } else {
+                                let msg = error.unwrap_or_else(|| "Calibration command failed".into());
+                                self.probe_cal_kind = 3;
+                                self.probe_cal_status = format!("Failed: {msg}");
+                                if matches!(
+                                    action_id.as_str(),
+                                    "eddy_drift_tap" | "eddy_drift_manual"
+                                ) {
+                                    self.probe_drift_active = false;
+                                }
+                            }
                         }
                     }
                 }
@@ -2213,7 +2309,11 @@ impl Controller {
                                 self.state.cal_status.tap_threshold = Some(tt as f32);
                                 self.state.probe.supports_tap = true;
                                 if self.state.probe.tap_cmd.is_empty() {
-                                    self.state.probe.tap_cmd = "PROBE_CALIBRATE".into();
+                                    self.state.probe.tap_cmd = if sk.starts_with("probe_eddy_ng ") {
+                                        "PROBE_EDDY_NG_TAP".into()
+                                    } else {
+                                        "PROBE_EDDY_CURRENT_TAP_CALIBRATE".into()
+                                    };
                                 }
                             }
                         }
@@ -2654,6 +2754,12 @@ pub fn run(setup_flag: bool, url_override: Option<String>) -> Result<(), slint::
         mmu_pending_cmds: std::collections::VecDeque::new(),
         mmu_feedback_text: String::new(),
         mmu_feedback_kind: 0,
+        probe_cal_active_action: None,
+        probe_cal_busy: false,
+        probe_cal_status: String::new(),
+        probe_cal_kind: 0,
+        probe_drift_active: false,
+        probe_drive_done: false,
         pending_modal: None,
         toast_ttl: 0,
         sample_counter: 0,
@@ -3753,6 +3859,145 @@ pub fn run(setup_flag: bool, url_override: Option<String>) -> Result<(), slint::
     {
         let c = Rc::clone(&ctrl);
         let w = win.as_weak();
+        win.on_probe_cal_action(move |action| {
+            let act = action.to_string();
+            let mut ctrl = c.borrow_mut();
+            let Some(win) = w.upgrade() else { return };
+            if !ctrl.state.connection.is_connected() {
+                ctrl.toast(&win, "Not connected to Moonraker");
+                return;
+            }
+            if matches!(ctrl.state.print_state.as_str(), "printing" | "paused") {
+                ctrl.toast(&win, "Calibration is disabled during an active print");
+                return;
+            }
+            let cx = (ctrl.state.axis_min[0] + ctrl.state.axis_max[0]) * 0.5;
+            let cy = (ctrl.state.axis_min[1] + ctrl.state.axis_max[1]) * 0.5;
+            let ha = ctrl.state.homed_axes.to_lowercase();
+            let homed = ha.contains('x') && ha.contains('y') && ha.contains('z');
+            let chip = ctrl.state.probe.chip_name.clone();
+            let temp_name = ctrl.state.probe.temp_probe_name.clone();
+
+            let (gcode, status_msg, set_busy) = match act.as_str() {
+                "tap_prepare" => {
+                    let g = if homed {
+                        format!("G90\nG1 X{cx:.1} Y{cy:.1} Z5 F3000")
+                    } else {
+                        format!("G28\nG90\nG1 X{cx:.1} Y{cy:.1} Z5 F3000")
+                    };
+                    (
+                        g,
+                        if homed {
+                            "Moving nozzle to bed center (Z = 5 mm)…".to_string()
+                        } else {
+                            "Homing & moving nozzle to bed center (Z = 5 mm)…".to_string()
+                        },
+                        true,
+                    )
+                }
+                "tap_guess" => (
+                    "PROBE_EDDY_CURRENT_TAP_CALIBRATE TAP=guess".to_string(),
+                    "Running initial tap… watch nozzle & keep E-STOP ready".to_string(),
+                    true,
+                ),
+                "tap_refine_verify" => (
+                    "PROBE_EDDY_CURRENT_TAP_CALIBRATE TAP=refine\nPROBE_EDDY_CURRENT_TAP_CALIBRATE TAP=verify".to_string(),
+                    "Refining threshold & running 5 verification taps…".to_string(),
+                    true,
+                ),
+                "eddy_pos_20" => {
+                    let g = if homed {
+                        format!("G90\nG1 X{cx:.1} Y{cy:.1} Z20 F3000")
+                    } else {
+                        format!("G28\nG90\nG1 X{cx:.1} Y{cy:.1} Z20 F3000")
+                    };
+                    (
+                        g,
+                        "Positioning Eddy coil at bed center (Z = 20 mm)…".to_string(),
+                        true,
+                    )
+                }
+                "eddy_drive" => {
+                    ctrl.probe_drive_done = false;
+                    (
+                        format!("LDC_CALIBRATE_DRIVE_CURRENT CHIP={chip}"),
+                        "Calibrating Eddy drive current…".to_string(),
+                        true,
+                    )
+                }
+                "eddy_z_paper" => {
+                    let g = if homed {
+                        format!("G90\nG1 X{cx:.1} Y{cy:.1} Z5 F3000\nPROBE_EDDY_CURRENT_CALIBRATE CHIP={chip}")
+                    } else {
+                        format!("G28\nG90\nG1 X{cx:.1} Y{cy:.1} Z5 F3000\nPROBE_EDDY_CURRENT_CALIBRATE CHIP={chip}")
+                    };
+                    (
+                        g,
+                        "Homing & starting Eddy Z-height calibration (paper test)…".to_string(),
+                        true,
+                    )
+                }
+                "eddy_z_tap" => {
+                    let g = if homed {
+                        format!("G90\nG1 X{cx:.1} Y{cy:.1} Z5 F3000\nPROBE_EDDY_CURRENT_CALIBRATE CHIP={chip} MANUAL_METHOD=tap")
+                    } else {
+                        format!("G28\nG90\nG1 X{cx:.1} Y{cy:.1} Z5 F3000\nPROBE_EDDY_CURRENT_CALIBRATE CHIP={chip} MANUAL_METHOD=tap")
+                    };
+                    (
+                        g,
+                        "Running hands-free Eddy Z-height calibration via Tap…".to_string(),
+                        true,
+                    )
+                }
+                "eddy_drift_tap" => {
+                    ctrl.probe_drift_active = true;
+                    (
+                        format!("TEMPERATURE_PROBE_CALIBRATE PROBE={temp_name} TARGET=56 STEP=4 MANUAL_METHOD=tap"),
+                        "Auto thermal drift calibration active (sampling up to 56°C via Tap)…".to_string(),
+                        false,
+                    )
+                }
+                "eddy_drift_manual" => {
+                    ctrl.probe_drift_active = true;
+                    (
+                        format!("TEMPERATURE_PROBE_CALIBRATE PROBE={temp_name} TARGET=56 STEP=4"),
+                        "Manual thermal drift active — complete paper tests as coil warms to 56°C…".to_string(),
+                        false,
+                    )
+                }
+                "eddy_drift_next" => (
+                    "TEMPERATURE_PROBE_NEXT".to_string(),
+                    "Taking next thermal drift sample…".to_string(),
+                    false,
+                ),
+                "eddy_drift_complete" => (
+                    "TEMPERATURE_PROBE_COMPLETE".to_string(),
+                    "Completing thermal drift calibration…".to_string(),
+                    true,
+                ),
+                "eddy_drift_abort" => {
+                    ctrl.probe_drift_active = false;
+                    (
+                        "ABORT".to_string(),
+                        "Aborting calibration…".to_string(),
+                        true,
+                    )
+                }
+                _ => return,
+            };
+
+            ctrl.probe_cal_active_action = Some((act, gcode.clone()));
+            ctrl.probe_cal_busy = set_busy;
+            ctrl.probe_cal_status = status_msg;
+            ctrl.probe_cal_kind = 2;
+            ctrl.ui_dirty = true;
+            ctrl.sync_ui(&win);
+            let _ = ctrl.cmd_tx.send(MoonrakerCommand::SendGcode(gcode));
+        });
+    }
+    {
+        let c = Rc::clone(&ctrl);
+        let w = win.as_weak();
         win.on_request_remove_mesh(move |prof| {
             let Some(win) = w.upgrade() else { return };
             let mut ctrl = c.borrow_mut();
@@ -4199,8 +4444,14 @@ pub fn run(setup_flag: bool, url_override: Option<String>) -> Result<(), slint::
                     || upper == "BED_MESH_CLEAR"
                     || upper.starts_with("PROBE_CALIBRATE")
                     || upper.starts_with("PROBE_EDDY_CURRENT_CALIBRATE")
+                    || upper.starts_with("PROBE_EDDY_CURRENT_TAP_CALIBRATE")
+                    || upper.starts_with("PROBE_EDDY_NG_")
                     || upper.starts_with("LDC_CALIBRATE_DRIVE_CURRENT")
                     || upper.starts_with("TEMPERATURE_PROBE_CALIBRATE")
+                    || upper.starts_with("BEACON_CALIBRATE")
+                    || upper.starts_with("BEACON_AUTO_CALIBRATE")
+                    || upper.starts_with("CARTOGRAPHER_CALIBRATE")
+                    || upper.starts_with("CARTOGRAPHER_TOUCH_CALIBRATE")
                     || upper.starts_with("Z_TILT_ADJUST")
                     || upper.starts_with("QUAD_GANTRY_LEVEL")
                     || upper.starts_with("SCREWS_TILT_CALCULATE")
@@ -5514,6 +5765,10 @@ fn parse_probe_console_line(state: &mut PrinterState, raw: &str) {
     // Capture probe/calibration responses for the Studio's live feedback log
     if lower.contains("probe")
         || lower.contains("eddy")
+        || lower.contains("ldc")
+        || lower.contains("drift")
+        || lower.contains("mad_hz")
+        || lower.contains("noise")
         || lower.contains("bltouch")
         || lower.contains("beacon")
         || lower.contains("cartographer")
@@ -5523,6 +5778,7 @@ fn parse_probe_console_line(state: &mut PrinterState, raw: &str) {
         || lower.contains("tap")
         || lower.contains("drive_current")
         || lower.contains("temperature_probe")
+        || lower.contains("save_config")
     {
         if state.probe_log.len() >= 4 {
             state.probe_log.pop_front();

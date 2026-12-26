@@ -124,6 +124,14 @@ export component CalibrationPageView inherits ScrollView {
     in property <int> accuracy-tier: 0;
     in property <[CalStatusItem]> cal-status-items: [];
     in property <[string]> probe-log: [];
+    in property <bool> is-homed: false;
+    in property <bool> probe-cal-busy: false;
+    in property <string> probe-cal-status: "";
+    in property <int> probe-cal-kind: 0;
+    in property <int> probe-cal-step-seq: 0;
+    in property <int> probe-cal-target-step: 0;
+    in property <bool> probe-drift-active: false;
+    in property <bool> probe-drive-done: false;
 
     // Z-Tilt, QGL & Shake&Tune
     in property <bool> has-z-tilt: false;
@@ -146,6 +154,7 @@ export component CalibrationPageView inherits ScrollView {
     callback request-remove-mesh(string);
     callback request-save-config();
     callback clear-probe-accuracy();
+    callback probe-cal-action(string);
     callback hm-set-mode(bool);           // true = 3D, false = 2D
     callback hm-preset-camera(string);    // "iso" | "front" | "side"
     callback hm-toggle-wireframe();
@@ -838,9 +847,18 @@ export component CalibrationPageView inherits ScrollView {
             accuracy-tier: root.accuracy-tier;
             cal-status-items: root.cal-status-items;
             probe-log: root.probe-log;
+            is-homed: root.is-homed;
+            probe-cal-busy: root.probe-cal-busy;
+            probe-cal-status: root.probe-cal-status;
+            probe-cal-kind: root.probe-cal-kind;
+            probe-cal-step-seq: root.probe-cal-step-seq;
+            probe-cal-target-step: root.probe-cal-target-step;
+            probe-drift-active: root.probe-drift-active;
+            probe-drive-done: root.probe-drive-done;
             send-gcode(s) => { root.send-gcode(s); }
             request-save-config => { root.request-save-config(); }
             clear-accuracy => { root.clear-probe-accuracy(); }
+            probe-cal-action(a) => { root.probe-cal-action(a); }
         }
 
         // 4. Shake&Tune / Input Shaper (when installed)

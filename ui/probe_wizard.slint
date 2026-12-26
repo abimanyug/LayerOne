@@ -105,6 +105,16 @@ export component ProbeCalibrationStudio inherits SurfaceCard {
     // Live Probe Console Log (latest 4 lines)
     in property <[string]> probe-log: [];
 
+    // Real-life guided workflow state (driven by Moonraker GcodeFinished & toolhead state)
+    in property <bool> is-homed: false;
+    in property <bool> probe-cal-busy: false;
+    in property <string> probe-cal-status: "";
+    in property <int> probe-cal-kind: 0; // 0=none, 1=ok, 2=busy, 3=error
+    in property <int> probe-cal-step-seq: 0;
+    in property <int> probe-cal-target-step: 0;
+    in property <bool> probe-drift-active: false;
+    in property <bool> probe-drive-done: false;
+
     // Wizard State
     // 0=Z-Offset/Paper, 1=Accuracy Test, 2=Eddy Wizard, 3=Tap Wizard, 4=BLTouch
     in-out property <int> mode: 0;
@@ -114,17 +124,24 @@ export component ProbeCalibrationStudio inherits SurfaceCard {
     callback send-gcode(string);
     callback request-save-config();
     callback clear-accuracy();
+    callback probe-cal-action(string);
 
     changed probe-kind => {
-        root.mode = 0;
+        root.mode = (root.probe-kind == "eddy" || root.probe-kind == "eddy_ng") ? 2 : 0;
         root.step = 0;
         root.bltouch-pin-down = false;
+    }
+
+    changed probe-cal-step-seq => {
+        if probe-cal-target-step >= 0 {
+            root.step = root.probe-cal-target-step;
+        }
     }
 
     // Auto-jump to Paper Test step when Klipper activates manual_probe
     changed manual-probe-active => {
         if manual-probe-active {
-            if mode == 0 || mode == 2 || mode == 3 {
+            if mode == 0 || mode == 2 || (mode == 3 && probe-kind != "eddy") {
                 step = 2;
             }
         }
@@ -564,6 +581,37 @@ export component ProbeCalibrationStudio inherits SurfaceCard {
                 preferred-width: 0px;
                 spacing: 10px;
 
+                // Live Reactive Calibration Status Banner (Busy / Success / Error)
+                if probe-cal-status != "": Rectangle {
+                    height: 30px;
+                    border-radius: 8px;
+                    property <color> banner-tint: probe-cal-kind == 3 ? Theme.danger
+                        : (probe-cal-kind == 1 ? Theme.positive : Theme.accent);
+                    background: banner-tint.with-alpha(0.12);
+                    border-width: 1px;
+                    border-color: banner-tint.with-alpha(0.45);
+                    HorizontalLayout {
+                        padding-left: 10px;
+                        padding-right: 10px;
+                        spacing: 7px;
+                        Rectangle {
+                            width: 8px; height: 8px; border-radius: 4px;
+                            y: (parent.height - self.height) / 2;
+                            background: banner-tint;
+                        }
+                        Text {
+                            horizontal-stretch: 1;
+                            min-width: 0px;
+                            text: probe-cal-status;
+                            font-size: 11px;
+                            font-weight: 600;
+                            color: Theme.text;
+                            vertical-alignment: center;
+                            overflow: elide;
+                        }
+                    }
+                }
+
                 // =========================================================
                 // MODE 0: GUIDED Z-OFFSET / PAPER TEST WIZARD
                 // =========================================================
@@ -600,21 +648,31 @@ export component ProbeCalibrationStudio inherits SurfaceCard {
 
                             if step == 1: VerticalLayout {
                                 spacing: 8px;
-                                Text { text: "Step 2 · Start Klipper Probe Calibration"; font-size: 13.5px; font-weight: 700; color: Theme.text; }
                                 Text {
-                                    text: "Klipper will probe the bed, move the nozzle to the probed spot, and enter Manual Probe mode. Have a sheet of standard A4 paper ready.";
+                                    text: probe-kind == "eddy" ? "Step 2 · Start Eddy Z-Height Calibration" : "Step 2 · Start Klipper Probe Calibration";
+                                    font-size: 13.5px; font-weight: 700; color: Theme.text;
+                                }
+                                Text {
+                                    text: probe-kind == "eddy"
+                                        ? "Move the nozzle near bed center. Klipper will enter Manual Probe mode for the A4 paper test (or use Tap if already calibrated), then sweep Z to build the frequency curve."
+                                        : "Klipper will probe the bed, move the nozzle to the probed spot, and enter Manual Probe mode. Have a sheet of standard A4 paper ready.";
                                     font-size: 11.5px; color: Theme.text-muted; wrap: word-wrap;
                                 }
                                 HorizontalLayout {
                                     spacing: 8px;
                                     ModernButton {
-                                        label: probe-kind == "beacon" ? "Run BEACON_CALIBRATE"
-                                            : (probe-kind == "cartographer" ? "Run CARTOGRAPHER_CALIBRATE" : "Run PROBE_CALIBRATE");
+                                        label: (probe-kind == "eddy" || probe-kind == "eddy_ng") ? "Start Eddy Calibration"
+                                            : (probe-kind == "beacon" ? "Start Beacon Calibration"
+                                            : (probe-kind == "cartographer" ? "Start Cartographer Calibration" : "Start Probe Calibration"));
                                         variant: "primary";
                                         enabled: !root.is-printing;
                                         pad-x: 14px; pad-y: 6px;
                                         clicked => {
-                                            if root.probe-kind == "beacon" {
+                                            if root.probe-kind == "eddy" {
+                                                root.send-gcode("PROBE_EDDY_CURRENT_CALIBRATE CHIP=" + root.probe-chip-name);
+                                            } else if root.probe-kind == "eddy_ng" {
+                                                root.send-gcode("PROBE_EDDY_NG_CALIBRATE");
+                                            } else if root.probe-kind == "beacon" {
                                                 root.send-gcode("BEACON_CALIBRATE");
                                             } else if root.probe-kind == "cartographer" {
                                                 root.send-gcode("CARTOGRAPHER_CALIBRATE");
@@ -622,6 +680,17 @@ export component ProbeCalibrationStudio inherits SurfaceCard {
                                                 root.send-gcode("PROBE_CALIBRATE");
                                             }
                                             root.step = 2;
+                                        }
+                                    }
+                                    if probe-kind == "eddy": ModernButton {
+                                        label: "Calibrate Using Tap";
+                                        variant: "tinted";
+                                        tint: Theme.warning;
+                                        enabled: !root.is-printing;
+                                        pad-x: 12px; pad-y: 6px;
+                                        clicked => {
+                                            root.send-gcode("PROBE_EDDY_CURRENT_CALIBRATE CHIP=" + root.probe-chip-name + " MANUAL_METHOD=tap");
+                                            root.step = 3;
                                         }
                                     }
                                     ModernButton { label: "‹ Back"; variant: "secondary"; pad-x: 10px; pad-y: 6px; clicked => { root.step = 0; } }
@@ -798,26 +867,43 @@ export component ProbeCalibrationStudio inherits SurfaceCard {
                                 spacing: 8px;
                                 Text { text: "Step 1 · Calibrate Eddy Drive Current"; font-size: 13.5px; font-weight: 700; color: Theme.text; }
                                 Text {
-                                    text: "Position the Eddy coil ~20 mm above the bed center (away from magnets), then calibrate its optimal LDC drive current.";
+                                    text: probe-drive-done
+                                        ? "Drive current calibrated! Save & Restart now so Klipper loads the new value before calibrating the Z-height curve."
+                                        : "Position the Eddy coil at bed center 20 mm above the bed, then calibrate its drive current. Save & Restart before moving to Step 2.";
                                     font-size: 11.5px; color: Theme.text-muted; wrap: word-wrap;
                                 }
                                 HorizontalLayout {
                                     spacing: 8px;
                                     if probe-kind == "eddy": ModernButton {
+                                        label: "Position at Z 20 mm";
+                                        variant: "secondary";
+                                        enabled: !root.is-printing && !root.probe-cal-busy;
+                                        pad-x: 11px; pad-y: 6px;
+                                        clicked => { root.probe-cal-action("eddy_pos_20"); }
+                                    }
+                                    if probe-kind == "eddy": ModernButton {
                                         label: "Calibrate Drive Current";
-                                        variant: "primary";
-                                        enabled: !root.is-printing;
+                                        variant: probe-drive-done ? "secondary" : "primary";
+                                        enabled: !root.is-printing && !root.probe-cal-busy;
                                         pad-x: 13px; pad-y: 6px;
-                                        clicked => { root.send-gcode("LDC_CALIBRATE_DRIVE_CURRENT CHIP=" + root.probe-chip-name); root.step = 1; }
+                                        clicked => { root.probe-cal-action("eddy_drive"); }
                                     }
                                     if probe-kind == "eddy_ng": ModernButton {
                                         label: "Run Eddy-NG Setup";
                                         variant: "primary";
-                                        enabled: !root.is-printing;
+                                        enabled: !root.is-printing && !root.probe-cal-busy;
                                         pad-x: 13px; pad-y: 6px;
-                                        clicked => { root.send-gcode("PROBE_EDDY_NG_SETUP"); root.step = 1; }
+                                        clicked => { root.send-gcode("PROBE_EDDY_NG_SETUP"); }
                                     }
-                                    ModernButton { label: "Skip to Step 2 ›"; variant: "secondary"; pad-x: 11px; pad-y: 6px; clicked => { root.step = 1; } }
+                                    ModernButton {
+                                        label: "Save & Restart";
+                                        variant: probe-drive-done ? "primary" : "tinted";
+                                        tint: Theme.positive;
+                                        enabled: !root.is-printing && !root.probe-cal-busy;
+                                        pad-x: 12px; pad-y: 6px;
+                                        clicked => { root.request-save-config(); }
+                                    }
+                                    ModernButton { label: "Skip to Step 2 ›"; variant: "secondary"; pad-x: 10px; pad-y: 6px; clicked => { root.step = 1; } }
                                     Rectangle { horizontal-stretch: 1; }
                                 }
                             }
@@ -826,27 +912,35 @@ export component ProbeCalibrationStudio inherits SurfaceCard {
                                 spacing: 8px;
                                 Text { text: "Step 2 · Calibrate Eddy Z-Frequency Curve"; font-size: 13.5px; font-weight: 700; color: Theme.text; }
                                 Text {
-                                    text: "Maps coil frequency to exact nozzle-to-bed height. Klipper will enter Manual Probe mode for the A4 paper test, then sweep Z automatically.";
+                                    text: "Automatically homes & centers the nozzle, then maps coil frequency to Z height. Choose Paper Test (room temp) or Tap (at printing temp, hands-free once Tap is calibrated).";
                                     font-size: 11.5px; color: Theme.text-muted; wrap: word-wrap;
                                 }
                                 HorizontalLayout {
-                                    spacing: 8px;
+                                    spacing: 7px;
                                     if probe-kind == "eddy": ModernButton {
-                                        label: "Start Eddy Calibrate";
+                                        label: "Calibrate with Paper";
                                         variant: "primary";
-                                        enabled: !root.is-printing;
-                                        pad-x: 13px; pad-y: 6px;
-                                        clicked => { root.send-gcode("PROBE_EDDY_CURRENT_CALIBRATE CHIP=" + root.probe-chip-name); root.step = 2; }
+                                        enabled: !root.is-printing && !root.probe-cal-busy;
+                                        pad-x: 12px; pad-y: 6px;
+                                        clicked => { root.probe-cal-action("eddy_z_paper"); }
+                                    }
+                                    if probe-kind == "eddy": ModernButton {
+                                        label: "Calibrate with Tap";
+                                        variant: "tinted";
+                                        tint: Theme.warning;
+                                        enabled: !root.is-printing && !root.probe-cal-busy;
+                                        pad-x: 12px; pad-y: 6px;
+                                        clicked => { root.probe-cal-action("eddy_z_tap"); }
                                     }
                                     if probe-kind == "eddy_ng": ModernButton {
-                                        label: "Start Eddy-NG Calibrate";
+                                        label: "Start Eddy-NG Calibration";
                                         variant: "primary";
-                                        enabled: !root.is-printing;
+                                        enabled: !root.is-printing && !root.probe-cal-busy;
                                         pad-x: 13px; pad-y: 6px;
                                         clicked => { root.send-gcode("PROBE_EDDY_NG_CALIBRATE"); root.step = 2; }
                                     }
-                                    ModernButton { label: "‹ Back"; variant: "secondary"; pad-x: 10px; pad-y: 6px; clicked => { root.step = 0; } }
-                                    ModernButton { label: "Thermal Drift ›"; variant: "secondary"; pad-x: 10px; pad-y: 6px; clicked => { root.step = 2; } }
+                                    ModernButton { label: "‹ Back"; variant: "secondary"; pad-x: 9px; pad-y: 6px; clicked => { root.step = 0; } }
+                                    ModernButton { label: "Thermal Drift ›"; variant: "secondary"; pad-x: 9px; pad-y: 6px; clicked => { root.step = 2; } }
                                     Rectangle { horizontal-stretch: 1; }
                                 }
                             }
@@ -854,7 +948,9 @@ export component ProbeCalibrationStudio inherits SurfaceCard {
                             if step == 2: VerticalLayout {
                                 spacing: 8px;
                                 Text {
-                                    text: manual-probe-active ? "Step 3 · Complete Paper Test & Accept" : "Step 3 · Thermal Drift Calibration (Optional)";
+                                    text: manual-probe-active ? "Step 3 · Complete Paper Test & Accept"
+                                        : (probe-drift-active ? "Step 3 · Thermal Drift Running (" + probe-coil-temp-str + " → 56°C)"
+                                        : "Step 3 · Thermal Drift Calibration (Optional)");
                                     font-size: 13.5px; font-weight: 700; color: Theme.text;
                                 }
                                 if manual-probe-active: HorizontalLayout {
@@ -863,12 +959,15 @@ export component ProbeCalibrationStudio inherits SurfaceCard {
                                         height: 28px;
                                         HorizontalLayout {
                                             padding: 2px; spacing: 2px;
-                                            SegBtn { label: "-0.1"; enabled: !root.is-printing; pad-x: 6px; pad-y: 2px; font-sz: 10.5px; clicked => { root.send-gcode("TESTZ Z=-0.1"); } }
-                                            SegBtn { label: "-0.05"; enabled: !root.is-printing; pad-x: 6px; pad-y: 2px; font-sz: 10.5px; clicked => { root.send-gcode("TESTZ Z=-0.05"); } }
-                                            SegBtn { label: "-0.01"; enabled: !root.is-printing; pad-x: 6px; pad-y: 2px; font-sz: 10.5px; clicked => { root.send-gcode("TESTZ Z=-0.01"); } }
-                                            SegBtn { label: "+0.01"; enabled: !root.is-printing; pad-x: 6px; pad-y: 2px; font-sz: 10.5px; clicked => { root.send-gcode("TESTZ Z=+0.01"); } }
-                                            SegBtn { label: "+0.05"; enabled: !root.is-printing; pad-x: 6px; pad-y: 2px; font-sz: 10.5px; clicked => { root.send-gcode("TESTZ Z=+0.05"); } }
-                                            SegBtn { label: "+0.1"; enabled: !root.is-printing; pad-x: 6px; pad-y: 2px; font-sz: 10.5px; clicked => { root.send-gcode("TESTZ Z=+0.1"); } }
+                                            SegBtn { label: "-1.0"; enabled: !root.is-printing; pad-x: 5px; pad-y: 2px; font-sz: 10px; clicked => { root.send-gcode("TESTZ Z=-1.0"); } }
+                                            SegBtn { label: "-0.1"; enabled: !root.is-printing; pad-x: 5px; pad-y: 2px; font-sz: 10px; clicked => { root.send-gcode("TESTZ Z=-0.1"); } }
+                                            SegBtn { label: "-0.05"; enabled: !root.is-printing; pad-x: 5px; pad-y: 2px; font-sz: 10px; clicked => { root.send-gcode("TESTZ Z=-0.05"); } }
+                                            SegBtn { label: "-0.01"; enabled: !root.is-printing; pad-x: 5px; pad-y: 2px; font-sz: 10px; clicked => { root.send-gcode("TESTZ Z=-0.01"); } }
+                                            SegBtn { label: "−"; enabled: !root.is-printing; pad-x: 6px; pad-y: 2px; font-sz: 10px; clicked => { root.send-gcode("TESTZ Z=-"); } }
+                                            SegBtn { label: "+"; enabled: !root.is-printing; pad-x: 6px; pad-y: 2px; font-sz: 10px; clicked => { root.send-gcode("TESTZ Z=+"); } }
+                                            SegBtn { label: "+0.01"; enabled: !root.is-printing; pad-x: 5px; pad-y: 2px; font-sz: 10px; clicked => { root.send-gcode("TESTZ Z=+0.01"); } }
+                                            SegBtn { label: "+0.05"; enabled: !root.is-printing; pad-x: 5px; pad-y: 2px; font-sz: 10px; clicked => { root.send-gcode("TESTZ Z=+0.05"); } }
+                                            SegBtn { label: "+0.1"; enabled: !root.is-printing; pad-x: 5px; pad-y: 2px; font-sz: 10px; clicked => { root.send-gcode("TESTZ Z=+0.1"); } }
                                         }
                                     }
                                     ModernButton {
@@ -878,10 +977,10 @@ export component ProbeCalibrationStudio inherits SurfaceCard {
                                         pad-x: 11px; pad-y: 5px; font-sz: 11px;
                                         clicked => {
                                             root.send-gcode("ACCEPT");
-                                            if !root.probe-has-temp-probe { root.step = 3; }
+                                            if !root.probe-drift-active && !root.probe-has-temp-probe { root.step = 3; }
                                         }
                                     }
-                                    ModernButton { label: "Abort"; variant: "danger"; enabled: !root.is-printing; pad-x: 10px; pad-y: 5px; font-sz: 11px; clicked => { root.send-gcode("ABORT"); } }
+                                    ModernButton { label: "Abort"; variant: "danger"; enabled: !root.is-printing; pad-x: 9px; pad-y: 5px; font-sz: 11px; clicked => { root.probe-cal-action("eddy_drift_abort"); } }
                                 }
                                 if !manual-probe-active && !probe-has-temp-probe: Text {
                                     text: "No [temperature_probe] thermal drift sensor is configured for this Eddy probe. Proceed to Step 4 to save your calibration.";
@@ -893,35 +992,57 @@ export component ProbeCalibrationStudio inherits SurfaceCard {
                                     ModernButton { label: "‹ Back"; variant: "secondary"; pad-x: 10px; pad-y: 6px; clicked => { root.step = 1; } }
                                     Rectangle { horizontal-stretch: 1; }
                                 }
-                                if !manual-probe-active && probe-has-temp-probe: Text {
-                                    text: "Compensate coil drift across bed temperatures. Start drift calibration cold, then heat the bed to 100°C as Klipper samples every 4°C up to 56°C coil temp.";
+                                if !manual-probe-active && probe-has-temp-probe && !probe-drift-active: Text {
+                                    text: "Start with a cold bed and clean nozzle (after saving Step 2). Auto Drift (Tap) runs completely hands-free; Manual Drift prompts a paper test every 4°C up to 56°C.";
                                     font-size: 11.5px; color: Theme.text-muted; wrap: word-wrap;
                                 }
-                                if !manual-probe-active && probe-has-temp-probe: HorizontalLayout {
+                                if !manual-probe-active && probe-has-temp-probe && !probe-drift-active: HorizontalLayout {
+                                    spacing: 7px;
+                                    if probe-kind == "eddy": ModernButton {
+                                        label: "Start Auto Drift (Tap)";
+                                        variant: "primary";
+                                        enabled: !root.is-printing && !root.probe-cal-busy;
+                                        pad-x: 12px; pad-y: 6px;
+                                        clicked => { root.probe-cal-action("eddy_drift_tap"); }
+                                    }
+                                    ModernButton {
+                                        label: "Start Manual Drift";
+                                        variant: probe-kind == "eddy" ? "secondary" : "primary";
+                                        enabled: !root.is-printing && !root.probe-cal-busy;
+                                        pad-x: 11px; pad-y: 6px;
+                                        clicked => { root.probe-cal-action("eddy_drift_manual"); }
+                                    }
+                                    ModernButton { label: "Skip to Save ›"; variant: "secondary"; pad-x: 10px; pad-y: 6px; clicked => { root.step = 3; } }
+                                    Rectangle { horizontal-stretch: 1; }
+                                }
+                                if !manual-probe-active && probe-has-temp-probe && probe-drift-active: Text {
+                                    text: "Heat the bed if not automated in your config. Klipper will sample every 4°C until 56°C — or use Force Next Sample / Finish Early below.";
+                                    font-size: 11.5px; color: Theme.text-muted; wrap: word-wrap;
+                                }
+                                if !manual-probe-active && probe-has-temp-probe && probe-drift-active: HorizontalLayout {
                                     spacing: 7px;
                                     ModernButton {
-                                        label: "Start Drift Cal (56°C)";
-                                        variant: "primary";
-                                        enabled: !root.is-printing;
-                                        pad-x: 11px; pad-y: 5px; font-sz: 11px;
-                                        clicked => { root.send-gcode("TEMPERATURE_PROBE_CALIBRATE PROBE=" + root.probe-temp-name + " TARGET=56 STEP=4"); }
-                                    }
-                                    ModernButton {
-                                        label: "Next Sample";
+                                        label: "Force Next Sample";
                                         variant: "secondary";
                                         enabled: !root.is-printing;
-                                        pad-x: 10px; pad-y: 5px; font-sz: 11px;
-                                        clicked => { root.send-gcode("TEMPERATURE_PROBE_NEXT"); }
+                                        pad-x: 11px; pad-y: 6px;
+                                        clicked => { root.probe-cal-action("eddy_drift_next"); }
                                     }
                                     ModernButton {
-                                        label: "Complete";
+                                        label: "Finish Early";
                                         variant: "tinted";
                                         tint: Theme.positive;
                                         enabled: !root.is-printing;
-                                        pad-x: 10px; pad-y: 5px; font-sz: 11px;
-                                        clicked => { root.send-gcode("TEMPERATURE_PROBE_COMPLETE"); root.step = 3; }
+                                        pad-x: 11px; pad-y: 6px;
+                                        clicked => { root.probe-cal-action("eddy_drift_complete"); }
                                     }
-                                    ModernButton { label: "Skip ›"; variant: "secondary"; pad-x: 9px; pad-y: 5px; font-sz: 11px; clicked => { root.step = 3; } }
+                                    ModernButton {
+                                        label: "Abort";
+                                        variant: "danger";
+                                        enabled: !root.is-printing;
+                                        pad-x: 10px; pad-y: 6px;
+                                        clicked => { root.probe-cal-action("eddy_drift_abort"); }
+                                    }
                                     Rectangle { horizontal-stretch: 1; }
                                 }
                             }
@@ -947,7 +1068,88 @@ export component ProbeCalibrationStudio inherits SurfaceCard {
                 // =========================================================
                 // MODE 3: KLIPPER TAP CALIBRATION WIZARD
                 // =========================================================
-                if mode == 3 && probe-supports-tap: VerticalLayout {
+                if mode == 3 && probe-supports-tap && probe-kind == "eddy": VerticalLayout {
+                    spacing: 10px;
+
+                    HorizontalLayout {
+                        spacing: 6px;
+                        StepDot { num: 1; title: "Initial Tap"; active: root.step == 0; done: root.step > 0; clicked => { root.step = 0; } }
+                        StepDot { num: 2; title: "Refine & Verify"; active: root.step == 1; done: root.step > 1; clicked => { root.step = 1; } }
+                        StepDot { num: 3; title: "Save"; active: root.step >= 2; done: false; clicked => { root.step = 2; } }
+                    }
+
+                    Well {
+                        VerticalLayout {
+                            padding: 12px;
+                            spacing: 9px;
+
+                            if step == 0: VerticalLayout {
+                                spacing: 8px;
+                                Text { text: "Step 1 · Position & Initial Tap"; font-size: 13.5px; font-weight: 700; color: Theme.text; }
+                                Text {
+                                    text: "Click Prepare Bed Center to home and position the nozzle 5 mm above the bed. Verify the nozzle & bed are clean, keep E-STOP ready, then run Initial Tap (advances automatically on success).";
+                                    font-size: 11.5px; color: Theme.text-muted; wrap: word-wrap;
+                                }
+                                HorizontalLayout {
+                                    spacing: 8px;
+                                    ModernButton {
+                                        label: is-homed ? "Move to Center (Z 5 mm)" : "Prepare Bed Center";
+                                        variant: is-homed ? "secondary" : "primary";
+                                        enabled: !root.is-printing && !root.probe-cal-busy;
+                                        pad-x: 12px; pad-y: 6px;
+                                        clicked => { root.probe-cal-action("tap_prepare"); }
+                                    }
+                                    ModernButton {
+                                        label: "Start Initial Tap";
+                                        variant: is-homed ? "primary" : "secondary";
+                                        enabled: !root.is-printing && !root.probe-cal-busy && root.is-homed;
+                                        pad-x: 14px; pad-y: 6px;
+                                        clicked => { root.probe-cal-action("tap_guess"); }
+                                    }
+                                    Rectangle { horizontal-stretch: 1; }
+                                }
+                            }
+
+                            if step == 1: VerticalLayout {
+                                spacing: 8px;
+                                Text { text: "Step 2 · Refine & Verify (5× Taps)"; font-size: 13.5px; font-weight: 700; color: Theme.text; }
+                                Text {
+                                    text: "Refines the tap threshold from your initial tap and verifies stability across 5 consecutive taps in one click. Automatically advances to Save when verification passes.";
+                                    font-size: 11.5px; color: Theme.text-muted; wrap: word-wrap;
+                                }
+                                HorizontalLayout {
+                                    spacing: 8px;
+                                    ModernButton {
+                                        label: "Refine & Verify";
+                                        variant: "primary";
+                                        enabled: !root.is-printing && !root.probe-cal-busy;
+                                        pad-x: 14px; pad-y: 6px;
+                                        clicked => { root.probe-cal-action("tap_refine_verify"); }
+                                    }
+                                    ModernButton { label: "‹ Back"; variant: "secondary"; enabled: !root.probe-cal-busy; pad-x: 10px; pad-y: 6px; clicked => { root.step = 0; } }
+                                    Rectangle { horizontal-stretch: 1; }
+                                }
+                            }
+
+                            if step >= 2: VerticalLayout {
+                                spacing: 8px;
+                                Text { text: "Step 3 · Save Tap Calibration"; font-size: 13.5px; font-weight: 700; color: Theme.positive; }
+                                Text {
+                                    text: "Tap threshold is verified and ready. Save to printer.cfg and restart Klipper firmware.";
+                                    font-size: 11.5px; color: Theme.text-muted; wrap: word-wrap;
+                                }
+                                HorizontalLayout {
+                                    spacing: 8px;
+                                    ModernButton { label: "Save & Restart"; variant: "primary"; enabled: !root.is-printing && !root.probe-cal-busy; pad-x: 14px; pad-y: 6px; clicked => { root.request-save-config(); } }
+                                    ModernButton { label: "Start Over"; variant: "secondary"; enabled: !root.probe-cal-busy; pad-x: 12px; pad-y: 6px; clicked => { root.step = 0; } }
+                                    Rectangle { horizontal-stretch: 1; }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                if mode == 3 && probe-supports-tap && probe-kind != "eddy": VerticalLayout {
                     spacing: 10px;
 
                     HorizontalLayout {
@@ -973,7 +1175,7 @@ export component ProbeCalibrationStudio inherits SurfaceCard {
                                 HorizontalLayout {
                                     spacing: 8px;
                                     ModernButton { label: "Preheat Nozzle 150°C"; variant: "tinted"; tint: Theme.warning; enabled: !root.is-printing; pad-x: 12px; pad-y: 6px; clicked => { root.send-gcode("M104 S150"); } }
-                                    ModernButton { label: "Home All (G28)"; variant: "secondary"; enabled: !root.is-printing; pad-x: 12px; pad-y: 6px; clicked => { root.send-gcode("G28"); root.step = 1; } }
+                                    ModernButton { label: "Home All"; variant: "secondary"; enabled: !root.is-printing; pad-x: 12px; pad-y: 6px; clicked => { root.send-gcode("G28"); root.step = 1; } }
                                     ModernButton { label: "Next ›"; variant: "primary"; pad-x: 12px; pad-y: 6px; clicked => { root.step = 1; } }
                                     Rectangle { horizontal-stretch: 1; }
                                 }
@@ -983,13 +1185,13 @@ export component ProbeCalibrationStudio inherits SurfaceCard {
                                 spacing: 8px;
                                 Text { text: "Step 2 · Run Nozzle Tap Calibration"; font-size: 13.5px; font-weight: 700; color: Theme.text; }
                                 Text {
-                                    text: "Runs your probe's native tap calibration command (" + probe-tap-cmd + ") to measure true nozzle-to-bed contact.";
+                                    text: "Measures true nozzle-to-bed contact using your probe's native tap calibration routine.";
                                     font-size: 11.5px; color: Theme.text-muted; wrap: word-wrap;
                                 }
                                 HorizontalLayout {
                                     spacing: 8px;
                                     ModernButton {
-                                        label: "Run " + probe-tap-cmd;
+                                        label: "Start Tap Calibration";
                                         variant: "primary";
                                         enabled: !root.is-printing && root.probe-tap-cmd != "";
                                         pad-x: 14px; pad-y: 6px;
@@ -1035,8 +1237,8 @@ export component ProbeCalibrationStudio inherits SurfaceCard {
                                 }
                                 HorizontalLayout {
                                     spacing: 8px;
-                                    ModernButton { label: "Save Config & Restart"; variant: "primary"; enabled: !root.is-printing; pad-x: 14px; pad-y: 6px; clicked => { root.request-save-config(); } }
-                                    ModernButton { label: "Restart Wizard"; variant: "secondary"; pad-x: 12px; pad-y: 6px; clicked => { root.step = 0; } }
+                                    ModernButton { label: "Save & Restart"; variant: "primary"; enabled: !root.is-printing; pad-x: 14px; pad-y: 6px; clicked => { root.request-save-config(); } }
+                                    ModernButton { label: "Start Over"; variant: "secondary"; pad-x: 12px; pad-y: 6px; clicked => { root.step = 0; } }
                                     Rectangle { horizontal-stretch: 1; }
                                 }
                             }

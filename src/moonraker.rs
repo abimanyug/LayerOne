@@ -1439,10 +1439,8 @@ fn detect_probe_info(objs: &[Value]) -> ProbeInfo {
         } else {
             info.kind = "eddy".into();
             info.label = format!("Eddy Current ({chip})");
-            if has_tap_macro {
-                info.supports_tap = true;
-                info.tap_cmd = "PROBE_CALIBRATE".into();
-            }
+            info.supports_tap = true;
+            info.tap_cmd = "PROBE_EDDY_CURRENT_TAP_CALIBRATE".into();
         }
         info.supports_rapid_scan = true;
     } else if names.contains(&"beacon") {
@@ -2544,4 +2542,29 @@ fn resolve_cam_url(base_url: &str, raw: &str) -> String {
         trimmed.trim_start_matches('/')
     )
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn detect_stock_klipper_eddy_probe_supports_native_tap() {
+        let objs = vec![
+            json!("probe"),
+            json!("manual_probe"),
+            json!("probe_eddy_current btt_eddy"),
+            json!("temperature_probe btt_eddy"),
+        ];
+        let info = detect_probe_info(&objs);
+        assert!(info.present);
+        assert_eq!(info.kind, "eddy");
+        assert_eq!(info.chip_name, "btt_eddy");
+        assert!(info.has_temp_probe);
+        assert_eq!(info.temp_probe_name, "btt_eddy");
+        assert!(info.supports_rapid_scan);
+        assert!(info.supports_tap);
+        assert_eq!(info.tap_cmd, "PROBE_EDDY_CURRENT_TAP_CALIBRATE");
+    }
+}
+
 
