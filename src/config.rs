@@ -47,6 +47,11 @@ pub enum ColorScheme {
     Nord,
     Amber,
     Emerald,
+    Dracula,
+    TokyoNight,
+    Sunset,
+    Catppuccin,
+    Slate,
 }
 
 impl Default for ColorScheme {
@@ -63,6 +68,11 @@ impl ColorScheme {
             Self::Nord => 2,
             Self::Amber => 3,
             Self::Emerald => 4,
+            Self::Dracula => 5,
+            Self::TokyoNight => 6,
+            Self::Sunset => 7,
+            Self::Catppuccin => 8,
+            Self::Slate => 9,
         }
     }
 
@@ -72,6 +82,11 @@ impl ColorScheme {
             2 => Self::Nord,
             3 => Self::Amber,
             4 => Self::Emerald,
+            5 => Self::Dracula,
+            6 => Self::TokyoNight,
+            7 => Self::Sunset,
+            8 => Self::Catppuccin,
+            9 => Self::Slate,
             _ => Self::Plasma,
         }
     }
@@ -82,10 +97,15 @@ impl ColorScheme {
         if is_dark {
             match self {
                 Self::Plasma => kde_accent,
-                Self::Voron => [239, 68, 68],    // Voron Stealth Crimson
-                Self::Nord => [136, 192, 208],   // Nord Frost Cyan
-                Self::Amber => [245, 158, 11],   // CNC Phosphor Amber
-                Self::Emerald => [16, 185, 129], // Cyber Lab Emerald
+                Self::Voron => [239, 68, 68],      // Voron Stealth Crimson
+                Self::Nord => [136, 192, 208],     // Nord Frost Cyan
+                Self::Amber => [245, 158, 11],     // CNC Phosphor Amber
+                Self::Emerald => [16, 185, 129],   // Cyber Lab Emerald
+                Self::Dracula => [189, 147, 249],  // Dracula Violet
+                Self::TokyoNight => [122, 162, 247], // Tokyo Night Indigo
+                Self::Sunset => [251, 113, 133],   // Warm Sunset Coral
+                Self::Catppuccin => [203, 166, 247], // Catppuccin Mocha Mauve
+                Self::Slate => [148, 163, 184],    // Monochrome Graphite Slate
             }
         } else {
             match self {
@@ -106,6 +126,11 @@ impl ColorScheme {
                 Self::Nord => [46, 111, 133],
                 Self::Amber => [180, 83, 9],
                 Self::Emerald => [5, 150, 105],
+                Self::Dracula => [124, 58, 237],
+                Self::TokyoNight => [59, 91, 219],
+                Self::Sunset => [225, 29, 72],
+                Self::Catppuccin => [136, 57, 239],
+                Self::Slate => [71, 85, 105],
             }
         }
     }

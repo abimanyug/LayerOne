@@ -1,5 +1,5 @@
 import { ScrollView } from "std-widgets.slint";
-import { Theme, HistoryJobItem, UpdateItem, ConfigTreeItem, ConfigCodeLine } from "theme.slint";
+import { Theme, HistoryJobItem, HistoryChartBar, UpdateItem, ConfigTreeItem, ConfigCodeLine } from "theme.slint";
 import { SurfaceCard, Well, SegmentedTrack, SegBtn, ModernButton, ModernProgress, StatusPill, SectionTitle } from "components.slint";
 import { ConfigEditorView } from "config_editor.slint";
 
@@ -20,11 +20,21 @@ export component MachinePageView inherits Rectangle {
     in property <[string]> server-warnings: [];
     in property <[string]> available-services: ["klipper", "moonraker", "crowsnest"];
 
-    // Print History
+    // Print History & Analytics
     in property <string> total-jobs-str: "0";
     in property <string> total-hours-str: "0h";
     in property <string> total-filament-str: "0 m";
     in property <string> success-rate-str: "--";
+    in property <float> hist-completed-frac: 0.0;
+    in property <float> hist-cancelled-frac: 0.0;
+    in property <float> hist-error-frac: 0.0;
+    in property <int> hist-completed-cnt: 0;
+    in property <int> hist-cancelled-cnt: 0;
+    in property <int> hist-error-cnt: 0;
+    in property <string> hist-avg-time-str: "--";
+    in property <string> hist-longest-str: "--";
+    in property <string> hist-filament-kg-str: "";
+    in property <[HistoryChartBar]> hist-bars: [];
     in property <[HistoryJobItem]> history-jobs: [];
 
     // Config File Editor
@@ -308,7 +318,7 @@ export component MachinePageView inherits Rectangle {
             }
         }
 
-        // 2. Print History & Lifetime Stats
+        // 2. Print History & Visual Analytics
         SurfaceCard {
             VerticalLayout {
                 padding: 16px;
@@ -316,12 +326,160 @@ export component MachinePageView inherits Rectangle {
 
                 HorizontalLayout {
                     spacing: 10px;
-                    SectionTitle { text: "PRINT HISTORY"; vertical-alignment: center; }
+                    SectionTitle { text: "PRINT HISTORY & ANALYTICS"; vertical-alignment: center; }
                     Rectangle { horizontal-stretch: 1; }
                     StatusPill { horizontal-stretch: 0; label: total-jobs-str + " JOBS"; tint: Theme.accent; }
                     StatusPill { horizontal-stretch: 0; label: success-rate-str + " SUCCESS"; tint: Theme.positive; }
-                    StatusPill { horizontal-stretch: 0; label: total-hours-str + " PRINTED"; tint: Theme.positive; }
-                    StatusPill { horizontal-stretch: 0; label: total-filament-str + " FILAMENT"; tint: Theme.bed; }
+                }
+
+                // 4 KPI Summary Tiles
+                if history-jobs.length > 0: HorizontalLayout {
+                    spacing: 10px;
+                    for kpi in [
+                        { label: "SUCCESS RATE", val: root.success-rate-str, sub: root.hist-completed-cnt + " ok · " + root.hist-cancelled-cnt + " cancel · " + root.hist-error-cnt + " err", c: Theme.positive },
+                        { label: "TOTAL PRINT TIME", val: root.total-hours-str, sub: "Avg " + root.hist-avg-time-str + " / print", c: Theme.accent },
+                        { label: "FILAMENT USED", val: root.total-filament-str, sub: root.hist-filament-kg-str, c: Theme.bed },
+                        { label: "LONGEST PRINT", val: root.hist-longest-str, sub: "Recent " + root.history-jobs.length + " recorded jobs", c: Theme.extruder },
+                    ]: Rectangle {
+                        horizontal-stretch: 1;
+                        min-width: 0px;
+                        preferred-width: 0px;
+                        height: 60px;
+                        border-radius: 10px;
+                        background: Theme.card-elevated;
+                        border-width: 1px;
+                        border-color: Theme.border;
+                        VerticalLayout {
+                            padding-left: 12px; padding-right: 12px;
+                            alignment: center;
+                            spacing: 2px;
+                            Text { text: kpi.label; font-size: 9.5px; font-weight: 700; letter-spacing: 0.5px; color: Theme.text-muted; }
+                            Text { text: kpi.val; font-size: 16px; font-weight: 800; font-family: "monospace"; color: kpi.c; }
+                            if kpi.sub != "": Text { text: kpi.sub; font-size: 10px; color: Theme.text-dim; overflow: elide; }
+                        }
+                    }
+                }
+
+                // 2-Column Visual Charts: Outcome Breakdown + Recent Print Durations Bar Chart
+                if history-jobs.length > 0: HorizontalLayout {
+                    spacing: 12px;
+
+                    // Left: Outcome Breakdown Stacked Bar + Legend
+                    Well {
+                        horizontal-stretch: 2;
+                        min-width: 0px;
+                        preferred-width: 0px;
+                        height: 132px;
+                        VerticalLayout {
+                            padding: 12px;
+                            spacing: 10px;
+                            Text { text: "OUTCOME BREAKDOWN"; font-size: 10px; font-weight: 700; letter-spacing: 0.6px; color: Theme.text-muted; }
+
+                            // Proportional Stacked Bar
+                            Rectangle {
+                                height: 18px;
+                                border-radius: 9px;
+                                background: Theme.card-elevated;
+                                clip: true;
+                                Rectangle {
+                                    x: 0px; y: 0px;
+                                    width: parent.width * root.hist-completed-frac;
+                                    height: parent.height;
+                                    background: Theme.positive;
+                                }
+                                Rectangle {
+                                    x: parent.width * root.hist-completed-frac;
+                                    y: 0px;
+                                    width: parent.width * root.hist-cancelled-frac;
+                                    height: parent.height;
+                                    background: Theme.warning;
+                                }
+                                Rectangle {
+                                    x: parent.width * (root.hist-completed-frac + root.hist-cancelled-frac);
+                                    y: 0px;
+                                    width: parent.width * root.hist-error-frac;
+                                    height: parent.height;
+                                    background: Theme.danger;
+                                }
+                            }
+
+                            // Legend Rows
+                            VerticalLayout {
+                                spacing: 4px;
+                                for row in [
+                                    { label: "Completed", cnt: root.hist-completed-cnt, pct: Math.round(root.hist-completed-frac * 100), c: Theme.positive },
+                                    { label: "Cancelled", cnt: root.hist-cancelled-cnt, pct: Math.round(root.hist-cancelled-frac * 100), c: Theme.warning },
+                                    { label: "Failed / Error", cnt: root.hist-error-cnt, pct: Math.round(root.hist-error-frac * 100), c: Theme.danger },
+                                ]: HorizontalLayout {
+                                    spacing: 6px;
+                                    Rectangle {
+                                        width: 8px; height: 8px; border-radius: 4px;
+                                        y: (parent.height - self.height) / 2;
+                                        background: row.c;
+                                    }
+                                    Text { text: row.label; font-size: 11px; color: Theme.text; vertical-alignment: center; horizontal-stretch: 1; }
+                                    Text {
+                                        text: row.cnt + " (" + row.pct + "%)";
+                                        font-size: 11px;
+                                        font-weight: 700;
+                                        font-family: "monospace";
+                                        color: row.c;
+                                        vertical-alignment: center;
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    // Right: Recent Print Durations Bar Chart (last 12 jobs, chronological)
+                    Well {
+                        horizontal-stretch: 3;
+                        min-width: 0px;
+                        preferred-width: 0px;
+                        height: 132px;
+                        VerticalLayout {
+                            padding: 12px;
+                            spacing: 6px;
+                            HorizontalLayout {
+                                alignment: space-between;
+                                Text { text: "RECENT PRINT DURATIONS"; font-size: 10px; font-weight: 700; letter-spacing: 0.6px; color: Theme.text-muted; }
+                                Text { text: "Oldest → Newest"; font-size: 9.5px; color: Theme.text-dim; }
+                            }
+                            HorizontalLayout {
+                                vertical-stretch: 1;
+                                spacing: 6px;
+                                for bar in hist-bars: VerticalLayout {
+                                    horizontal-stretch: 1;
+                                    min-width: 0px;
+                                    preferred-width: 0px;
+                                    alignment: end;
+                                    spacing: 2px;
+                                    Text {
+                                        text: bar.duration-str;
+                                        font-size: 8.5px;
+                                        font-family: "monospace";
+                                        color: Theme.text-muted;
+                                        horizontal-alignment: center;
+                                        overflow: elide;
+                                    }
+                                    Rectangle {
+                                        height: max(6px, 56px * bar.norm-h);
+                                        border-radius: 4px;
+                                        background: bar.status == 0 ? Theme.positive
+                                            : (bar.status == 1 ? Theme.warning : Theme.danger);
+                                        animate height { duration: 220ms; easing: ease-out; }
+                                    }
+                                    Text {
+                                        text: bar.label;
+                                        font-size: 8.5px;
+                                        color: Theme.text-dim;
+                                        horizontal-alignment: center;
+                                        overflow: elide;
+                                    }
+                                }
+                            }
+                        }
+                    }
                 }
 
                 if history-jobs.length == 0: Well {

@@ -120,6 +120,8 @@ export component ProbeCalibrationStudio inherits SurfaceCard {
     in-out property <int> mode: 0;
     in-out property <int> step: 0; // 0..=3
     in-out property <bool> bltouch-pin-down: false;
+    in-out property <int> drift-target: 56;
+    in-out property <int> drift-step: 4;
 
     callback send-gcode(string);
     callback request-save-config();
@@ -195,17 +197,11 @@ export component ProbeCalibrationStudio inherits SurfaceCard {
                 HorizontalLayout {
                     padding: 3px;
                     spacing: 2px;
-                    SegBtn {
+                    if probe-kind != "eddy" && probe-kind != "eddy_ng": SegBtn {
                         label: "Z-Offset";
                         active: root.mode == 0;
                         pad-x: 9px; pad-y: 2px; font-sz: 11px;
                         clicked => { root.mode = 0; root.step = 0; }
-                    }
-                    SegBtn {
-                        label: "Accuracy";
-                        active: root.mode == 1;
-                        pad-x: 9px; pad-y: 2px; font-sz: 11px;
-                        clicked => { root.mode = 1; root.step = 0; }
                     }
                     if probe-kind == "eddy" || probe-kind == "eddy_ng": SegBtn {
                         label: "Eddy Wizard";
@@ -218,6 +214,12 @@ export component ProbeCalibrationStudio inherits SurfaceCard {
                         active: root.mode == 3;
                         pad-x: 9px; pad-y: 2px; font-sz: 11px;
                         clicked => { root.mode = 3; root.step = 0; }
+                    }
+                    SegBtn {
+                        label: "Accuracy";
+                        active: root.mode == 1;
+                        pad-x: 9px; pad-y: 2px; font-sz: 11px;
+                        clicked => { root.mode = 1; root.step = 0; }
                     }
                     if probe-kind == "bltouch": SegBtn {
                         label: "BLTouch";
@@ -345,7 +347,7 @@ export component ProbeCalibrationStudio inherits SurfaceCard {
                             width: 7px; height: 7px; border-radius: 3.5px;
                             y: (parent.height - self.height) / 2;
                             background: manual-probe-active ? Theme.warning
-                                : probe-triggered ? Theme.positive
+                                : (probe-triggered || probe-kind == "eddy" || probe-kind == "eddy_ng") ? Theme.positive
                                 : Theme.accent;
                         }
                         Text {
@@ -853,8 +855,8 @@ export component ProbeCalibrationStudio inherits SurfaceCard {
                     HorizontalLayout {
                         spacing: 6px;
                         StepDot { num: 1; title: "Drive Current"; active: root.step == 0; done: root.step > 0; clicked => { root.step = 0; } }
-                        StepDot { num: 2; title: "Height Map"; active: root.step == 1; done: root.step > 1; clicked => { root.step = 1; } }
-                        StepDot { num: 3; title: "Paper / Drift"; active: root.step == 2; done: root.step > 2; clicked => { root.step = 2; } }
+                        StepDot { num: 2; title: "Height Curve"; active: root.step == 1; done: root.step > 1; clicked => { root.step = 1; } }
+                        StepDot { num: 3; title: "Thermal Drift"; active: root.step == 2; done: root.step > 2; clicked => { root.step = 2; } }
                         StepDot { num: 4; title: "Save"; active: root.step == 3; done: false; clicked => { root.step = 3; } }
                     }
 
@@ -949,7 +951,7 @@ export component ProbeCalibrationStudio inherits SurfaceCard {
                                 spacing: 8px;
                                 Text {
                                     text: manual-probe-active ? "Step 3 · Complete Paper Test & Accept"
-                                        : (probe-drift-active ? "Step 3 · Thermal Drift Running (" + probe-coil-temp-str + " → 56°C)"
+                                        : (probe-drift-active ? "Step 3 · Thermal Drift Running (" + probe-coil-temp-str + " → " + root.drift-target + "°C)"
                                         : "Step 3 · Thermal Drift Calibration (Optional)");
                                     font-size: 13.5px; font-weight: 700; color: Theme.text;
                                 }
@@ -993,8 +995,48 @@ export component ProbeCalibrationStudio inherits SurfaceCard {
                                     Rectangle { horizontal-stretch: 1; }
                                 }
                                 if !manual-probe-active && probe-has-temp-probe && !probe-drift-active: Text {
-                                    text: "Start with a cold bed and clean nozzle (after saving Step 2). Auto Drift (Tap) runs completely hands-free; Manual Drift prompts a paper test every 4°C up to 56°C.";
-                                    font-size: 11.5px; color: Theme.text-muted; wrap: word-wrap;
+                                    text: probe-coil-temp > 35.0
+                                        ? ("Coil is currently warm (" + probe-coil-temp-str + ") — let bed & coil cool below 35°C for the widest drift calibration range.")
+                                        : ("Start with a cold bed and clean nozzle (after saving Step 2). Auto Drift (Tap) runs hands-free; Manual Drift prompts a paper test every " + root.drift-step + "°C up to " + root.drift-target + "°C.");
+                                    font-size: 11.5px;
+                                    color: probe-coil-temp > 35.0 ? Theme.warning : Theme.text-muted;
+                                    wrap: word-wrap;
+                                }
+                                if !manual-probe-active && probe-has-temp-probe && !probe-drift-active: HorizontalLayout {
+                                    spacing: 10px;
+                                    HorizontalLayout {
+                                        spacing: 5px;
+                                        Text { text: "Target"; font-size: 11px; color: Theme.text-muted; vertical-alignment: center; }
+                                        SegmentedTrack {
+                                            height: 24px;
+                                            HorizontalLayout {
+                                                padding: 2px; spacing: 2px;
+                                                for t in [56, 65, 75, 80]: SegBtn {
+                                                    label: t + "°";
+                                                    active: root.drift-target == t;
+                                                    pad-x: 6px; pad-y: 1px; font-sz: 10px;
+                                                    clicked => { root.drift-target = t; }
+                                                }
+                                            }
+                                        }
+                                    }
+                                    HorizontalLayout {
+                                        spacing: 5px;
+                                        Text { text: "Step"; font-size: 11px; color: Theme.text-muted; vertical-alignment: center; }
+                                        SegmentedTrack {
+                                            height: 24px;
+                                            HorizontalLayout {
+                                                padding: 2px; spacing: 2px;
+                                                for s in [2, 4]: SegBtn {
+                                                    label: s + "°C";
+                                                    active: root.drift-step == s;
+                                                    pad-x: 6px; pad-y: 1px; font-sz: 10px;
+                                                    clicked => { root.drift-step = s; }
+                                                }
+                                            }
+                                        }
+                                    }
+                                    Rectangle { horizontal-stretch: 1; }
                                 }
                                 if !manual-probe-active && probe-has-temp-probe && !probe-drift-active: HorizontalLayout {
                                     spacing: 7px;
@@ -1003,14 +1045,14 @@ export component ProbeCalibrationStudio inherits SurfaceCard {
                                         variant: "primary";
                                         enabled: !root.is-printing && !root.probe-cal-busy;
                                         pad-x: 12px; pad-y: 6px;
-                                        clicked => { root.probe-cal-action("eddy_drift_tap"); }
+                                        clicked => { root.probe-cal-action("eddy_drift_tap:" + root.drift-target + ":" + root.drift-step); }
                                     }
                                     ModernButton {
                                         label: "Start Manual Drift";
                                         variant: probe-kind == "eddy" ? "secondary" : "primary";
                                         enabled: !root.is-printing && !root.probe-cal-busy;
                                         pad-x: 11px; pad-y: 6px;
-                                        clicked => { root.probe-cal-action("eddy_drift_manual"); }
+                                        clicked => { root.probe-cal-action("eddy_drift_manual:" + root.drift-target + ":" + root.drift-step); }
                                     }
                                     ModernButton { label: "Skip to Save ›"; variant: "secondary"; pad-x: 10px; pad-y: 6px; clicked => { root.step = 3; } }
                                     Rectangle { horizontal-stretch: 1; }

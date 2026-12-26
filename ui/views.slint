@@ -561,7 +561,7 @@ export component MmuPageView inherits ScrollView {
                         ModernButton { label: "Apply"; variant: "tinted"; tint: Theme.positive; enabled: root.can-send; pad-x: 10px; pad-y: 4px; font-sz: 10.5px; clicked => { root.apply-ttg(); } }
                     }
                     Text {
-                        text: "Click any tool pill to cycle its mapped physical gate.";
+                        text: "Click any tool pill to cycle its mapped spool.";
                         font-size: 11px;
                         color: Theme.text-muted;
                     }
@@ -569,7 +569,7 @@ export component MmuPageView inherits ScrollView {
                         spacing: 6px;
                         for item in ttg-map: ModernButton {
                             horizontal-stretch: 1;
-                            label: "T" + item.tool + " → G" + item.gate;
+                            label: "T" + item.tool + " → T" + item.gate;
                             variant: "tinted";
                             tint: item.color;
                             enabled: root.can-send;
@@ -586,7 +586,7 @@ export component MmuPageView inherits ScrollView {
                             alignment: start;
                             for item in ttg-map: ModernButton {
                                 width: 78px;
-                                label: "T" + item.tool + " → G" + item.gate;
+                                label: "T" + item.tool + " → T" + item.gate;
                                 variant: "tinted";
                                 tint: item.color;
                                 enabled: root.can-send;
@@ -688,7 +688,7 @@ export component MacrosPageView inherits ScrollView {
                         HorizontalLayout {
                             spacing: 8px;
                             ModernButton { horizontal-stretch: 1; label: "Retract"; variant: "secondary"; enabled: root.can-extrude && !root.is-printing; clicked => { root.extrude(-root.extrude-len); } }
-                            ModernButton { horizontal-stretch: 1; label: "Extrude"; variant: "primary"; enabled: root.can-extrude && !root.is-printing; clicked => { root.extrude(root.extrude-len); } }
+                            ModernButton { horizontal-stretch: 1; label: "Extrude"; variant: "secondary"; enabled: root.can-extrude && !root.is-printing; clicked => { root.extrude(root.extrude-len); } }
                         }
                     }
                 }
@@ -1259,17 +1259,28 @@ export component SettingsPageView inherits ScrollView {
                 VerticalLayout {
                     spacing: 8px;
                     Text { text: "Color Scheme"; font-size: 13px; color: Theme.text; }
-                    HorizontalLayout {
-                        spacing: 8px;
-                        for cs in [
+                    for row in [
+                        [
                             { idx: 0, name: "Plasma", sub: "System Accent", bg: #141923, acc: #38b6f5 },
                             { idx: 1, name: "Voron", sub: "Stealth Crimson", bg: #191214, acc: #ef4444 },
                             { idx: 2, name: "Nord", sub: "Arctic Slate", bg: #242b39, acc: #88c0d0 },
                             { idx: 3, name: "Amber", sub: "CNC Terminal", bg: #19150f, acc: #f59e0b },
                             { idx: 4, name: "Emerald", sub: "Cyber Lab", bg: #0f1d18, acc: #10b981 },
-                        ]: Rectangle {
+                        ],
+                        [
+                            { idx: 5, name: "Dracula", sub: "Midnight Violet", bg: #1d182e, acc: #bd93f9 },
+                            { idx: 6, name: "Tokyo Night", sub: "Neon Indigo", bg: #171c2e, acc: #7aa2f7 },
+                            { idx: 7, name: "Sunset", sub: "Warm Coral", bg: #1d1315, acc: #fb7185 },
+                            { idx: 8, name: "Catppuccin", sub: "Mocha Mauve", bg: #1e1e2e, acc: #cba6f7 },
+                            { idx: 9, name: "Slate", sub: "Graphite Mono", bg: #1a1c21, acc: #94a3b8 },
+                        ],
+                    ]: HorizontalLayout {
+                        spacing: 8px;
+                        for cs in row: Rectangle {
                             horizontal-stretch: 1;
-                            height: 62px;
+                            min-width: 0px;
+                            preferred-width: 0px;
+                            height: 60px;
                             border-radius: 10px;
                             background: root.color-scheme == cs.idx
                                 ? cs.acc.with-alpha(0.16)
@@ -1293,6 +1304,7 @@ export component SettingsPageView inherits ScrollView {
                                 }
                                 VerticalLayout {
                                     horizontal-stretch: 1;
+                                    min-width: 0px;
                                     alignment: center;
                                     spacing: 1px;
                                     Text { text: cs.name; font-size: 12.5px; font-weight: 700; color: Theme.text; overflow: elide; }

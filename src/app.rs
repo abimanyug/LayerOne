@@ -1404,17 +1404,38 @@ impl Controller {
             self.mesh_dirty = false;
         }
 
-        // Visual Screws Tilt
+        // Visual Screws Tilt + tolerance check for iterative retry loop
+        let mut max_screw_mins: u32 = 0;
+        let mut max_screw_str = String::new();
         let sc_items: Vec<ScrewTiltItem> = st
             .screws_tilt
             .iter()
-            .map(|s| ScrewTiltItem {
-                name: s.name.clone().into(),
-                is_base: s.is_base,
-                direction: s.direction.clone().into(),
-                amount: s.amount.clone().into(),
+            .map(|s| {
+                let mins = parse_screw_minutes(&s.amount);
+                let in_tol = s.is_base || mins <= 2;
+                if !s.is_base && mins >= max_screw_mins {
+                    max_screw_mins = mins;
+                    max_screw_str = s.amount.clone();
+                }
+                ScrewTiltItem {
+                    name: s.name.clone().into(),
+                    is_base: s.is_base,
+                    direction: s.direction.clone().into(),
+                    amount: s.amount.clone().into(),
+                    in_tolerance: in_tol,
+                }
             })
             .collect();
+        let leveled = !sc_items.is_empty() && max_screw_mins <= 2;
+        let sc_summary = if sc_items.is_empty() {
+            String::new()
+        } else if leveled {
+            "Bed level! All screws within 00:02 tolerance.".to_string()
+        } else {
+            format!("Adjust knobs above (max {max_screw_str}), then click Retry Calibration.")
+        };
+        win.set_screws_tilt_leveled(leveled);
+        win.set_screws_tilt_summary(sc_summary.into());
         set_model_if_changed(win.get_screws_tilt_items(), sc_items, |m| win.set_screws_tilt_items(m));
 
         // Exclude Object
@@ -1512,21 +1533,100 @@ impl Controller {
 
         win.set_total_jobs_str(st.history_totals.total_jobs.to_string().into());
         win.set_total_hours_str(format!("{:.1}h", st.history_totals.total_print_time / 3600.0).into());
-        win.set_total_filament_str(
-            format!("{:.0} m", st.history_totals.total_filament_mm / 1000.0).into(),
-        );
-        let success_str = if st.history_jobs.is_empty() {
-            "--".to_string()
+        let total_m = st.history_totals.total_filament_mm / 1000.0;
+        win.set_total_filament_str(format!("{total_m:.0} m").into());
+        // Approx 1.75mm PLA/PETG ~2.98 g/m
+        let est_kg = (total_m * 2.98) / 1000.0;
+        win.set_hist_filament_kg_str(if est_kg >= 0.05 {
+            format!("≈ {est_kg:.2} kg (1.75 mm)")
         } else {
-            let ok_cnt = st
-                .history_jobs
-                .iter()
-                .filter(|j| j.status.eq_ignore_ascii_case("completed"))
-                .count();
-            let pct = ((ok_cnt as f64 / st.history_jobs.len() as f64) * 100.0).round() as u32;
-            format!("{pct}%")
+            String::new()
+        }
+        .into());
+        let (ok_cnt, cancel_cnt, err_cnt, success_str) = if st.history_jobs.is_empty() {
+            (0usize, 0usize, 0usize, "--".to_string())
+        } else {
+            let mut ok = 0usize;
+            let mut cancel = 0usize;
+            let mut err = 0usize;
+            for j in &st.history_jobs {
+                let s = j.status.to_lowercase();
+                if s == "completed" {
+                    ok += 1;
+                } else if s == "cancelled" || s == "canceled" {
+                    cancel += 1;
+                } else {
+                    err += 1;
+                }
+            }
+            let pct = ((ok as f64 / st.history_jobs.len() as f64) * 100.0).round() as u32;
+            (ok, cancel, err, format!("{pct}%"))
         };
+        let total_recent = st.history_jobs.len().max(1) as f32;
         win.set_success_rate_str(success_str.into());
+        win.set_hist_completed_cnt(ok_cnt as i32);
+        win.set_hist_cancelled_cnt(cancel_cnt as i32);
+        win.set_hist_error_cnt(err_cnt as i32);
+        win.set_hist_completed_frac(if st.history_jobs.is_empty() { 0.0 } else { ok_cnt as f32 / total_recent });
+        win.set_hist_cancelled_frac(if st.history_jobs.is_empty() { 0.0 } else { cancel_cnt as f32 / total_recent });
+        win.set_hist_error_frac(if st.history_jobs.is_empty() { 0.0 } else { err_cnt as f32 / total_recent });
+
+        let avg_secs = if st.history_totals.total_jobs > 0 {
+            st.history_totals.total_print_time / st.history_totals.total_jobs as f64
+        } else if !st.history_jobs.is_empty() {
+            st.history_jobs.iter().map(|j| j.print_duration).sum::<f64>() / st.history_jobs.len() as f64
+        } else {
+            0.0
+        };
+        let longest_secs = st
+            .history_jobs
+            .iter()
+            .map(|j| j.print_duration)
+            .fold(0.0f64, f64::max);
+        win.set_hist_avg_time_str(if avg_secs > 1.0 { format_duration(avg_secs) } else { "--".into() }.into());
+        win.set_hist_longest_str(if longest_secs > 1.0 { format_duration(longest_secs) } else { "--".into() }.into());
+
+        // Recent 12 jobs chronological bar chart (oldest -> newest)
+        let recent_slice: Vec<&crate::state::HistoryJob> = st.history_jobs.iter().take(12).rev().collect();
+        let max_bar_dur = recent_slice
+            .iter()
+            .map(|j| j.print_duration)
+            .fold(60.0f64, f64::max);
+        let bars: Vec<HistoryChartBar> = recent_slice
+            .iter()
+            .enumerate()
+            .map(|(idx, j)| {
+                let s = j.status.to_lowercase();
+                let status_code = if s == "completed" {
+                    0
+                } else if s == "cancelled" || s == "canceled" {
+                    1
+                } else {
+                    2
+                };
+                let short_dur = if j.print_duration >= 3600.0 {
+                    format!("{:.1}h", j.print_duration / 3600.0)
+                } else {
+                    format!("{}m", (j.print_duration / 60.0).round() as u64)
+                };
+                let lbl = if j.start_time > 0.0 {
+                    Local
+                        .timestamp_opt(j.start_time as i64, 0)
+                        .single()
+                        .map(|dt| dt.format("%m/%d").to_string())
+                        .unwrap_or_else(|| format!("#{}", idx + 1))
+                } else {
+                    format!("#{}", idx + 1)
+                };
+                HistoryChartBar {
+                    label: lbl.into(),
+                    duration_str: short_dur.into(),
+                    norm_h: (j.print_duration / max_bar_dur).clamp(0.06, 1.0) as f32,
+                    status: status_code,
+                }
+            })
+            .collect();
+        set_model_if_changed(win.get_hist_bars(), bars, |m| win.set_hist_bars(m));
         let hist_items: Vec<HistoryJobItem> = st
             .history_jobs
             .iter()
@@ -1725,7 +1825,9 @@ impl Controller {
                                         self.probe_cal_status = "Eddy Z-height curve calibrated via Tap! Click Save & Restart.".into();
                                         advance_to = Some(3);
                                     }
-                                    "eddy_drift_tap" | "eddy_drift_manual" => {
+                                    _ if action_id.starts_with("eddy_drift_tap")
+                                        || action_id.starts_with("eddy_drift_manual") =>
+                                    {
                                         if self.probe_drift_active {
                                             self.probe_cal_status = "Thermal drift calibration running — wait for samples or use Finish Early.".into();
                                         }
@@ -1753,10 +1855,9 @@ impl Controller {
                                 let msg = error.unwrap_or_else(|| "Calibration command failed".into());
                                 self.probe_cal_kind = 3;
                                 self.probe_cal_status = format!("Failed: {msg}");
-                                if matches!(
-                                    action_id.as_str(),
-                                    "eddy_drift_tap" | "eddy_drift_manual"
-                                ) {
+                                if action_id.starts_with("eddy_drift_tap")
+                                    || action_id.starts_with("eddy_drift_manual")
+                                {
                                     self.probe_drift_active = false;
                                 }
                             }
@@ -4002,19 +4103,27 @@ pub fn run(setup_flag: bool, url_override: Option<String>) -> Result<(), slint::
                         true,
                     )
                 }
-                "eddy_drift_tap" => {
+                _ if act.starts_with("eddy_drift_tap") => {
+                    let mut parts = act.split(':');
+                    let _ = parts.next();
+                    let target = parts.next().and_then(|s| s.parse::<u32>().ok()).unwrap_or(56);
+                    let step = parts.next().and_then(|s| s.parse::<u32>().ok()).unwrap_or(4);
                     ctrl.probe_drift_active = true;
                     (
-                        format!("TEMPERATURE_PROBE_CALIBRATE PROBE={temp_name} TARGET=56 STEP=4 MANUAL_METHOD=tap"),
-                        "Auto thermal drift calibration active (sampling up to 56°C via Tap)…".to_string(),
+                        format!("TEMPERATURE_PROBE_CALIBRATE PROBE={temp_name} TARGET={target} STEP={step} MANUAL_METHOD=tap"),
+                        format!("Auto thermal drift calibration active (sampling every {step}°C up to {target}°C via Tap)…"),
                         false,
                     )
                 }
-                "eddy_drift_manual" => {
+                _ if act.starts_with("eddy_drift_manual") => {
+                    let mut parts = act.split(':');
+                    let _ = parts.next();
+                    let target = parts.next().and_then(|s| s.parse::<u32>().ok()).unwrap_or(56);
+                    let step = parts.next().and_then(|s| s.parse::<u32>().ok()).unwrap_or(4);
                     ctrl.probe_drift_active = true;
                     (
-                        format!("TEMPERATURE_PROBE_CALIBRATE PROBE={temp_name} TARGET=56 STEP=4"),
-                        "Manual thermal drift active — complete paper tests as coil warms to 56°C…".to_string(),
+                        format!("TEMPERATURE_PROBE_CALIBRATE PROBE={temp_name} TARGET={target} STEP={step}"),
+                        format!("Manual thermal drift active — complete paper tests every {step}°C up to {target}°C…"),
                         false,
                     )
                 }
@@ -5330,6 +5439,14 @@ pub fn parse_screws_tilt_line(line: &str) -> Option<ScrewTiltEntry> {
         }
     }
     None
+}
+
+/// Parses a Klipper screw turn amount like `"00:05"` or `"01:15"` into total clock minutes.
+fn parse_screw_minutes(amount: &str) -> u32 {
+    let mut parts = amount.trim().split(':');
+    let h = parts.next().and_then(|s| s.parse::<u32>().ok()).unwrap_or(0);
+    let m = parts.next().and_then(|s| s.parse::<u32>().ok()).unwrap_or(0);
+    h.saturating_mul(60).saturating_add(m)
 }
 
 /// Parses native Klipper `screws_tilt_adjust` status object (`{ results: { screw1: { sign, adjust, is_base, z } } }`).

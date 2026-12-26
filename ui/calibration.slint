@@ -144,6 +144,8 @@ export component CalibrationPageView inherits ScrollView {
 
     // Visual Screws Tilt
     in property <[ScrewTiltItem]> screws-tilt: [];
+    in property <bool> screws-tilt-leveled: false;
+    in property <string> screws-tilt-summary: "";
 
     // Exclude Object
     in property <[ExcludeObjectItem]> exclude-objects: [];
@@ -657,10 +659,20 @@ export component CalibrationPageView inherits ScrollView {
 
                     HorizontalLayout {
                         alignment: space-between;
-                        SectionTitle { text: "SCREWS TILT CALCULATE"; vertical-alignment: center; }
+                        HorizontalLayout {
+                            spacing: 8px;
+                            SectionTitle { text: "SCREWS TILT CALCULATE"; vertical-alignment: center; }
+                            if screws-tilt.length > 0: StatusPill {
+                                horizontal-stretch: 0;
+                                height: 22px;
+                                label: screws-tilt-leveled ? "✓ BED LEVEL" : "ADJUST NEEDED";
+                                tint: screws-tilt-leveled ? Theme.positive : Theme.warning;
+                                y: (parent.height - self.height) / 2;
+                            }
+                        }
                         ModernButton {
-                            label: "Run Screws Tilt";
-                            variant: "tinted";
+                            label: screws-tilt.length > 0 ? "Re-Check Screws" : "Run Screws Tilt";
+                            variant: (screws-tilt.length > 0 && !screws-tilt-leveled) ? "primary" : "tinted";
                             tint: Theme.accent;
                             enabled: !root.is-printing;
                             pad-y: 5px;
@@ -727,7 +739,7 @@ export component CalibrationPageView inherits ScrollView {
                         border-radius: 10px;
                         background: Theme.card-elevated;
                         border-width: 1px;
-                        border-color: sc.is-base ? Theme.positive.with-alpha(0.35) : Theme.border;
+                        border-color: (sc.is-base || sc.in-tolerance) ? Theme.positive.with-alpha(0.38) : Theme.border;
                         HorizontalLayout {
                             padding-left: 12px;
                             padding-right: 12px;
@@ -741,9 +753,51 @@ export component CalibrationPageView inherits ScrollView {
                             }
                             StatusPill {
                                 height: 22px;
-                                label: sc.is-base ? "BASE" : ((sc.direction == "CW" ? "↻ CW " : "↺ CCW ") + sc.amount);
-                                tint: sc.is-base ? Theme.positive : (sc.direction == "CW" ? Theme.accent : Theme.warning);
+                                label: sc.is-base ? "BASE"
+                                    : sc.in-tolerance ? ("✓ OK (" + sc.amount + ")")
+                                    : ((sc.direction == "CW" ? "↻ CW " : "↺ CCW ") + sc.amount);
+                                tint: (sc.is-base || sc.in-tolerance) ? Theme.positive
+                                    : (sc.direction == "CW" ? Theme.accent : Theme.warning);
                                 y: (parent.height - self.height) / 2;
+                            }
+                        }
+                    }
+
+                    // Iterative retry footer once results are displayed
+                    if screws-tilt.length > 0: Rectangle {
+                        height: 42px;
+                        border-radius: 9px;
+                        background: screws-tilt-leveled ? Theme.positive.with-alpha(0.11) : Theme.warning.with-alpha(0.11);
+                        border-width: 1px;
+                        border-color: screws-tilt-leveled ? Theme.positive.with-alpha(0.38) : Theme.warning.with-alpha(0.38);
+                        HorizontalLayout {
+                            padding-left: 11px;
+                            padding-right: 9px;
+                            spacing: 8px;
+                            Text {
+                                horizontal-stretch: 1;
+                                min-width: 0px;
+                                text: screws-tilt-summary != "" ? screws-tilt-summary
+                                    : (screws-tilt-leveled
+                                        ? "All bed screws are within tolerance — bed is level!"
+                                        : "Turn knobs as shown above, then click Retry to re-measure.");
+                                font-size: 11.5px;
+                                font-weight: 600;
+                                color: screws-tilt-leveled ? Theme.positive : Theme.text;
+                                vertical-alignment: center;
+                                overflow: elide;
+                            }
+                            ModernButton {
+                                horizontal-stretch: 0;
+                                height: 26px;
+                                label: screws-tilt-leveled ? "Verify Again" : "Retry Calibration";
+                                variant: screws-tilt-leveled ? "secondary" : "primary";
+                                enabled: !root.is-printing;
+                                pad-x: 11px;
+                                pad-y: 0px;
+                                font-sz: 11px;
+                                y: (parent.height - self.height) / 2;
+                                clicked => { root.run-screws-tilt(); }
                             }
                         }
                     }

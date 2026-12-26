@@ -3,7 +3,7 @@ import {
     Theme, ExtraSensorItem, ConsoleLineItem, MmuGateItem, MmuSensorItem, ActionPromptBtn,
     GcodeFileItem, ConfigTreeItem, ConfigCodeLine, PowerDeviceItem, ProfileItem,
     TtgMapItem, ExcludeObjectItem, ScrewTiltItem, ProbeSampleItem, CalStatusItem, AxisLabelItem, OutputPinItem,
-    ExtraFanItem, HistoryJobItem, UpdateItem, FilamentSensorItem, QueuedJobItem
+    ExtraFanItem, HistoryJobItem, HistoryChartBar, UpdateItem, FilamentSensorItem, QueuedJobItem
 } from "theme.slint";
 import { SurfaceCard, SegmentedTrack, SegBtn, ModernButton, ModernInput, StatusPill } from "components.slint";
 import { SetupScreen } from "setup.slint";
@@ -16,7 +16,7 @@ export {
     Theme, ExtraSensorItem, ConsoleLineItem, MmuGateItem, MmuSensorItem, ActionPromptBtn,
     GcodeFileItem, ConfigTreeItem, ConfigCodeLine, PowerDeviceItem, ProfileItem,
     TtgMapItem, ExcludeObjectItem, ScrewTiltItem, ProbeSampleItem, CalStatusItem, AxisLabelItem, OutputPinItem,
-    ExtraFanItem, HistoryJobItem, UpdateItem, FilamentSensorItem, QueuedJobItem
+    ExtraFanItem, HistoryJobItem, HistoryChartBar, UpdateItem, FilamentSensorItem, QueuedJobItem
 }
 
 export component AppWindow inherits Window {
@@ -224,7 +224,19 @@ export component AppWindow inherits Window {
     in-out property <string> macro-search: "";
     in-out property <int> files-sort-mode: 0;
     in property <string> success-rate-str: "--";
+    in property <float> hist-completed-frac: 0.0;
+    in property <float> hist-cancelled-frac: 0.0;
+    in property <float> hist-error-frac: 0.0;
+    in property <int> hist-completed-cnt: 0;
+    in property <int> hist-cancelled-cnt: 0;
+    in property <int> hist-error-cnt: 0;
+    in property <string> hist-avg-time-str: "--";
+    in property <string> hist-longest-str: "--";
+    in property <string> hist-filament-kg-str: "";
+    in property <[HistoryChartBar]> hist-bars: [];
     in property <[ScrewTiltItem]> screws-tilt-items: [];
+    in property <bool> screws-tilt-leveled: false;
+    in property <string> screws-tilt-summary: "";
     in property <[ExcludeObjectItem]> exclude-objects: [];
     in property <image> exclude-map-image;
 
@@ -902,6 +914,8 @@ export component AppWindow inherits Window {
                 probe-drift-active: root.probe-drift-active;
                 probe-drive-done: root.probe-drive-done;
                 screws-tilt: root.screws-tilt-items;
+                screws-tilt-leveled: root.screws-tilt-leveled;
+                screws-tilt-summary: root.screws-tilt-summary;
                 exclude-objects: root.exclude-objects;
                 exclude-map-image: root.exclude-map-image;
                 send-gcode(s) => { root.send-gcode(s); }
@@ -1001,6 +1015,16 @@ export component AppWindow inherits Window {
                 total-hours-str: root.total-hours-str;
                 total-filament-str: root.total-filament-str;
                 success-rate-str: root.success-rate-str;
+                hist-completed-frac: root.hist-completed-frac;
+                hist-cancelled-frac: root.hist-cancelled-frac;
+                hist-error-frac: root.hist-error-frac;
+                hist-completed-cnt: root.hist-completed-cnt;
+                hist-cancelled-cnt: root.hist-cancelled-cnt;
+                hist-error-cnt: root.hist-error-cnt;
+                hist-avg-time-str: root.hist-avg-time-str;
+                hist-longest-str: root.hist-longest-str;
+                hist-filament-kg-str: root.hist-filament-kg-str;
+                hist-bars: root.hist-bars;
                 history-jobs: root.history-jobs;
                 config-files: root.config-files;
                 config-search <=> root.config-search;
