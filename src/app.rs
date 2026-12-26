@@ -139,8 +139,18 @@ impl Controller {
         } else {
             None
         };
-        let (img, hover) = render_heightmap_interactive(&self.state.bed_mesh, &self.hm_opts);
+        let (img, hover, labels) = render_heightmap_interactive(&self.state.bed_mesh, &self.hm_opts);
         win.set_heightmap_image(img);
+        let lbl_items: Vec<AxisLabelItem> = labels
+            .into_iter()
+            .map(|l| AxisLabelItem {
+                text: l.text.into(),
+                x_frac: l.x_frac,
+                y_frac: l.y_frac,
+                is_title: l.is_title,
+            })
+            .collect();
+        win.set_hm_axis_labels(ModelRc::new(VecModel::from(lbl_items)));
         if hover.active {
             win.set_mesh_hover_str(
                 format!(
@@ -1313,15 +1323,25 @@ impl Controller {
                 .into(),
             );
 
-            let abs_max = active_mat
-                .iter()
-                .flat_map(|row| row.iter())
-                .fold(0.0f32, |acc, &z| acc.max(z.abs()))
-                .max(0.05);
-            win.set_mesh_scale_top(format!("+{:.3}", abs_max).into());
-            win.set_mesh_scale_hi_mid(format!("+{:.3}", abs_max * 0.5).into());
-            win.set_mesh_scale_lo_mid(format!("-{:.3}", abs_max * 0.5).into());
-            win.set_mesh_scale_bot(format!("-{:.3}", abs_max).into());
+            let mut min_z = f32::INFINITY;
+            let mut max_z = f32::NEG_INFINITY;
+            for row in active_mat {
+                for &z in row {
+                    if z.is_finite() {
+                        min_z = min_z.min(z);
+                        max_z = max_z.max(z);
+                    }
+                }
+            }
+            if !min_z.is_finite() {
+                min_z = -0.1;
+                max_z = 0.1;
+            }
+            let mid_z = (min_z + max_z) * 0.5;
+            win.set_mesh_scale_top(format!("{:+.3}", max_z).into());
+            win.set_mesh_scale_hi_mid(format!("{:+.3}", (max_z + mid_z) * 0.5).into());
+            win.set_mesh_scale_lo_mid(format!("{:+.3}", (min_z + mid_z) * 0.5).into());
+            win.set_mesh_scale_bot(format!("{:+.3}", min_z).into());
         }
 
         let mprofs: Vec<SharedString> = st.bed_mesh.profiles.iter().map(|s| s.clone().into()).collect();
@@ -1341,8 +1361,18 @@ impl Controller {
                 } else {
                     None
                 };
-                let (img, _) = render_heightmap_interactive(&st.bed_mesh, &self.hm_opts);
+                let (img, _, labels) = render_heightmap_interactive(&st.bed_mesh, &self.hm_opts);
                 win.set_heightmap_image(img);
+                let lbl_items: Vec<AxisLabelItem> = labels
+                    .into_iter()
+                    .map(|l| AxisLabelItem {
+                        text: l.text.into(),
+                        x_frac: l.x_frac,
+                        y_frac: l.y_frac,
+                        is_title: l.is_title,
+                    })
+                    .collect();
+                win.set_hm_axis_labels(ModelRc::new(VecModel::from(lbl_items)));
             } else {
                 win.set_heightmap_image(Image::default());
                 win.set_mesh_hover_str("".into());
@@ -4195,8 +4225,8 @@ pub fn run(setup_flag: bool, url_override: Option<String>) -> Result<(), slint::
                     ctrl.hm_opts.pitch_deg = 22.0;
                 }
                 _ => {
-                    ctrl.hm_opts.yaw_deg = -36.0;
-                    ctrl.hm_opts.pitch_deg = 32.0;
+                    ctrl.hm_opts.yaw_deg = -40.0;
+                    ctrl.hm_opts.pitch_deg = 24.0;
                     ctrl.hm_opts.z_scale = 1.0;
                     win.set_hm_z_scale_str("1.0×".into());
                 }

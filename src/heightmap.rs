@@ -3,8 +3,16 @@
 use crate::state::{BedMeshState, ExcludeObjectState};
 use slint::{Image, Rgba8Pixel, SharedPixelBuffer};
 
-pub const HEIGHTMAP_W: u32 = 760;
-pub const HEIGHTMAP_H: u32 = 440;
+pub const HEIGHTMAP_W: u32 = 1040;
+pub const HEIGHTMAP_H: u32 = 480;
+
+#[derive(Debug, Clone)]
+pub struct AxisLabel {
+    pub text: String,
+    pub x_frac: f32,
+    pub y_frac: f32,
+    pub is_title: bool,
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum HeightmapView {
@@ -34,12 +42,12 @@ impl Default for HeightmapOptions {
     fn default() -> Self {
         Self {
             view: HeightmapView::Surface3D,
-            yaw_deg: -36.0,
-            pitch_deg: 32.0,
+            yaw_deg: -40.0,
+            pitch_deg: 24.0,
             z_scale: 1.0,
             show_wireframe: true,
-            show_zero_plane: true,
-            show_contours: true,
+            show_zero_plane: false,
+            show_contours: false,
             show_values: false,
             use_mesh_matrix: false,
             dark_mode: true,
@@ -73,11 +81,11 @@ pub fn render_heightmap(mesh: &BedMeshState, dark_mode: bool) -> Image {
 }
 
 /// Renders either an interactive 3D shaded perspective surface or a crisp 2D top-down heightmap,
-/// returning the rendered Slint Image plus any hovered probe-point readout.
+/// returning the rendered Slint Image, any hovered probe-point readout, and projected 3D axis labels.
 pub fn render_heightmap_interactive(
     mesh: &BedMeshState,
     opts: &HeightmapOptions,
-) -> (Image, HoverReadout) {
+) -> (Image, HoverReadout, Vec<AxisLabel>) {
     let mat = if opts.use_mesh_matrix && !mesh.mesh_matrix.is_empty() {
         &mesh.mesh_matrix
     } else if !mesh.probed_matrix.is_empty() && !opts.use_mesh_matrix {
@@ -92,37 +100,37 @@ pub fn render_heightmap_interactive(
         for px in buf.make_mut_slice().iter_mut() {
             *px = bg;
         }
-        return (Image::from_rgba8(buf), HoverReadout::default());
+        return (Image::from_rgba8(buf), HoverReadout::default(), Vec::new());
     }
 
     match opts.view {
         HeightmapView::Surface3D => render_3d_surface(mesh, mat, opts),
-        HeightmapView::TopDown2D => render_2d_topdown(mesh, mat, opts),
+        HeightmapView::TopDown2D => {
+            let (img, hover) = render_2d_topdown(mesh, mat, opts);
+            (img, hover, Vec::new())
+        }
     }
 }
 
-/// Renders a vertical diverging colorbar gradient for the legend strip.
+/// Renders a vertical RdYlBu diverging colorbar gradient for the legend strip.
 pub fn render_colorbar(dark_mode: bool) -> Image {
     let w: u32 = 16;
-    let h: u32 = 220;
+    let h: u32 = 240;
     let mut buf = SharedPixelBuffer::<Rgba8Pixel>::new(w, h);
     let pixels = buf.make_mut_slice();
     let border = if dark_mode {
-        Rgba8Pixel::new(55, 65, 82, 255)
+        Rgba8Pixel::new(62, 66, 74, 255)
     } else {
         Rgba8Pixel::new(180, 192, 210, 255)
     };
     for y in 0..h {
-        // top = +1.0 (warm coral), mid = 0.0 (emerald), bot = -1.0 (cool blue)
+        // top = +1.0 (deep crimson), mid = 0.0 (warm cream), bot = -1.0 (deep cobalt)
         let norm = 1.0 - 2.0 * (y as f32 / (h - 1) as f32);
         let rgb = diverging_colormap(norm);
-        let is_zero = (y as i32 - (h / 2) as i32).abs() <= 1;
         for x in 0..w {
             let on_edge = x == 0 || x == w - 1 || y == 0 || y == h - 1;
             let px = if on_edge {
                 border
-            } else if is_zero {
-                Rgba8Pixel::new(255, 255, 255, 235)
             } else {
                 Rgba8Pixel::new(rgb[0], rgb[1], rgb[2], 255)
             };
@@ -134,9 +142,9 @@ pub fn render_colorbar(dark_mode: bool) -> Image {
 
 fn bg_pixel(dark_mode: bool) -> Rgba8Pixel {
     if dark_mode {
-        Rgba8Pixel::new(11, 15, 22, 255)
+        Rgba8Pixel::new(22, 24, 28, 255)
     } else {
-        Rgba8Pixel::new(236, 241, 248, 255)
+        Rgba8Pixel::new(244, 246, 250, 255)
     }
 }
 
@@ -217,10 +225,10 @@ impl Cam3D {
             cos_yaw: yaw.cos(),
             sin_pitch: pitch.sin(),
             cos_pitch: pitch.cos(),
-            cam_dist: 3.45,
-            focal: (h as f32) * 1.18,
+            cam_dist: 3.10,
+            focal: (h as f32) * 1.24,
             cx: (w as f32) * 0.50,
-            cy: (h as f32) * 0.53,
+            cy: (h as f32) * 0.51,
         }
     }
 
@@ -255,97 +263,155 @@ fn render_3d_surface(
     mesh: &BedMeshState,
     mat: &[Vec<f32>],
     opts: &HeightmapOptions,
-) -> (Image, HoverReadout) {
+) -> (Image, HoverReadout, Vec<AxisLabel>) {
     let w = HEIGHTMAP_W;
     let h = HEIGHTMAP_H;
     let mut buf = SharedPixelBuffer::<Rgba8Pixel>::new(w, h);
     let pixels = buf.make_mut_slice();
     let mut zbuf = vec![f32::INFINITY; (w * h) as usize];
+    let mut labels: Vec<AxisLabel> = Vec::with_capacity(20);
 
-    // Subtle vertical gradient background for depth
-    for y in 0..h {
-        let t = y as f32 / (h - 1) as f32;
-        let bg = if opts.dark_mode {
-            Rgba8Pixel::new(
-                lerp_u8(15, 9, t),
-                lerp_u8(20, 12, t),
-                lerp_u8(30, 18, t),
-                255,
-            )
-        } else {
-            Rgba8Pixel::new(
-                lerp_u8(244, 228, t),
-                lerp_u8(247, 234, t),
-                lerp_u8(252, 243, t),
-                255,
-            )
-        };
-        let row_off = (y * w) as usize;
-        for x in 0..w as usize {
-            pixels[row_off + x] = bg;
-        }
+    // Clean flat neutral dark canvas (seamless with Well background)
+    let bg = bg_pixel(opts.dark_mode);
+    for px in pixels.iter_mut() {
+        *px = bg;
     }
 
     let rows = mat.len();
     let cols = mat[0].len();
-    let (min_z, max_z, mean_z, min_rc, max_rc) = matrix_min_max_mean(mat);
-    let abs_max = min_z.abs().max(max_z.abs()).max(0.05);
-    let z_amp = 0.36 * opts.z_scale.clamp(0.4, 3.5);
-    let z_to_world = |z_mm: f32| -> f32 { (z_mm / abs_max).clamp(-1.6, 1.6) * z_amp };
-    let z_floor = -z_amp * 1.05;
-    let z_ceil = z_amp * 1.05;
+    let (min_z, max_z, mean_z, _min_rc, _max_rc) = matrix_min_max_mean(mat);
+    let (bmin, bmax) = mesh.effective_bounds(opts.bed_x, opts.bed_y);
+
+    // Physical Z coordinate box: 1.0x = ±1.0 mm (like Mainsail), 2.0x = ±0.5 mm, 0.5x = ±2.0 mm
+    let z_max_mm = (1.0 / opts.z_scale.clamp(0.4, 4.0)).max(0.1);
+    let z_box_half = 0.82f32; // tall, bold 3D box so bed curvature pops clearly
+    let z_to_world = |z_mm: f32| -> f32 { (z_mm / z_max_mm).clamp(-1.15, 1.15) * z_box_half };
+    let z_floor = -z_box_half;
+    let z_ceil = z_box_half;
 
     let cam = Cam3D::new(w, h, opts.yaw_deg, opts.pitch_deg);
 
-    // 1. Draw 3D reference floor grid & subtle bounding cage (behind mesh via z-buffer)
-    let cage_col = if opts.dark_mode {
-        Rgba8Pixel::new(48, 60, 80, 165)
+    // Determine which two vertical walls are the FAR (back) walls for current camera yaw
+    let back_x = if cam.sin_yaw >= 0.0 { 1.0f32 } else { -1.0f32 };
+    let back_y = if cam.cos_yaw >= 0.0 { 1.0f32 } else { -1.0f32 };
+    let front_x = -back_x;
+    let front_y = -back_y;
+
+    // 1. Draw 3D coordinate bounding box (floor + two back walls) with anti-aliased lines
+    let axis_col = if opts.dark_mode {
+        Rgba8Pixel::new(100, 106, 118, 215)
     } else {
-        Rgba8Pixel::new(155, 170, 192, 180)
+        Rgba8Pixel::new(120, 130, 145, 220)
     };
-    let floor_grid_col = if opts.dark_mode {
-        Rgba8Pixel::new(34, 43, 58, 120)
+    let grid_col = if opts.dark_mode {
+        Rgba8Pixel::new(66, 72, 82, 135)
     } else {
-        Rgba8Pixel::new(190, 202, 218, 150)
+        Rgba8Pixel::new(182, 190, 202, 165)
     };
 
-    // Floor grid lines (6x6)
-    for i in 0..=6 {
-        let t = -1.0 + 2.0 * (i as f32 / 6.0);
-        let col = if i == 0 || i == 6 { cage_col } else { floor_grid_col };
-        draw_line_3d(pixels, &mut zbuf, w, h, &cam, (-1.0, t, z_floor), (1.0, t, z_floor), col, 0.0, false);
-        draw_line_3d(pixels, &mut zbuf, w, h, &cam, (t, -1.0, z_floor), (t, 1.0, z_floor), col, 0.0, false);
-    }
-    // Vertical corner posts
-    for &(cx, cy) in &[(-1.0, -1.0), (1.0, -1.0), (-1.0, 1.0), (1.0, 1.0)] {
-        draw_line_3d(
-            pixels, &mut zbuf, w, h, &cam,
-            (cx, cy, z_floor), (cx, cy, z_ceil),
-            cage_col, 0.0, false,
-        );
-    }
-    // Bright FRONT edge indicator bar along Y = -1.0 (row 0 = front of bed)
-    let front_col = if opts.dark_mode {
-        Rgba8Pixel::new(56, 189, 248, 245)
-    } else {
-        Rgba8Pixel::new(2, 132, 199, 245)
+    // Choose clean 50 mm ticks (or 25/100 mm depending on bed span)
+    let make_ticks = |lo: f32, hi: f32| -> Vec<(f32, f32)> {
+        let span = (hi - lo).max(1.0);
+        let step = if span <= 120.0 {
+            25.0
+        } else if span <= 320.0 {
+            50.0
+        } else {
+            100.0
+        };
+        let mut out = Vec::new();
+        let first = (lo / step).ceil() * step;
+        let mut v = first;
+        while v <= hi + 0.01 {
+            let u = ((v - lo) / span).clamp(0.0, 1.0);
+            out.push((-1.0 + 2.0 * u, v));
+            v += step;
+        }
+        out
     };
-    draw_thick_line_3d(
-        pixels, &mut zbuf, w, h, &cam,
-        (-1.0, -1.03, z_floor), (1.0, -1.03, z_floor),
-        front_col,
-    );
-    // Small front-center chevron arrow pointing away from viewer toward bed
-    draw_line_3d(
-        pixels, &mut zbuf, w, h, &cam,
-        (-0.08, -1.14, z_floor), (0.0, -1.04, z_floor),
-        front_col, 0.0, false,
-    );
-    draw_line_3d(
-        pixels, &mut zbuf, w, h, &cam,
-        (0.08, -1.14, z_floor), (0.0, -1.04, z_floor),
-        front_col, 0.0, false,
-    );
+    let x_ticks = make_ticks(bmin[0], bmax[0]);
+    let y_ticks = make_ticks(bmin[1], bmax[1]);
+
+    // Floor outer box + interior tick grid lines
+    draw_line_3d(pixels, &mut zbuf, w, h, &cam, (-1.0, -1.0, z_floor), (1.0, -1.0, z_floor), axis_col, 0.0, false);
+    draw_line_3d(pixels, &mut zbuf, w, h, &cam, (-1.0, 1.0, z_floor), (1.0, 1.0, z_floor), axis_col, 0.0, false);
+    draw_line_3d(pixels, &mut zbuf, w, h, &cam, (-1.0, -1.0, z_floor), (-1.0, 1.0, z_floor), axis_col, 0.0, false);
+    draw_line_3d(pixels, &mut zbuf, w, h, &cam, (1.0, -1.0, z_floor), (1.0, 1.0, z_floor), axis_col, 0.0, false);
+    for &(wx, _) in &x_ticks {
+        draw_line_3d(pixels, &mut zbuf, w, h, &cam, (wx, -1.0, z_floor), (wx, 1.0, z_floor), grid_col, 0.0, false);
+        draw_line_3d(pixels, &mut zbuf, w, h, &cam, (wx, back_y, z_floor), (wx, back_y, z_ceil), grid_col, 0.0, false);
+    }
+    for &(wy, _) in &y_ticks {
+        draw_line_3d(pixels, &mut zbuf, w, h, &cam, (-1.0, wy, z_floor), (1.0, wy, z_floor), grid_col, 0.0, false);
+        draw_line_3d(pixels, &mut zbuf, w, h, &cam, (back_x, wy, z_floor), (back_x, wy, z_ceil), grid_col, 0.0, false);
+    }
+
+    // Back-wall horizontal Z grid lines at -1.0, -0.5, 0.0, +0.5, +1.0 * z_max_mm
+    for &frac in &[-1.0f32, -0.5, 0.0, 0.5, 1.0] {
+        let wz = frac * z_box_half;
+        let col = if frac.abs() > 0.99 { axis_col } else { grid_col };
+        draw_line_3d(pixels, &mut zbuf, w, h, &cam, (-1.0, back_y, wz), (1.0, back_y, wz), col, 0.0, false);
+        draw_line_3d(pixels, &mut zbuf, w, h, &cam, (back_x, -1.0, wz), (back_x, 1.0, wz), col, 0.0, false);
+    }
+    // 3 vertical back-wall corner edges
+    for &(cx, cy) in &[(back_x, back_y), (back_x, front_y), (front_x, back_y)] {
+        draw_line_3d(pixels, &mut zbuf, w, h, &cam, (cx, cy, z_floor), (cx, cy, z_ceil), axis_col, 0.0, false);
+    }
+
+    // Project crisp native Slint vector axis labels (ZERO pixelation, ZERO overlap!)
+    let mut push_label = |sx: f32, sy: f32, text: String, is_title: bool| {
+        let xf = sx / w as f32;
+        let yf = sy / h as f32;
+        if xf > 0.02 && xf < 0.98 && yf > 0.03 && yf < 0.97 {
+            labels.push(AxisLabel {
+                text,
+                x_frac: xf,
+                y_frac: yf,
+                is_title,
+            });
+        }
+    };
+
+    // Z-axis ticks on whichever outer vertical back-wall edge is farthest left on screen
+    let (e1x, _, _) = cam.project(back_x, front_y, 0.0);
+    let (e2x, _, _) = cam.project(front_x, back_y, 0.0);
+    let (zx, zy) = if e1x <= e2x {
+        (back_x, front_y)
+    } else {
+        (front_x, back_y)
+    };
+    for &frac in &[-1.0f32, -0.5, 0.0, 0.5, 1.0] {
+        let val = frac * z_max_mm;
+        let lbl = if val.abs() < 0.005 {
+            "0".to_string()
+        } else if (val - val.round()).abs() < 0.02 {
+            format!("{:.0}", val)
+        } else if (val * 10.0 - (val * 10.0).round()).abs() < 0.05 {
+            format!("{:.1}", val)
+        } else {
+            format!("{:.2}", val)
+        };
+        let (sx, sy, _) = cam.project(zx, zy, frac * z_box_half);
+        push_label(sx - 24.0, sy, lbl, false);
+    }
+    let (ztx, zty, _) = cam.project(zx, zy, 0.0);
+    push_label(ztx - 54.0, zty, "Z".into(), true);
+
+    // X-axis ticks along front_y edge (well outside box) + X title further out
+    for &(wx, val) in &x_ticks {
+        let (sx, sy, _) = cam.project(wx, front_y * 1.13, z_floor);
+        push_label(sx, sy + 6.0, format!("{:.0}", val), false);
+    }
+    let (xtx, xty, _) = cam.project(0.0, front_y * 1.38, z_floor);
+    push_label(xtx, xty + 10.0, "X".into(), true);
+
+    // Y-axis ticks along front_x edge (well outside box) + Y title further out
+    for &(wy, val) in &y_ticks {
+        let (sx, sy, _) = cam.project(front_x * 1.13, wy, z_floor);
+        push_label(sx, sy + 6.0, format!("{:.0}", val), false);
+    }
+    let (ytx, yty, _) = cam.project(front_x * 1.38, 0.0, z_floor);
+    push_label(ytx, yty + 10.0, "Y".into(), true);
 
     // 2. Build fine subdivided surface grid for silky-smooth terrain
     let sub_c = (cols.saturating_sub(1) * 4).clamp(24, 56);
@@ -356,10 +422,10 @@ fn render_3d_surface(
         (sub_r + 1) * (sub_c + 1)
     ];
 
-    // Directional light vector (normalized)
-    let lx = -0.45f32;
-    let ly = -0.35f32;
-    let lz = 0.82f32;
+    // Soft directional light vector (normalized)
+    let lx = -0.35f32;
+    let ly = -0.30f32;
+    let lz = 0.89f32;
 
     let du = 1.0 / sub_c as f32;
     let dv = 1.0 / sub_r as f32;
@@ -373,7 +439,7 @@ fn render_3d_surface(
             let z_mm = sample_bilinear(mat, u, v);
             let wz = z_to_world(z_mm);
 
-            // Central-difference surface normal for directional lighting
+            // Central-difference surface normal for gentle shading
             let zl = z_to_world(sample_bilinear(mat, (u - du).max(0.0), v));
             let zr = z_to_world(sample_bilinear(mat, (u + du).min(1.0), v));
             let zb = z_to_world(sample_bilinear(mat, u, (v - dv).max(0.0)));
@@ -386,14 +452,14 @@ fn render_3d_surface(
             let nz = 1.0f32;
             let nlen = (nx * nx + ny * ny + nz * nz).sqrt().max(1e-5);
             let ndotl = ((nx * lx + ny * ly + nz * lz) / nlen).clamp(0.0, 1.0);
-            let shade = 0.72 + 0.30 * ndotl;
+            let shade = 0.70 + 0.34 * ndotl;
 
             let (sx, sy, depth) = cam.project(wx, wy, wz);
             verts[r * (sub_c + 1) + c] = Vertex3D { sx, sy, depth, z_mm, shade };
         }
     }
 
-    // Adaptive contour spacing (0.025mm for very flat beds, 0.05mm typical, 0.10mm for warped beds)
+    // Adaptive contour spacing (when user enables optional contours)
     let range = (max_z - min_z).max(0.01);
     let contour_step = if range <= 0.14 {
         0.025
@@ -403,7 +469,7 @@ fn render_3d_surface(
         0.10
     };
 
-    // Rasterize surface triangles with Z-buffer + per-pixel colormap + contours
+    // Rasterize surface triangles with Z-buffer + per-pixel RdYlBu colormap scaled to min_z..max_z
     for r in 0..sub_r {
         for c in 0..sub_c {
             let i00 = r * (sub_c + 1) + c;
@@ -413,22 +479,22 @@ fn render_3d_surface(
             raster_tri(
                 pixels, &mut zbuf, w, h,
                 verts[i00], verts[i10], verts[i11],
-                abs_max, opts.show_contours, contour_step,
+                min_z, max_z, opts.show_contours, contour_step,
             );
             raster_tri(
                 pixels, &mut zbuf, w, h,
                 verts[i00], verts[i11], verts[i01],
-                abs_max, opts.show_contours, contour_step,
+                min_z, max_z, opts.show_contours, contour_step,
             );
         }
     }
 
-    // 3. Optional probe wireframe grid (with tiny depth bias so it floats cleanly on surface)
+    // 3. Crisp dark charcoal probe wireframe grid (like Mainsail ECharts)
     if opts.show_wireframe {
         let wire_col = if opts.dark_mode {
-            Rgba8Pixel::new(255, 255, 255, 72)
+            Rgba8Pixel::new(16, 20, 26, 145)
         } else {
-            Rgba8Pixel::new(20, 30, 48, 85)
+            Rgba8Pixel::new(20, 26, 36, 130)
         };
         let bias = -0.008;
         // Rows
@@ -467,27 +533,27 @@ fn render_3d_surface(
         }
     }
 
-    // 4. Optional translucent Z = 0.000 mm reference plane (depth-tested against mesh!)
+    // 4. Optional translucent Z = 0.000 mm flat reference plane (depth-tested against mesh!)
     if opts.show_zero_plane {
         let p00 = cam.project(-1.0, -1.0, 0.0);
         let p10 = cam.project(1.0, -1.0, 0.0);
         let p11 = cam.project(1.0, 1.0, 0.0);
         let p01 = cam.project(-1.0, 1.0, 0.0);
         let plane_fill = if opts.dark_mode {
-            Rgba8Pixel::new(148, 163, 184, 34)
+            Rgba8Pixel::new(148, 163, 184, 42)
         } else {
-            Rgba8Pixel::new(51, 65, 85, 32)
+            Rgba8Pixel::new(51, 65, 85, 36)
         };
         raster_translucent_tri(pixels, &zbuf, w, h, p00, p10, p11, plane_fill);
         raster_translucent_tri(pixels, &zbuf, w, h, p00, p11, p01, plane_fill);
 
         let zero_border = if opts.dark_mode {
-            Rgba8Pixel::new(148, 163, 184, 150)
+            Rgba8Pixel::new(180, 190, 204, 155)
         } else {
             Rgba8Pixel::new(71, 85, 105, 165)
         };
         let zero_grid = if opts.dark_mode {
-            Rgba8Pixel::new(148, 163, 184, 65)
+            Rgba8Pixel::new(148, 163, 184, 70)
         } else {
             Rgba8Pixel::new(71, 85, 105, 70)
         };
@@ -499,37 +565,13 @@ fn render_3d_surface(
         }
     }
 
-    // 5. Peak (MAX) and Valley (MIN) drop-pin markers
     let rc_to_world = |r: usize, c: usize| -> (f32, f32, f32) {
         let u = if cols > 1 { c as f32 / (cols - 1) as f32 } else { 0.5 };
         let v = if rows > 1 { r as f32 / (rows - 1) as f32 } else { 0.5 };
         (-1.0 + 2.0 * u, -1.0 + 2.0 * v, z_to_world(mat[r][c]))
     };
-    let max_w = rc_to_world(max_rc.0, max_rc.1);
-    let min_w = rc_to_world(min_rc.0, min_rc.1);
-    draw_pin_3d(
-        pixels, w, h, &cam, max_w, z_floor,
-        Rgba8Pixel::new(251, 113, 133, 255),
-    );
-    draw_pin_3d(
-        pixels, w, h, &cam, min_w, z_floor,
-        Rgba8Pixel::new(96, 165, 250, 255),
-    );
 
-    // 6. Live toolhead nozzle position marker (if homed)
-    let (bmin, bmax) = mesh.effective_bounds(opts.bed_x, opts.bed_y);
-    if let Some([tx, ty]) = opts.toolhead_xy {
-        if bmax[0] > bmin[0] && bmax[1] > bmin[1] {
-            let u = ((tx - bmin[0]) / (bmax[0] - bmin[0])).clamp(0.0, 1.0);
-            let v = ((ty - bmin[1]) / (bmax[1] - bmin[1])).clamp(0.0, 1.0);
-            let tz = sample_bilinear(mat, u, v);
-            let (sx, sy, _) = cam.project(-1.0 + 2.0 * u, -1.0 + 2.0 * v, z_to_world(tz));
-            draw_ring(pixels, w, h, sx as i32, sy as i32, 7, Rgba8Pixel::new(250, 204, 21, 240));
-            draw_disc(pixels, w, h, sx as i32, sy as i32, 3, Rgba8Pixel::new(255, 255, 255, 255));
-        }
-    }
-
-    // 7. Hover nearest-probe-point picking & highlight pin
+    // 5. Hover nearest-probe-point picking & clean highlight reticle
     let mut hover = HoverReadout::default();
     if let Some((hu, hv)) = opts.hover_uv {
         let hx = hu * w as f32;
@@ -568,10 +610,8 @@ fn render_3d_surface(
         }
     }
 
-    (Image::from_rgba8(buf), hover)
+    (Image::from_rgba8(buf), hover, labels)
 }
-
-/// Converts normalized canvas `(u, v)` in 2D mode into physical bed `(x_mm, y_mm)` for click-to-move.
 pub fn map_2d_uv_to_bed_xy(
     mesh: &BedMeshState,
     opts: &HeightmapOptions,
@@ -868,7 +908,8 @@ fn raster_tri(
     v0: Vertex3D,
     v1: Vertex3D,
     v2: Vertex3D,
-    abs_max: f32,
+    min_z: f32,
+    max_z: f32,
     show_contours: bool,
     contour_step: f32,
 ) {
@@ -882,6 +923,7 @@ fn raster_tri(
         return;
     }
     let inv_area = 1.0 / area;
+    let span = (max_z - min_z).max(0.005);
 
     for py in min_y..=max_y {
         let fy = py as f32 + 0.5;
@@ -903,7 +945,8 @@ fn raster_tri(
 
             let z_mm = w0 * v0.z_mm + w1 * v1.z_mm + w2 * v2.z_mm;
             let shade = w0 * v0.shade + w1 * v1.shade + w2 * v2.shade;
-            let norm = (z_mm / abs_max).clamp(-1.0, 1.0);
+            // Scale gradient cleanly across min_z..max_z (like Mainsail's Scale gradient)
+            let norm = (2.0 * ((z_mm - min_z) / span) - 1.0).clamp(-1.0, 1.0);
             let mut rgb = diverging_colormap(norm);
 
             if show_contours {
@@ -985,76 +1028,51 @@ fn draw_line_3d(
 ) {
     let (x0, y0, d0) = cam.project(a.0, a.1, a.2);
     let (x1, y1, d1) = cam.project(b.0, b.1, b.2);
-    let steps = (x1 - x0).abs().max((y1 - y0).abs()).ceil() as i32;
+    let dx = x1 - x0;
+    let dy = y1 - y0;
+    let steep = dy.abs() > dx.abs();
+    let steps = dx.abs().max(dy.abs()).ceil() as i32;
     if steps <= 0 {
         return;
     }
-    for i in 0..=steps {
-        let t = i as f32 / steps as f32;
-        let sx = (x0 + (x1 - x0) * t).round() as i32;
-        let sy = (y0 + (y1 - y0) * t).round() as i32;
-        if sx < 0 || sy < 0 || sx >= w as i32 || sy >= h as i32 {
-            continue;
+    let mut plot = |px: i32, py: i32, d: f32, cov: f32| {
+        if px < 0 || py < 0 || px >= w as i32 || py >= h as i32 {
+            return;
         }
-        let d = d0 + (d1 - d0) * t + depth_bias;
-        let idx = (sy as u32 * w + sx as u32) as usize;
+        let a_cov = (col.a as f32 * cov).round() as u8;
+        if a_cov == 0 {
+            return;
+        }
+        let idx = (py as u32 * w + px as u32) as usize;
         if !test_zbuf || d <= zbuf[idx] {
-            blend_px(pixels, w, sx as u32, sy as u32, col);
+            blend_px(
+                pixels,
+                w,
+                px as u32,
+                py as u32,
+                Rgba8Pixel::new(col.r, col.g, col.b, a_cov),
+            );
         }
-    }
-}
-
-#[allow(clippy::too_many_arguments)]
-fn draw_thick_line_3d(
-    pixels: &mut [Rgba8Pixel],
-    zbuf: &mut [f32],
-    w: u32,
-    h: u32,
-    cam: &Cam3D,
-    a: (f32, f32, f32),
-    b: (f32, f32, f32),
-    col: Rgba8Pixel,
-) {
-    let (x0, y0, _) = cam.project(a.0, a.1, a.2);
-    let (x1, y1, _) = cam.project(b.0, b.1, b.2);
-    let steps = (x1 - x0).abs().max((y1 - y0).abs()).ceil() as i32;
-    if steps <= 0 {
-        return;
-    }
-    let _ = zbuf;
+    };
     for i in 0..=steps {
         let t = i as f32 / steps as f32;
-        let sx = (x0 + (x1 - x0) * t).round() as i32;
-        let sy = (y0 + (y1 - y0) * t).round() as i32;
-        draw_disc(pixels, w, h, sx, sy, 1, col);
-    }
-}
-
-fn draw_pin_3d(
-    pixels: &mut [Rgba8Pixel],
-    w: u32,
-    h: u32,
-    cam: &Cam3D,
-    pt: (f32, f32, f32),
-    _z_floor: f32,
-    col: Rgba8Pixel,
-) {
-    let (sx, sy, _) = cam.project(pt.0, pt.1, pt.2);
-    let (tx, ty, _) = cam.project(pt.0, pt.1, pt.2 + 0.14);
-    // Vertical pin stem
-    let steps = (tx - sx).abs().max((ty - sy).abs()).ceil() as i32;
-    for i in 0..=steps.max(1) {
-        let t = i as f32 / steps.max(1) as f32;
-        let px = (sx + (tx - sx) * t).round() as i32;
-        let py = (sy + (ty - sy) * t).round() as i32;
-        if px >= 0 && py >= 0 && px < w as i32 && py < h as i32 {
-            blend_px(pixels, w, px as u32, py as u32, Rgba8Pixel::new(255, 255, 255, 210));
+        let fx = x0 + dx * t;
+        let fy = y0 + dy * t;
+        let d = d0 + (d1 - d0) * t + depth_bias;
+        if steep {
+            let ix = fx.floor() as i32;
+            let frac = fx - ix as f32;
+            let iy = fy.round() as i32;
+            plot(ix, iy, d, 1.0 - frac);
+            plot(ix + 1, iy, d, frac);
+        } else {
+            let iy = fy.floor() as i32;
+            let frac = fy - iy as f32;
+            let ix = fx.round() as i32;
+            plot(ix, iy, d, 1.0 - frac);
+            plot(ix, iy + 1, d, frac);
         }
     }
-    // Base ring on surface + colored pin head
-    draw_disc(pixels, w, h, sx as i32, sy as i32, 3, Rgba8Pixel::new(255, 255, 255, 235));
-    draw_disc(pixels, w, h, tx as i32, ty as i32, 5, Rgba8Pixel::new(255, 255, 255, 245));
-    draw_disc(pixels, w, h, tx as i32, ty as i32, 3, col);
 }
 
 fn draw_disc(
@@ -1193,23 +1211,30 @@ pub fn render_exclude_map(
     Image::from_rgba8(buf)
 }
 
-/// Diverging colormap: -1.0 (cool blue) -> 0.0 (emerald green) -> +1.0 (warm coral-red)
+/// Classic scientific RdYlBu diverging colormap (matches Mainsail ECharts heightmap):
+/// -1.0 (deep cobalt blue) -> 0.0 (warm pale cream) -> +1.0 (deep crimson red)
 fn diverging_colormap(t: f32) -> [u8; 3] {
-    if t < 0.0 {
-        let k = (t + 1.0).clamp(0.0, 1.0); // 0 = blue, 1 = emerald
-        [
-            lerp_u8(42, 46, k),
-            lerp_u8(120, 204, k),
-            lerp_u8(246, 148, k),
-        ]
-    } else {
-        let k = t.clamp(0.0, 1.0); // 0 = emerald, 1 = coral-red
-        [
-            lerp_u8(46, 248, k),
-            lerp_u8(204, 88, k),
-            lerp_u8(148, 72, k),
-        ]
-    }
+    const STOPS: [[u8; 3]; 9] = [
+        [49, 54, 149],   // -1.00 deep cobalt
+        [69, 117, 180],  // -0.75 royal blue
+        [116, 173, 209], // -0.50 sky blue
+        [171, 217, 233], // -0.25 pale ice
+        [255, 255, 191], //  0.00 warm cream
+        [254, 224, 144], // +0.25 warm yellow
+        [253, 174, 97],  // +0.50 apricot orange
+        [244, 109, 67],  // +0.75 vermilion
+        [165, 0, 38],    // +1.00 deep crimson
+    ];
+    let u = ((t.clamp(-1.0, 1.0) + 1.0) * 0.5) * (STOPS.len() - 1) as f32;
+    let i0 = (u.floor() as usize).min(STOPS.len() - 2);
+    let frac = u - i0 as f32;
+    let a = STOPS[i0];
+    let b = STOPS[i0 + 1];
+    [
+        lerp_u8(a[0], b[0], frac),
+        lerp_u8(a[1], b[1], frac),
+        lerp_u8(a[2], b[2], frac),
+    ]
 }
 
 fn lerp_u8(a: u8, b: u8, t: f32) -> u8 {

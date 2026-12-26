@@ -151,7 +151,7 @@ mod tests {
             hover_uv: Some((0.5, 0.5)),
             ..Default::default()
         };
-        let (img2d, hover) = heightmap::render_heightmap_interactive(&mesh, &opts);
+        let (img2d, hover, _) = heightmap::render_heightmap_interactive(&mesh, &opts);
         assert_eq!(img2d.size().width, heightmap::HEIGHTMAP_W);
         assert!(hover.active);
         assert!((hover.x_mm - 120.0).abs() < 2.0);

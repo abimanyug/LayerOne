@@ -208,6 +208,13 @@ export struct CalStatusItem {
     target-step: int,
 }
 
+export struct AxisLabelItem {
+    text: string,
+    x-frac: float,
+    y-frac: float,
+    is-title: bool,
+}
+
 export struct OutputPinItem {
     key: string,
     name: string,

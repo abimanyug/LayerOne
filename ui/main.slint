@@ -2,7 +2,7 @@ import { ScrollView } from "std-widgets.slint";
 import {
     Theme, ExtraSensorItem, ConsoleLineItem, MmuGateItem, MmuSensorItem, ActionPromptBtn,
     GcodeFileItem, ConfigTreeItem, ConfigCodeLine, PowerDeviceItem, ProfileItem,
-    TtgMapItem, ExcludeObjectItem, ScrewTiltItem, ProbeSampleItem, CalStatusItem, OutputPinItem,
+    TtgMapItem, ExcludeObjectItem, ScrewTiltItem, ProbeSampleItem, CalStatusItem, AxisLabelItem, OutputPinItem,
     ExtraFanItem, HistoryJobItem, UpdateItem, FilamentSensorItem, QueuedJobItem
 } from "theme.slint";
 import { SurfaceCard, SegmentedTrack, SegBtn, ModernButton, ModernInput, StatusPill } from "components.slint";
@@ -15,7 +15,7 @@ import { MmuPageView, MacrosPageView, FilesPageView, SettingsPageView } from "vi
 export {
     Theme, ExtraSensorItem, ConsoleLineItem, MmuGateItem, MmuSensorItem, ActionPromptBtn,
     GcodeFileItem, ConfigTreeItem, ConfigCodeLine, PowerDeviceItem, ProfileItem,
-    TtgMapItem, ExcludeObjectItem, ScrewTiltItem, ProbeSampleItem, CalStatusItem, OutputPinItem,
+    TtgMapItem, ExcludeObjectItem, ScrewTiltItem, ProbeSampleItem, CalStatusItem, AxisLabelItem, OutputPinItem,
     ExtraFanItem, HistoryJobItem, UpdateItem, FilamentSensorItem, QueuedJobItem
 }
 
@@ -212,10 +212,11 @@ export component AppWindow inherits Window {
     in property <[string]> mesh-profiles: [];
     in property <image> heightmap-image;
     in property <image> heightmap-colorbar;
+    in property <[AxisLabelItem]> hm-axis-labels: [];
     in property <bool> hm-is-3d: true;
     in property <bool> hm-wireframe: true;
-    in property <bool> hm-zero-plane: true;
-    in property <bool> hm-contours: true;
+    in property <bool> hm-zero-plane: false;
+    in property <bool> hm-contours: false;
     in property <bool> hm-values: false;
     in property <bool> hm-use-interpolated: false;
     in property <string> hm-z-scale-str: "1.0×";
@@ -794,6 +795,7 @@ export component AppWindow inherits Window {
                 mesh-profiles: root.mesh-profiles;
                 heightmap-image: root.heightmap-image;
                 heightmap-colorbar: root.heightmap-colorbar;
+                hm-axis-labels: root.hm-axis-labels;
                 hm-is-3d: root.hm-is-3d;
                 hm-wireframe: root.hm-wireframe;
                 hm-zero-plane: root.hm-zero-plane;

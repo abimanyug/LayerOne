@@ -1,5 +1,5 @@
 import { ScrollView } from "std-widgets.slint";
-import { Theme, ExcludeObjectItem, ScrewTiltItem, ProbeSampleItem, CalStatusItem } from "theme.slint";
+import { Theme, ExcludeObjectItem, ScrewTiltItem, ProbeSampleItem, CalStatusItem, AxisLabelItem } from "theme.slint";
 import { SurfaceCard, Well, SegmentedTrack, SegBtn, ModernButton, ModernInput, StatusPill, SectionTitle } from "components.slint";
 import { ProbeCalibrationStudio } from "probe_wizard.slint";
 
@@ -86,6 +86,7 @@ export component CalibrationPageView inherits ScrollView {
     in property <[string]> mesh-profiles: [];
     in property <image> heightmap-image;
     in property <image> heightmap-colorbar;
+    in property <[AxisLabelItem]> hm-axis-labels: [];
 
     // Interactive Heightmap Controls
     in property <bool> hm-is-3d: true;
@@ -271,9 +272,37 @@ export component CalibrationPageView inherits ScrollView {
                     }
                 }
 
-                // Main Viewport + Colorbar + Right Action Rail
+                // Colorbar (Left, like Mainsail) + Main Viewport + Right Action Rail
                 HorizontalLayout {
                     spacing: 12px;
+
+                    // Vertical RdYlBu Colorbar Legend Strip (Left of 3D Viewport)
+                    if has-mesh: HorizontalLayout {
+                        width: 66px;
+                        height: 430px;
+                        spacing: 6px;
+                        Rectangle {
+                            width: 14px;
+                            height: parent.height;
+                            border-radius: 5px;
+                            clip: true;
+                            Image {
+                                width: parent.width;
+                                height: parent.height;
+                                source: root.heightmap-colorbar;
+                                image-fit: fill;
+                            }
+                        }
+                        VerticalLayout {
+                            horizontal-stretch: 1;
+                            alignment: space-between;
+                            Text { text: mesh-scale-top; font-size: 9.5px; font-weight: 700; font-family: "monospace"; color: Theme.extruder; }
+                            Text { text: mesh-scale-hi-mid; font-size: 9px; font-family: "monospace"; color: Theme.text-muted; }
+                            Text { text: " 0.000"; font-size: 9px; font-family: "monospace"; color: Theme.text-dim; }
+                            Text { text: mesh-scale-lo-mid; font-size: 9px; font-family: "monospace"; color: Theme.text-muted; }
+                            Text { text: mesh-scale-bot; font-size: 9.5px; font-weight: 700; font-family: "monospace"; color: Theme.bed; }
+                        }
+                    }
 
                     // Interactive 3D / 2D Canvas
                     Well {
@@ -282,12 +311,28 @@ export component CalibrationPageView inherits ScrollView {
                         preferred-width: 0px;
                         height: 430px;
                         clip: true;
+                        background: Theme.dark-mode ? #16181c : #f4f6fa;
 
-                        if has-mesh: Image {
+                        if has-mesh: hm-img := Image {
                             width: parent.width;
                             height: parent.height;
                             source: root.heightmap-image;
                             image-fit: fill;
+                        }
+
+                        // Crisp native vector 3D axis tick & title labels (no pixelated bitmap text!)
+                        if has-mesh && hm-is-3d: Rectangle {
+                            width: parent.width;
+                            height: parent.height;
+                            background: transparent;
+                            for lbl in hm-axis-labels: Text {
+                                text: lbl.text;
+                                x: (parent.width * lbl.x-frac) - self.preferred-width / 2;
+                                y: (parent.height * lbl.y-frac) - self.preferred-height / 2;
+                                font-size: lbl.is-title ? 12px : 10.5px;
+                                font-weight: lbl.is-title ? 700 : 500;
+                                color: lbl.is-title ? Theme.text : Theme.text-muted;
+                            }
                         }
 
                         if has-mesh: hm-touch := TouchArea {
@@ -436,34 +481,6 @@ export component CalibrationPageView inherits ScrollView {
                                     clicked => { root.send-gcode("BED_MESH_PROFILE LOAD=" + prof); }
                                 }
                             }
-                        }
-                    }
-
-                    // 5-Tick Monospace Colorbar Legend Strip
-                    if has-mesh: HorizontalLayout {
-                        width: 68px;
-                        height: 430px;
-                        spacing: 5px;
-                        Rectangle {
-                            width: 14px;
-                            height: parent.height;
-                            border-radius: 5px;
-                            clip: true;
-                            Image {
-                                width: parent.width;
-                                height: parent.height;
-                                source: root.heightmap-colorbar;
-                                image-fit: fill;
-                            }
-                        }
-                        VerticalLayout {
-                            horizontal-stretch: 1;
-                            alignment: space-between;
-                            Text { text: mesh-scale-top; font-size: 9.5px; font-weight: 700; font-family: "monospace"; color: Theme.extruder; }
-                            Text { text: mesh-scale-hi-mid; font-size: 9px; font-family: "monospace"; color: Theme.text-muted; }
-                            Text { text: " 0.000"; font-size: 9.5px; font-weight: 700; font-family: "monospace"; color: Theme.text; }
-                            Text { text: mesh-scale-lo-mid; font-size: 9px; font-family: "monospace"; color: Theme.text-muted; }
-                            Text { text: mesh-scale-bot; font-size: 9.5px; font-weight: 700; font-family: "monospace"; color: Theme.bed; }
                         }
                     }
 
