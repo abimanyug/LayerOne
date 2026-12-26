@@ -48,8 +48,42 @@ Automatically appears when Happy Hare v3/v4 is detected (ERCF, PicoMMU, Tradrack
 ### Desktop Integration & Personalization
 - **Universal Native App**: Runs natively on **Linux** (KDE Plasma, GNOME, Hyprland, Sway, XFCE, X11 & Wayland), **Windows 10/11**, and **macOS** (Apple Silicon & Intel).
 - **Multi-Printer Profiles**: Guided first-run setup wizard and instant profile switching from the top bar.
-- **5 Built-in Color Schemes**: Switch live between **Plasma**, **Voron**, **Nord**, **Amber**, and **Emerald** in both Dark and Light modes, or automatically follow your OS Dark/Light theme and accent color.
+- **10 Built-in Color Schemes**: Switch live between **Plasma**, **Voron**, **Nord**, **Amber**, **Emerald**, **Dracula**, **Tokyo Night**, **Sunset**, **Catppuccin**, and **Slate** in both Dark and Light modes, or automatically follow your OS Dark/Light theme and accent color.
 - **System Tray & Notifications**: Native desktop notifications across Linux, Windows, and macOS (plus StatusNotifierItem system tray on Linux) when prints complete, pause, error, or need MMU attention.
+
+---
+
+## Screenshots
+
+### Happy Hare v4 MMU
+<p align="center">
+  <img src="assets/screenshot-mmu.png" alt="LayerOne Happy Hare MMU Tab" width="100%" />
+</p>
+
+### 3D Bed Mesh & Calibration
+<p align="center">
+  <img src="assets/screenshot-calibration.png" alt="LayerOne 3D Bed Mesh Calibration Tab" width="100%" />
+</p>
+
+### Tuning, Limits & Macros
+<p align="center">
+  <img src="assets/screenshot-tuning.png" alt="LayerOne Tuning and Macros Tab" width="100%" />
+</p>
+
+### G-Code Files & Print Queue
+<p align="center">
+  <img src="assets/screenshot-files.png" alt="LayerOne Files Tab" width="100%" />
+</p>
+
+### Machine Health, Updates & History
+<p align="center">
+  <img src="assets/screenshot-machine.png" alt="LayerOne Machine Health Tab" width="100%" />
+</p>
+
+### Settings & 10 Color Schemes
+<p align="center">
+  <img src="assets/screenshot-settings.png" alt="LayerOne Settings and Color Schemes Tab" width="100%" />
+</p>
 
 ---
 
@@ -187,6 +221,7 @@ cargo test
 # Useful CLI flags
 ./target/release/layerone --setup                       # Re-open the first-time printer setup wizard
 ./target/release/layerone --url http://mainsailos.local # Connect to a different Moonraker URL for this session
+./target/release/layerone --page calibration            # Open directly on a specific tab (cockpit, mmu, calibration, tuning, files, machine, settings)
 ```
 
 ---

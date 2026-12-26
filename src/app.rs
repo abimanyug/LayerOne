@@ -718,7 +718,12 @@ impl Controller {
         // Happy Hare v4 MMU
         let mmu = &st.mmu;
         win.set_mmu_present(mmu.present);
-        if !mmu.present && win.get_active_page() == 1 {
+        if st.connection.is_connected()
+            && st.klippy_state == "ready"
+            && st.extruder_temp > 0.0
+            && !mmu.present
+            && win.get_active_page() == 1
+        {
             win.set_active_page(0);
         }
         let mmu_locked = mmu.is_effectively_locked();
@@ -2835,7 +2840,11 @@ fn legible_color(rgb: [f32; 3], dark: bool) -> Color {
     Color::from_rgb_u8((r * 255.0) as u8, (g * 255.0) as u8, (b * 255.0) as u8)
 }
 
-pub fn run(setup_flag: bool, url_override: Option<String>) -> Result<(), slint::PlatformError> {
+pub fn run(
+    setup_flag: bool,
+    url_override: Option<String>,
+    initial_page: i32,
+) -> Result<(), slint::PlatformError> {
     let rt = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()
@@ -2854,6 +2863,9 @@ pub fn run(setup_flag: bool, url_override: Option<String>) -> Result<(), slint::
     let win = AppWindow::new()?;
     win.set_config_path(AppConfig::config_path().display().to_string().into());
     win.set_show_setup(show_setup);
+    if (0..=6).contains(&initial_page) {
+        win.set_active_page(initial_page);
+    }
 
     let active_prof = config.active_profile();
     win.set_setup_name(active_prof.name.into());

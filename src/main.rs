@@ -26,6 +26,22 @@ struct Cli {
     /// Override Moonraker URL for this session (e.g. http://192.168.1.50)
     #[arg(long)]
     url: Option<String>,
+
+    /// Open directly on a specific tab (cockpit, mmu, calibration, tuning, files, machine, settings)
+    #[arg(long)]
+    page: Option<String>,
+}
+
+fn parse_page_arg(p: Option<&str>) -> i32 {
+    match p.map(|s| s.trim().to_ascii_lowercase()).as_deref() {
+        Some("mmu") | Some("1") => 1,
+        Some("calibration") | Some("cal") | Some("2") => 2,
+        Some("tuning") | Some("macros") | Some("3") => 3,
+        Some("files") | Some("4") => 4,
+        Some("machine") | Some("5") => 5,
+        Some("settings") | Some("6") => 6,
+        _ => 0,
+    }
 }
 
 fn main() -> Result<(), slint::PlatformError> {
@@ -34,7 +50,8 @@ fn main() -> Result<(), slint::PlatformError> {
         .url
         .map(|s| s.trim().to_string())
         .filter(|s| !s.is_empty());
-    app::run(cli.setup, url)
+    let initial_page = parse_page_arg(cli.page.as_deref());
+    app::run(cli.setup, url, initial_page)
 }
 
 #[cfg(test)]
