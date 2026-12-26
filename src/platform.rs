@@ -431,3 +431,208 @@ mod tray_impl {
 }
 
 pub use tray_impl::TrayHandle;
+
+/// Returns `true` if the active desktop environment / OS locale uses 24-hour time,
+/// or `false` if it uses 12-hour (AM/PM) time. Cached once per process.
+pub fn uses_24h_clock() -> bool {
+    static CACHED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *CACHED.get_or_init(detect_system_24h_clock)
+}
+
+fn detect_system_24h_clock() -> bool {
+    #[cfg(target_os = "linux")]
+    {
+        detect_linux_24h_clock()
+    }
+    #[cfg(target_os = "windows")]
+    {
+        detect_windows_24h_clock()
+    }
+    #[cfg(target_os = "macos")]
+    {
+        detect_macos_24h_clock()
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "windows", target_os = "macos")))]
+    {
+        true
+    }
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn parse_posix_t_fmt_is_24h(t_fmt: &str) -> Option<bool> {
+    let trimmed = t_fmt.trim().trim_matches('"');
+    if trimmed.is_empty() {
+        return None;
+    }
+    // 12-hour specifiers: %r (locale 12h), %I / %l (12h hour), %p / %P (AM/PM)
+    if trimmed.contains("%r")
+        || trimmed.contains("%I")
+        || trimmed.contains("%l")
+        || trimmed.contains("%p")
+        || trimmed.contains("%P")
+    {
+        return Some(false);
+    }
+    // 24-hour specifiers: %H / %k (24h hour), %R (HH:MM), %T (HH:MM:SS)
+    if trimmed.contains("%H")
+        || trimmed.contains("%k")
+        || trimmed.contains("%R")
+        || trimmed.contains("%T")
+    {
+        return Some(true);
+    }
+    None
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn detect_posix_locale_24h() -> Option<bool> {
+    if let Ok(out) = std::process::Command::new("locale")
+        .args(["-k", "LC_TIME"])
+        .output()
+    {
+        if out.status.success() {
+            let text = String::from_utf8_lossy(&out.stdout);
+            for line in text.lines() {
+                if let Some(val) = line.trim().strip_prefix("t_fmt=") {
+                    if let Some(is_24) = parse_posix_t_fmt_is_24h(val) {
+                        return Some(is_24);
+                    }
+                }
+            }
+        }
+    }
+    None
+}
+
+#[cfg(target_os = "linux")]
+fn detect_linux_24h_clock() -> bool {
+    // 1. KDE Plasma digital clock explicit override (0 = 12h, 1 = locale default, 2 = 24h)
+    if let Some(config_dir) = dirs::config_dir() {
+        if let Ok(content) =
+            std::fs::read_to_string(config_dir.join("plasma-org.kde.plasma.desktop-appletsrc"))
+        {
+            for raw in content.lines() {
+                let line = raw.trim();
+                if let Some(val) = line.strip_prefix("use24hFormat=") {
+                    match val.trim() {
+                        "0" => return false,
+                        "2" => return true,
+                        _ => {}
+                    }
+                }
+            }
+        }
+    }
+
+    // 2. GNOME / GTK clock-format setting
+    if let Ok(out) = std::process::Command::new("gsettings")
+        .args(["get", "org.gnome.desktop.interface", "clock-format"])
+        .output()
+    {
+        if out.status.success() {
+            let s = String::from_utf8_lossy(&out.stdout).to_lowercase();
+            if s.contains("12h") {
+                return false;
+            } else if s.contains("24h") {
+                return true;
+            }
+        }
+    }
+
+    // 3. POSIX LC_TIME locale (works on KDE Plasma, Sway, Hyprland, XFCE, etc.)
+    if let Some(is_24) = detect_posix_locale_24h() {
+        return is_24;
+    }
+
+    // 4. Env fallback
+    let loc = std::env::var("LC_TIME")
+        .or_else(|_| std::env::var("LC_ALL"))
+        .or_else(|_| std::env::var("LANG"))
+        .unwrap_or_default();
+    let lower = loc.to_lowercase();
+    !(lower.starts_with("en_us")
+        || lower.starts_with("en_in")
+        || lower.starts_with("en_ph")
+        || lower.starts_with("en_au")
+        || lower.starts_with("en_ca"))
+}
+
+#[cfg(target_os = "windows")]
+fn detect_windows_24h_clock() -> bool {
+    use std::os::windows::process::CommandExt;
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    if let Ok(out) = std::process::Command::new("reg")
+        .args([
+            "query",
+            r"HKCU\Control Panel\International",
+            "/v",
+            "sShortTime",
+        ])
+        .creation_flags(CREATE_NO_WINDOW)
+        .output()
+    {
+        if out.status.success() {
+            let s = String::from_utf8_lossy(&out.stdout);
+            for line in s.lines() {
+                if line.contains("sShortTime") {
+                    if let Some(fmt) = line.split_whitespace().last() {
+                        if fmt.contains('H') {
+                            return true;
+                        }
+                        if fmt.contains('h') || fmt.contains("tt") {
+                            return false;
+                        }
+                    }
+                }
+            }
+        }
+    }
+    true
+}
+
+#[cfg(target_os = "macos")]
+fn detect_macos_24h_clock() -> bool {
+    if let Ok(out) = std::process::Command::new("defaults")
+        .args(["read", "-g", "AppleICUForce24HourTime"])
+        .output()
+    {
+        if out.status.success() {
+            let s = String::from_utf8_lossy(&out.stdout).trim().to_string();
+            if s == "1" {
+                return true;
+            } else if s == "0" {
+                return false;
+            }
+        }
+    }
+    if let Ok(out) = std::process::Command::new("defaults")
+        .args(["read", "-g", "AppleICUForce12HourTime"])
+        .output()
+    {
+        if out.status.success() && String::from_utf8_lossy(&out.stdout).trim() == "1" {
+            return false;
+        }
+    }
+    detect_posix_locale_24h().unwrap_or(false)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_posix_time_formats() {
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        {
+            assert_eq!(parse_posix_t_fmt_is_24h("\"%r\""), Some(false));
+            assert_eq!(parse_posix_t_fmt_is_24h("\"%I:%M:%S %p\""), Some(false));
+            assert_eq!(parse_posix_t_fmt_is_24h("\"%H:%M:%S\""), Some(true));
+            assert_eq!(parse_posix_t_fmt_is_24h("\"%T\""), Some(true));
+        }
+        let s12 = crate::state::format_eta_with_clock(600.0, false);
+        assert!(s12.ends_with("AM") || s12.ends_with("PM"));
+        let s24 = crate::state::format_eta_with_clock(600.0, true);
+        assert_eq!(s24.len(), 5);
+        assert!(s24.contains(':'));
+    }
+}

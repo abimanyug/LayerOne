@@ -58,55 +58,133 @@ Automatically appears when Happy Hare v3/v4 is detected (ERCF, PicoMMU, Tradrack
 ### Prebuilt Binaries (Linux · Windows · macOS)
 Download the latest prebuilt archive for your platform from **[GitHub Releases](https://github.com/abimanyug/LayerOne/releases)**.
 
-### Prerequisites (Building from Source)
-Install the [Rust toolchain](https://rustup.rs/):
+---
 
-- **Linux (Arch)**:
-  ```bash
-  sudo pacman -S --needed base-devel pkgconf openssl fontconfig freetype2 libxkbcommon wayland dbus
-  ```
-- **Linux (Fedora)**:
-  ```bash
-  sudo dnf install gcc-c++ pkgconf-pkg-config openssl-devel fontconfig-devel freetype-devel libxkbcommon-devel wayland-devel dbus-devel
-  ```
-- **Linux (Ubuntu / Debian)**:
-  ```bash
-  sudo apt install build-essential pkg-config libssl-dev libfontconfig1-dev libfreetype6-dev libxkbcommon-dev libwayland-dev libdbus-1-dev
-  ```
-- **Windows**: Install [Rustup](https://rustup.rs/) with the MSVC C++ Build Tools (no extra system libraries needed).
-- **macOS**: Install Xcode Command Line Tools (`xcode-select --install`) and [Rustup](https://rustup.rs/).
+## Building from Source
 
-### Build & Install
+> **Tip:** Always build with `--release` for smooth ~25 FPS camera streaming and responsive 3D heightmap rendering.
 
-#### Arch Linux (`PKGBUILD`)
+### Linux (Arch / EndeavourOS / Manjaro)
 
+**Option A — Native `PKGBUILD` (recommended on Arch):**
 ```bash
-# Stable tagged release (from GitHub Releases)
+git clone https://github.com/abimanyug/LayerOne.git
+cd LayerOne
+
+# Build & install latest tagged release
 makepkg -si
 
-# Or latest development snapshot from main
+# Or build & install latest development commit from main
 (cd packaging/arch/layerone-git && makepkg -si)
 ```
 
-#### Any Linux / Windows / macOS
-
+**Option B — Build directly with Cargo:**
 ```bash
-# Build the optimized release binary
+sudo pacman -S --needed base-devel git rust pkgconf openssl fontconfig freetype2 libxkbcommon wayland dbus libxcb
+git clone https://github.com/abimanyug/LayerOne.git
+cd LayerOne
 cargo build --release
-
-# Run directly (Linux / macOS)
 ./target/release/layerone
 
-# Run directly (Windows)
-.\target\release\layerone.exe
-
-# Linux: optional install to ~/.local/bin and desktop application launcher
+# Optional: install into ~/.local/bin and your desktop application launcher
 ./install.sh
 ```
 
-### Useful Launch Options
+### Linux (Ubuntu / Debian / Mint / Pop!_OS)
+```bash
+sudo apt update
+sudo apt install -y \
+  build-essential git pkg-config libssl-dev \
+  libfontconfig1-dev libfreetype6-dev \
+  libxkbcommon-dev libwayland-dev libdbus-1-dev \
+  libxcb-shape0-dev libxcb-xfixes0-dev
+
+# Install Rust if not already installed
+curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh
+source "$HOME/.cargo/env"
+
+git clone https://github.com/abimanyug/LayerOne.git
+cd LayerOne
+cargo build --release
+./target/release/layerone
+
+# Optional: install into ~/.local/bin and your desktop application launcher
+./install.sh
+```
+
+### Linux (Fedora / RHEL)
+```bash
+sudo dnf install -y \
+  gcc-c++ git pkgconf-pkg-config openssl-devel \
+  fontconfig-devel freetype-devel \
+  libxkbcommon-devel wayland-devel dbus-devel libxcb-devel
+
+# Install Rust if not already installed
+curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh
+source "$HOME/.cargo/env"
+
+git clone https://github.com/abimanyug/LayerOne.git
+cd LayerOne
+cargo build --release
+./target/release/layerone
+
+# Optional: install into ~/.local/bin and your desktop application launcher
+./install.sh
+```
+
+### Linux (openSUSE Tumbleweed / Leap)
+```bash
+sudo zypper install -y \
+  gcc-c++ git pkg-config libopenssl-devel \
+  fontconfig-devel freetype2-devel \
+  libxkbcommon-devel wayland-devel dbus-1-devel libxcb-devel
+
+# Install Rust if not already installed
+curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh
+source "$HOME/.cargo/env"
+
+git clone https://github.com/abimanyug/LayerOne.git
+cd LayerOne
+cargo build --release
+./target/release/layerone
+
+# Optional: install into ~/.local/bin and your desktop application launcher
+./install.sh
+```
+
+### Windows (10 / 11)
+1. Install **[Visual Studio Build Tools](https://visualstudio.microsoft.com/visual-cpp-build-tools/)** (select the *Desktop development with C++* workload).
+2. Install **[Git for Windows](https://git-scm.com/download/win)** and **[Rustup](https://rustup.rs/)** (MSVC toolchain).
+3. In PowerShell:
+```powershell
+git clone https://github.com/abimanyug/LayerOne.git
+cd LayerOne
+cargo build --release
+.\target\release\layerone.exe
+```
+
+### macOS (Apple Silicon & Intel)
+```bash
+# Install Xcode Command Line Tools
+xcode-select --install
+
+# Install Rust if not already installed
+curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh
+source "$HOME/.cargo/env"
+
+git clone https://github.com/abimanyug/LayerOne.git
+cd LayerOne
+cargo build --release
+./target/release/layerone
+```
+
+### Running Tests & Launch Options
 
 ```bash
+# Run unit tests
+cargo test
+
+# Useful CLI flags
 ./target/release/layerone --setup                       # Re-open the first-time printer setup wizard
 ./target/release/layerone --url http://mainsailos.local # Connect to a different Moonraker URL for this session
 ```

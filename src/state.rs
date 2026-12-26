@@ -1292,11 +1292,19 @@ pub fn format_duration(seconds: f64) -> String {
 }
 
 pub fn format_eta(remaining_secs: f64) -> String {
+    format_eta_with_clock(remaining_secs, crate::platform::uses_24h_clock())
+}
+
+pub fn format_eta_with_clock(remaining_secs: f64, use_24h: bool) -> String {
     if remaining_secs <= 0.0 {
         return "--:--".to_string();
     }
     let eta = chrono::Local::now() + chrono::Duration::seconds(remaining_secs as i64);
-    eta.format("%H:%M").to_string()
+    if use_24h {
+        eta.format("%H:%M").to_string()
+    } else {
+        eta.format("%-I:%M %p").to_string()
+    }
 }
 
 pub fn format_bytes(bytes: u64) -> String {
