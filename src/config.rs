@@ -28,6 +28,7 @@ impl Default for PrinterProfile {
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
 pub enum ThemePreference {
+    #[serde(alias = "FollowSystem")]
     FollowKde,
     Dark,
     Light,

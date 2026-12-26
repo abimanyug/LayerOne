@@ -1,12 +1,13 @@
 #![recursion_limit = "256"]
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod app;
 mod camera;
 mod chart;
 mod config;
 mod heightmap;
-mod kde;
 mod moonraker;
+mod platform;
 mod state;
 
 use clap::Parser;
@@ -15,7 +16,7 @@ use clap::Parser;
 #[command(
     name = "layerone",
     version,
-    about = "Native KDE Plasma 6 monitor & controller for Klipper/Moonraker 3D printers"
+    about = "Fast, native cross-platform desktop cockpit for Klipper/Moonraker 3D printers"
 )]
 struct Cli {
     /// Open the First-Boot Setup screen to configure your printer
@@ -65,8 +66,8 @@ mod tests {
     }
 
     #[test]
-    fn detects_kde_theme_without_panicking() {
-        let info = kde::detect_kde_theme();
+    fn detects_system_theme_without_panicking() {
+        let info = platform::detect_system_theme();
         assert!(info.accent_rgb.iter().any(|&c| c > 0));
     }
 

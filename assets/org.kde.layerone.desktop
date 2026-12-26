@@ -2,7 +2,7 @@
 Type=Application
 Name=LayerOne
 GenericName=3D Printer Cockpit
-Comment=Native KDE Plasma 6 cockpit for Klipper/Moonraker 3D printers & Happy Hare MMU
+Comment=Native desktop cockpit for Klipper/Moonraker 3D printers & Happy Hare MMU
 Exec=layerone
 Icon=org.kde.layerone
 Terminal=false

@@ -8,7 +8,7 @@ use crate::heightmap::{
     map_2d_uv_to_bed_xy, render_colorbar, render_exclude_map, render_heightmap_interactive,
     HeightmapOptions, HeightmapView,
 };
-use crate::kde::{detect_kde_theme, send_notification, KdeThemeInfo, TrayHandle};
+use crate::platform::{detect_system_theme, send_notification, SystemThemeInfo, TrayHandle};
 use crate::moonraker::{spawn_worker, MoonrakerCommand, MoonrakerEvent};
 use crate::state::{
     format_bytes, format_duration, format_eta, is_temp_spam_line, ConnectionState, ConsoleKind,
@@ -45,7 +45,7 @@ enum ConfirmAction {
 
 struct Controller {
     config: AppConfig,
-    kde_theme: KdeThemeInfo,
+    kde_theme: SystemThemeInfo,
     tray: TrayHandle,
     state: PrinterState,
     url_override: Option<String>,
@@ -2591,10 +2591,11 @@ pub fn run(setup_flag: bool, url_override: Option<String>) -> Result<(), slint::
     let config = AppConfig::load();
     let show_setup = setup_flag || (!config.setup_completed && url_override.is_none());
 
-    let kde_theme = detect_kde_theme();
+    let kde_theme = detect_system_theme();
     let tray = TrayHandle::spawn();
     let (cmd_tx, evt_rx) = spawn_worker();
 
+    #[cfg(target_os = "linux")]
     let _ = slint::set_xdg_app_id("org.kde.layerone");
     let win = AppWindow::new()?;
     win.set_config_path(AppConfig::config_path().display().to_string().into());

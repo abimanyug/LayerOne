@@ -5,8 +5,8 @@
 <h1 align="center">LayerOne</h1>
 
 <p align="center">
-  <strong>A fast, native Linux desktop cockpit for Klipper &amp; Moonraker 3D printers.</strong><br/>
-  Monitor prints, inspect 3D bed meshes, manage Happy Hare MMUs, and tune your printer — without keeping a browser tab open.
+  <strong>A fast, native cross-platform desktop cockpit for Klipper &amp; Moonraker 3D printers.</strong><br/>
+  Runs natively on <strong>Linux</strong> (any desktop environment), <strong>Windows</strong>, and <strong>macOS</strong> — monitor prints, inspect 3D bed meshes, manage Happy Hare MMUs, and tune your printer without keeping a browser tab open.
 </p>
 
 <p align="center">
@@ -46,29 +46,35 @@ Automatically appears when Happy Hare v3/v4 is detected (ERCF, PicoMMU, Tradrack
 - **Machine Health**: Live host CPU, memory, and temperature monitoring, Klipper/Moonraker/Crowsnest service restarts, software update manager, server warnings, and print history with success-rate stats.
 
 ### Desktop Integration & Personalization
+- **Universal Native App**: Runs natively on **Linux** (KDE Plasma, GNOME, Hyprland, Sway, XFCE, X11 & Wayland), **Windows 10/11**, and **macOS** (Apple Silicon & Intel).
 - **Multi-Printer Profiles**: Guided first-run setup wizard and instant profile switching from the top bar.
-- **5 Built-in Color Schemes**: Switch live between **Plasma**, **Voron**, **Nord**, **Amber**, and **Emerald** in both Dark and Light modes, or automatically follow your KDE Plasma theme and accent color.
-- **System Tray & Notifications**: Live status in your system tray and native desktop alerts when prints complete, pause, error, or need MMU attention.
+- **5 Built-in Color Schemes**: Switch live between **Plasma**, **Voron**, **Nord**, **Amber**, and **Emerald** in both Dark and Light modes, or automatically follow your OS Dark/Light theme and accent color.
+- **System Tray & Notifications**: Native desktop notifications across Linux, Windows, and macOS (plus StatusNotifierItem system tray on Linux) when prints complete, pause, error, or need MMU attention.
 
 ---
 
 ## Getting Started
 
-### Prerequisites (Linux)
-Install the [Rust toolchain](https://rustup.rs/) and system libraries for your distribution:
+### Prebuilt Binaries (Linux · Windows · macOS)
+Download the latest prebuilt archive for your platform from **[GitHub Releases](https://github.com/abimanyug/LayerOne/releases)**.
 
-- **Arch Linux**:
+### Prerequisites (Building from Source)
+Install the [Rust toolchain](https://rustup.rs/):
+
+- **Linux (Arch)**:
   ```bash
   sudo pacman -S --needed base-devel pkgconf openssl fontconfig freetype2 libxkbcommon wayland dbus
   ```
-- **Fedora**:
+- **Linux (Fedora)**:
   ```bash
   sudo dnf install gcc-c++ pkgconf-pkg-config openssl-devel fontconfig-devel freetype-devel libxkbcommon-devel wayland-devel dbus-devel
   ```
-- **Ubuntu / Debian / KDE Neon**:
+- **Linux (Ubuntu / Debian)**:
   ```bash
   sudo apt install build-essential pkg-config libssl-dev libfontconfig1-dev libfreetype6-dev libxkbcommon-dev libwayland-dev libdbus-1-dev
   ```
+- **Windows**: Install [Rustup](https://rustup.rs/) with the MSVC C++ Build Tools (no extra system libraries needed).
+- **macOS**: Install Xcode Command Line Tools (`xcode-select --install`) and [Rustup](https://rustup.rs/).
 
 ### Build & Install
 
@@ -82,16 +88,19 @@ makepkg -si
 (cd packaging/arch/layerone-git && makepkg -si)
 ```
 
-#### Manual Build (Any Linux)
+#### Any Linux / Windows / macOS
 
 ```bash
 # Build the optimized release binary
 cargo build --release
 
-# Run directly
+# Run directly (Linux / macOS)
 ./target/release/layerone
 
-# Or install to ~/.local/bin and your KDE Plasma application launcher
+# Run directly (Windows)
+.\target\release\layerone.exe
+
+# Linux: optional install to ~/.local/bin and desktop application launcher
 ./install.sh
 ```
 
