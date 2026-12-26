@@ -516,78 +516,136 @@ export component AppWindow inherits Window {
             border-width: 1px;
             border-color: Theme.border;
 
+            // Left: Brand + Profile Selector
             HorizontalLayout {
-                padding-left: 14px;
-                padding-right: 14px;
-                spacing: 10px;
-
-                HorizontalLayout {
-                    spacing: 9px;
-                    Image {
-                        width: 22px;
-                        height: 22px;
-                        source: @image-url("../assets/org.kde.layerone.svg");
-                        y: (parent.height - self.height) / 2;
-                    }
-                    Rectangle {
-                        width: 8px; height: 8px; border-radius: 4px;
-                        y: (parent.height - self.height) / 2;
-                        background: root.status-dot-color;
-                    }
-                    Text {
-                        text: "LayerOne";
-                        font-size: 14.5px;
-                        font-weight: 700;
-                        color: Theme.text;
-                        vertical-alignment: center;
-                    }
-                    ModernButton {
-                        horizontal-stretch: 0;
-                        height: 28px;
-                        label: active-profile-name + (profiles.length > 1 ? " ▾" : "");
-                        variant: "secondary";
-                        pad-x: 11px; pad-y: 0px; font-sz: 12px;
-                        y: (parent.height - self.height) / 2;
-                        clicked => { root.cycle-profile(); }
-                    }
-                }
-
-                Rectangle { horizontal-stretch: 1; }
-
-                SegmentedTrack {
-                    height: 32px;
+                x: 14px;
+                y: (parent.height - self.height) / 2;
+                width: self.preferred-width;
+                height: 32px;
+                spacing: 9px;
+                Image {
+                    width: 22px;
+                    height: 22px;
+                    source: @image-url("../assets/org.kde.layerone.svg");
                     y: (parent.height - self.height) / 2;
-                    HorizontalLayout {
-                        padding: 3px;
-                        spacing: 2px;
-                        SegBtn { label: "Cockpit"; active: root.active-page == 0; pad-x: 10px; clicked => { root.active-page = 0; root.page-selected(0); } }
-                        if mmu-present: SegBtn { label: (mmu-paused || mmu-locked) ? "MMU !" : "MMU"; active: root.active-page == 1; alert: root.mmu-paused || root.mmu-locked; pad-x: 10px; clicked => { root.active-page = 1; root.page-selected(1); } }
-                        SegBtn { label: "Calibration"; active: root.active-page == 2; pad-x: 10px; clicked => { root.active-page = 2; root.page-selected(2); } }
-                        SegBtn { label: "Tuning"; active: root.active-page == 3; pad-x: 10px; clicked => { root.active-page = 3; root.page-selected(3); } }
-                        SegBtn { label: "Files"; active: root.active-page == 4; pad-x: 10px; clicked => { root.active-page = 4; root.page-selected(4); } }
-                        SegBtn { label: "Machine"; active: root.active-page == 5; pad-x: 10px; clicked => { root.active-page = 5; root.page-selected(5); } }
-                        SegBtn { label: "Settings"; active: root.active-page == 6; pad-x: 10px; clicked => { root.active-page = 6; root.page-selected(6); } }
-                    }
                 }
+                Rectangle {
+                    width: 8px; height: 8px; border-radius: 4px;
+                    y: (parent.height - self.height) / 2;
+                    background: root.status-dot-color;
+                }
+                Text {
+                    horizontal-stretch: 0;
+                    text: "LayerOne";
+                    font-size: 14.5px;
+                    font-weight: 700;
+                    color: Theme.text;
+                    vertical-alignment: center;
+                }
+                ModernButton {
+                    horizontal-stretch: 0;
+                    height: 28px;
+                    label: active-profile-name + (profiles.length > 1 ? " ▾" : "");
+                    variant: "secondary";
+                    pad-x: 11px; pad-y: 0px; font-sz: 12px;
+                    y: (parent.height - self.height) / 2;
+                    clicked => { root.cycle-profile(); }
+                }
+            }
 
-                Rectangle { horizontal-stretch: 1; }
-
+            // Center: Navigation Tabs (true horizontal center relative to full window width)
+            SegmentedTrack {
+                width: self.preferred-width;
+                x: (parent.width - self.width) / 2;
+                y: (parent.height - self.height) / 2;
+                height: 32px;
                 HorizontalLayout {
-                    spacing: 6px;
-                    if save-config-pending: ModernButton {
-                        horizontal-stretch: 0;
-                        height: 28px;
-                        label: "Save Config";
-                        variant: "tinted";
-                        tint: Theme.warning;
-                        enabled: !root.print-active;
-                        pad-x: 11px; pad-y: 0px;
+                    padding: 3px;
+                    spacing: 2px;
+                    SegBtn { label: "Cockpit"; active: root.active-page == 0; pad-x: 10px; clicked => { root.active-page = 0; root.page-selected(0); } }
+                    if mmu-present: SegBtn { label: (mmu-paused || mmu-locked) ? "MMU !" : "MMU"; active: root.active-page == 1; alert: root.mmu-paused || root.mmu-locked; pad-x: 10px; clicked => { root.active-page = 1; root.page-selected(1); } }
+                    SegBtn { label: "Calibration"; active: root.active-page == 2; pad-x: 10px; clicked => { root.active-page = 2; root.page-selected(2); } }
+                    SegBtn { label: "Tuning"; active: root.active-page == 3; pad-x: 10px; clicked => { root.active-page = 3; root.page-selected(3); } }
+                    SegBtn { label: "Files"; active: root.active-page == 4; pad-x: 10px; clicked => { root.active-page = 4; root.page-selected(4); } }
+                    SegBtn { label: "Machine"; active: root.active-page == 5; pad-x: 10px; clicked => { root.active-page = 5; root.page-selected(5); } }
+                    SegBtn { label: "Settings"; active: root.active-page == 6; pad-x: 10px; clicked => { root.active-page = 6; root.page-selected(6); } }
+                }
+            }
+
+            // Right: Contextual Actions + Emergency Stop Icon
+            HorizontalLayout {
+                width: self.preferred-width;
+                x: parent.width - self.width - 14px;
+                y: (parent.height - self.height) / 2;
+                height: 32px;
+                spacing: 8px;
+                if save-config-pending: ModernButton {
+                    horizontal-stretch: 0;
+                    height: 28px;
+                    label: "Save Config";
+                    variant: "tinted";
+                    tint: Theme.warning;
+                    enabled: !root.print-active;
+                    pad-x: 11px; pad-y: 0px;
+                    y: (parent.height - self.height) / 2;
+                    clicked => { root.request-save-config(); }
+                }
+                if connected && show-connection-banner: ModernButton {
+                    horizontal-stretch: 0;
+                    height: 28px;
+                    label: "Restart FW";
+                    variant: "tinted";
+                    tint: Theme.warning;
+                    enabled: !root.print-active;
+                    pad-x: 11px; pad-y: 0px;
+                    y: (parent.height - self.height) / 2;
+                    clicked => { root.firmware-restart(); }
+                }
+                // Ultra-minimal Emergency Stop icon button (vector octagon + !)
+                Rectangle {
+                    horizontal-stretch: 0;
+                    width: 34px;
+                    height: 28px;
+                    border-radius: 8px;
+                    y: (parent.height - self.height) / 2;
+                    opacity: root.connected ? 1.0 : 0.40;
+                    background: (root.connected && estop-ta.pressed) ? Theme.danger.darker(0.18)
+                        : (root.connected && estop-ta.has-hover) ? Theme.danger.brighter(0.12)
+                        : Theme.danger;
+                    border-width: 1px;
+                    border-color: Theme.danger.brighter(0.25);
+                    animate background, opacity { duration: 100ms; }
+
+                    Path {
+                        width: 18px;
+                        height: 18px;
+                        x: (parent.width - self.width) / 2;
                         y: (parent.height - self.height) / 2;
-                        clicked => { root.request-save-config(); }
+                        viewbox-x: 0; viewbox-y: 0;
+                        viewbox-width: 24; viewbox-height: 24;
+                        stroke: #ffffff;
+                        stroke-width: 2.2px;
+                        fill: transparent;
+                        commands: "M 7.86 2 L 16.14 2 L 22 7.86 L 22 16.14 L 16.14 22 L 7.86 22 L 2 16.14 L 2 7.86 Z";
                     }
-                    ModernButton { horizontal-stretch: 0; height: 28px; label: "Cooldown"; variant: "secondary"; enabled: !root.print-active; pad-y: 0px; y: (parent.height - self.height) / 2; clicked => { root.cooldown(); } }
-                    ModernButton { horizontal-stretch: 0; height: 28px; label: "Restart FW"; variant: "secondary"; enabled: !root.print-active; pad-y: 0px; y: (parent.height - self.height) / 2; clicked => { root.firmware-restart(); } }
-                    ModernButton { horizontal-stretch: 0; height: 28px; label: "E-STOP"; variant: "danger-solid"; pad-x: 14px; pad-y: 0px; y: (parent.height - self.height) / 2; clicked => { root.request-estop(); } }
+                    Path {
+                        width: 18px;
+                        height: 18px;
+                        x: (parent.width - self.width) / 2;
+                        y: (parent.height - self.height) / 2;
+                        viewbox-x: 0; viewbox-y: 0;
+                        viewbox-width: 24; viewbox-height: 24;
+                        stroke: #ffffff;
+                        stroke-width: 2.4px;
+                        stroke-line-cap: round;
+                        commands: "M 12 7.5 L 12 13.5 M 12 16.8 L 12 17.0";
+                    }
+
+                    estop-ta := TouchArea {
+                        enabled: root.connected;
+                        mouse-cursor: root.connected ? pointer : default;
+                        clicked => { root.request-estop(); }
+                    }
                 }
             }
         }

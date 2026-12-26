@@ -48,6 +48,8 @@ export component CockpitView inherits Rectangle {
     in property <bool> has-shaketune: false;
     in property <bool> is-printing: false;
     in property <bool> print-active: false;
+    property <bool> motion-locked: !root.connected || root.print-active;
+    property <bool> jog-locked: !root.connected || root.is-printing;
     in property <bool> mmu-can-send: true;
     in property <string> z-offset-str: "+0.000 mm";
     in-out property <float> fan-pct: 0.0;
@@ -212,25 +214,55 @@ export component CockpitView inherits Rectangle {
         }
 
         if !mmu-paused && !mmu-locked && show-connection-banner: Rectangle {
-            height: 34px;
+            height: 38px;
             border-radius: 10px;
-            background: Theme.warning.with-alpha(0.12);
+            property <color> bar-tint: root.connected ? Theme.warning : Theme.danger;
+            background: bar-tint.with-alpha(0.11);
             border-width: 1px;
-            border-color: Theme.warning.with-alpha(0.32);
+            border-color: bar-tint.with-alpha(0.35);
             HorizontalLayout {
                 padding-left: 12px;
                 padding-right: 10px;
                 spacing: 8px;
+                Rectangle {
+                    horizontal-stretch: 0;
+                    width: 8px;
+                    height: 8px;
+                    border-radius: 4px;
+                    y: (parent.height - self.height) / 2;
+                    background: bar-tint;
+                }
                 Text {
                     text: connection-banner;
                     font-size: 12px;
+                    font-weight: 500;
                     color: Theme.text;
                     vertical-alignment: center;
                     horizontal-stretch: 1;
                     overflow: elide;
                 }
-                ModernButton { label: "Reconnect"; variant: "secondary"; pad-y: 4px; clicked => { root.reconnect(); } }
-                ModernButton { label: "Settings"; variant: "secondary"; pad-y: 4px; clicked => { root.open-page(6); } }
+                ModernButton {
+                    horizontal-stretch: 0;
+                    height: 26px;
+                    label: "Reconnect";
+                    variant: "secondary";
+                    pad-x: 11px;
+                    pad-y: 0px;
+                    font-sz: 11.5px;
+                    y: (parent.height - self.height) / 2;
+                    clicked => { root.reconnect(); }
+                }
+                ModernButton {
+                    horizontal-stretch: 0;
+                    height: 26px;
+                    label: "Settings";
+                    variant: "secondary";
+                    pad-x: 11px;
+                    pad-y: 0px;
+                    font-sz: 11.5px;
+                    y: (parent.height - self.height) / 2;
+                    clicked => { root.open-page(6); }
+                }
             }
         }
 
@@ -375,6 +407,7 @@ export component CockpitView inherits Rectangle {
                             horizontal-stretch: 0;
                             label: "Print File";
                             variant: "primary";
+                            enabled: root.connected;
                             pad-x: 14px;
                             pad-y: 5px;
                             clicked => { root.open-page(4); }
@@ -430,8 +463,8 @@ export component CockpitView inherits Rectangle {
                                 step-size: root.step-size;
                                 homed-xy: root.homed-x && root.homed-y;
                                 homed-z: root.homed-z;
-                                enabled: !root.is-printing;
-                                home-enabled: !root.print-active;
+                                enabled: !root.jog-locked;
+                                home-enabled: !root.motion-locked;
                                 jog(a, d) => { root.jog-axis(a, d); }
                                 home-xy => { root.home-axes("X Y"); }
                                 home-z => { root.home-axes("Z"); }
@@ -521,7 +554,7 @@ export component CockpitView inherits Rectangle {
                                     horizontal-stretch: 2;
                                     label: "Home All";
                                     variant: "primary";
-                                    enabled: !root.print-active;
+                                    enabled: !root.motion-locked;
                                     pad-x: 10px;
                                     pad-y: 6px;
                                     clicked => { root.home-axes(""); }
@@ -529,7 +562,7 @@ export component CockpitView inherits Rectangle {
                                 SegmentedTrack {
                                     horizontal-stretch: 3;
                                     height: 30px;
-                                    opacity: root.print-active ? 0.45 : 1.0;
+                                    opacity: root.motion-locked ? 0.45 : 1.0;
                                     HorizontalLayout {
                                         padding: 2px;
                                         spacing: 2px;
@@ -550,8 +583,8 @@ export component CockpitView inherits Rectangle {
                                             horizontal-stretch: 1;
                                             border-radius: 7px;
                                             background: ax.homed
-                                                ? ((ax-ta.has-hover && !root.print-active) ? Theme.positive.with-alpha(0.28) : Theme.positive.with-alpha(0.18))
-                                                : ((ax-ta.has-hover && !root.print-active) ? Theme.hover : Theme.card-elevated);
+                                                ? ((ax-ta.has-hover && !root.motion-locked) ? Theme.positive.with-alpha(0.28) : Theme.positive.with-alpha(0.18))
+                                                : ((ax-ta.has-hover && !root.motion-locked) ? Theme.hover : Theme.card-elevated);
                                             border-width: 1px;
                                             border-color: ax.homed ? Theme.positive.with-alpha(0.45) : Theme.border;
                                             animate background, border-color { duration: 110ms; }
@@ -564,8 +597,8 @@ export component CockpitView inherits Rectangle {
                                                 vertical-alignment: center;
                                             }
                                             ax-ta := TouchArea {
-                                                enabled: !root.print-active;
-                                                mouse-cursor: !root.print-active ? pointer : default;
+                                                enabled: !root.motion-locked;
+                                                mouse-cursor: !root.motion-locked ? pointer : default;
                                                 clicked => { root.home-axes(ax.label); }
                                             }
                                         }
@@ -575,7 +608,7 @@ export component CockpitView inherits Rectangle {
                                     horizontal-stretch: 2;
                                     label: "Center Bed";
                                     variant: "secondary";
-                                    enabled: !root.print-active;
+                                    enabled: !root.motion-locked;
                                     pad-x: 8px; pad-y: 6px;
                                     clicked => { root.center-bed(); }
                                 }
@@ -588,7 +621,7 @@ export component CockpitView inherits Rectangle {
                                     horizontal-stretch: 1;
                                     label: "Motors Off";
                                     variant: "secondary";
-                                    enabled: !root.print-active && (root.steppers-enabled || root.is-homed);
+                                    enabled: !root.motion-locked && (root.steppers-enabled || root.is-homed);
                                     pad-y: 6px;
                                     clicked => { root.disable-steppers(); }
                                 }
@@ -597,7 +630,7 @@ export component CockpitView inherits Rectangle {
                                     label: z-tilt-applied ? "Z-Tilt ✓" : "Z-Tilt";
                                     variant: "tinted";
                                     tint: z-tilt-applied ? Theme.positive : Theme.accent;
-                                    enabled: !root.print-active;
+                                    enabled: !root.motion-locked;
                                     pad-y: 6px;
                                     clicked => { root.send-gcode("Z_TILT_ADJUST"); }
                                 }
@@ -606,7 +639,7 @@ export component CockpitView inherits Rectangle {
                                     label: qgl-applied ? "QGL ✓" : "QGL";
                                     variant: "tinted";
                                     tint: qgl-applied ? Theme.positive : Theme.accent;
-                                    enabled: !root.print-active;
+                                    enabled: !root.motion-locked;
                                     pad-y: 6px;
                                     clicked => { root.send-gcode("QUAD_GANTRY_LEVEL"); }
                                 }
@@ -615,7 +648,7 @@ export component CockpitView inherits Rectangle {
                                     label: "Screws Tilt";
                                     variant: "tinted";
                                     tint: Theme.accent;
-                                    enabled: !root.print-active;
+                                    enabled: !root.motion-locked;
                                     pad-y: 6px;
                                     clicked => { root.screws-tilt(); }
                                 }
@@ -632,16 +665,17 @@ export component CockpitView inherits Rectangle {
                                     HorizontalLayout {
                                         padding: 2px;
                                         spacing: 2px;
-                                        SegBtn { label: "-0.05"; pad-x: 4px; pad-y: 2px; font-sz: 10.5px; clicked => { root.adjust-z-offset(-0.05); } }
-                                        SegBtn { label: "-0.01"; pad-x: 4px; pad-y: 2px; font-sz: 10.5px; clicked => { root.adjust-z-offset(-0.01); } }
-                                        SegBtn { label: "+0.01"; pad-x: 4px; pad-y: 2px; font-sz: 10.5px; clicked => { root.adjust-z-offset(0.01); } }
-                                        SegBtn { label: "+0.05"; pad-x: 4px; pad-y: 2px; font-sz: 10.5px; clicked => { root.adjust-z-offset(0.05); } }
+                                        SegBtn { label: "-0.05"; enabled: root.connected; pad-x: 4px; pad-y: 2px; font-sz: 10.5px; clicked => { root.adjust-z-offset(-0.05); } }
+                                        SegBtn { label: "-0.01"; enabled: root.connected; pad-x: 4px; pad-y: 2px; font-sz: 10.5px; clicked => { root.adjust-z-offset(-0.01); } }
+                                        SegBtn { label: "+0.01"; enabled: root.connected; pad-x: 4px; pad-y: 2px; font-sz: 10.5px; clicked => { root.adjust-z-offset(0.01); } }
+                                        SegBtn { label: "+0.05"; enabled: root.connected; pad-x: 4px; pad-y: 2px; font-sz: 10.5px; clicked => { root.adjust-z-offset(0.05); } }
                                     }
                                 }
                                 ModernButton {
                                     label: "Apply";
                                     variant: "tinted";
                                     tint: Theme.positive;
+                                    enabled: root.connected;
                                     pad-x: 9px;
                                     pad-y: 4px;
                                     font-sz: 11px;
@@ -666,9 +700,9 @@ export component CockpitView inherits Rectangle {
                                     HorizontalLayout {
                                         padding: 2px;
                                         spacing: 2px;
-                                        SegBtn { label: "Off"; active: fan-pct < 1; pad-x: 6px; pad-y: 1px; font-sz: 10px; clicked => { root.fan-pct = 0; root.set-fan(0); } }
-                                        SegBtn { label: "50%"; active: Math.abs(fan-pct - 50) < 3; pad-x: 6px; pad-y: 1px; font-sz: 10px; clicked => { root.fan-pct = 50; root.set-fan(50); } }
-                                        SegBtn { label: "100%"; active: fan-pct > 97; pad-x: 6px; pad-y: 1px; font-sz: 10px; clicked => { root.fan-pct = 100; root.set-fan(100); } }
+                                        SegBtn { label: "Off"; active: fan-pct < 1; enabled: root.connected; pad-x: 6px; pad-y: 1px; font-sz: 10px; clicked => { root.fan-pct = 0; root.set-fan(0); } }
+                                        SegBtn { label: "50%"; active: Math.abs(fan-pct - 50) < 3; enabled: root.connected; pad-x: 6px; pad-y: 1px; font-sz: 10px; clicked => { root.fan-pct = 50; root.set-fan(50); } }
+                                        SegBtn { label: "100%"; active: fan-pct > 97; enabled: root.connected; pad-x: 6px; pad-y: 1px; font-sz: 10px; clicked => { root.fan-pct = 100; root.set-fan(100); } }
                                     }
                                 }
                             }
@@ -705,9 +739,9 @@ export component CockpitView inherits Rectangle {
                             if has-shaketune: HorizontalLayout {
                                 spacing: 6px;
                                 Text { text: "Shake&Tune"; font-size: 10.5px; font-weight: 700; color: Theme.text-muted; vertical-alignment: center; }
-                                ModernButton { horizontal-stretch: 1; label: "Axes Shaper"; variant: "secondary"; enabled: !root.print-active; pad-x: 6px; pad-y: 4px; font-sz: 10.5px; clicked => { root.send-gcode("AXES_SHAPER_CALIBRATION"); } }
-                                ModernButton { horizontal-stretch: 1; label: "Compare Belts"; variant: "secondary"; enabled: !root.print-active; pad-x: 6px; pad-y: 4px; font-sz: 10.5px; clicked => { root.send-gcode("COMPARE_BELTS_RESPONSES"); } }
-                                ModernButton { horizontal-stretch: 1; label: "Vibrations"; variant: "secondary"; enabled: !root.print-active; pad-x: 6px; pad-y: 4px; font-sz: 10.5px; clicked => { root.send-gcode("CREATE_VIBRATIONS_PROFILE"); } }
+                                ModernButton { horizontal-stretch: 1; label: "Axes Shaper"; variant: "secondary"; enabled: !root.motion-locked; pad-x: 6px; pad-y: 4px; font-sz: 10.5px; clicked => { root.send-gcode("AXES_SHAPER_CALIBRATION"); } }
+                                ModernButton { horizontal-stretch: 1; label: "Compare Belts"; variant: "secondary"; enabled: !root.motion-locked; pad-x: 6px; pad-y: 4px; font-sz: 10.5px; clicked => { root.send-gcode("COMPARE_BELTS_RESPONSES"); } }
+                                ModernButton { horizontal-stretch: 1; label: "Vibrations"; variant: "secondary"; enabled: !root.motion-locked; pad-x: 6px; pad-y: 4px; font-sz: 10.5px; clicked => { root.send-gcode("CREATE_VIBRATIONS_PROFILE"); } }
                             }
                         }
                     }
@@ -825,6 +859,7 @@ export component CockpitView inherits Rectangle {
                             ModernButton {
                                 label: "Send";
                                 variant: "primary";
+                                enabled: root.connected;
                                 pad-x: 16px;
                                 clicked => {
                                     if (root.console-input != "") {
@@ -1154,10 +1189,10 @@ export component CockpitView inherits Rectangle {
                             // Quick Material Presets tucked cleanly into header row!
                             HorizontalLayout {
                                 spacing: 5px;
-                                ModernButton { label: "Off"; variant: "secondary"; enabled: !root.print-active; pad-x: 8px; pad-y: 3px; font-sz: 10.5px; clicked => { root.cooldown(); } }
-                                ModernButton { label: "PLA"; variant: "secondary"; enabled: !root.is-printing; pad-x: 8px; pad-y: 3px; font-sz: 10.5px; clicked => { root.apply-preset(210, 60); } }
-                                ModernButton { label: "PETG"; variant: "secondary"; enabled: !root.is-printing; pad-x: 8px; pad-y: 3px; font-sz: 10.5px; clicked => { root.apply-preset(235, 80); } }
-                                ModernButton { label: "ASA"; variant: "secondary"; enabled: !root.is-printing; pad-x: 8px; pad-y: 3px; font-sz: 10.5px; clicked => { root.apply-preset(245, 105); } }
+                                ModernButton { label: "Off"; variant: "secondary"; enabled: !root.motion-locked; pad-x: 8px; pad-y: 3px; font-sz: 10.5px; clicked => { root.cooldown(); } }
+                                ModernButton { label: "PLA"; variant: "secondary"; enabled: !root.jog-locked; pad-x: 8px; pad-y: 3px; font-sz: 10.5px; clicked => { root.apply-preset(210, 60); } }
+                                ModernButton { label: "PETG"; variant: "secondary"; enabled: !root.jog-locked; pad-x: 8px; pad-y: 3px; font-sz: 10.5px; clicked => { root.apply-preset(235, 80); } }
+                                ModernButton { label: "ASA"; variant: "secondary"; enabled: !root.jog-locked; pad-x: 8px; pad-y: 3px; font-sz: 10.5px; clicked => { root.apply-preset(245, 105); } }
                             }
                         }
 

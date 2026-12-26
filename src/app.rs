@@ -434,7 +434,26 @@ impl Controller {
                     format!("Connecting to Moonraker at {}…", self.active_base_url)
                 }
                 ConnectionState::Error(e) => {
-                    format!("Cannot reach {} ({e})", self.active_base_url)
+                    let lower = e.to_lowercase();
+                    let reason = if lower.contains("no route to host")
+                        || lower.contains("host unreachable")
+                        || lower.contains("os error 113")
+                    {
+                        "host unreachable"
+                    } else if lower.contains("connection refused") || lower.contains("os error 111")
+                    {
+                        "connection refused"
+                    } else if lower.contains("timed out") || lower.contains("timeout") {
+                        "timed out"
+                    } else if lower.contains("lookup")
+                        || lower.contains("resolve")
+                        || lower.contains("name or service")
+                    {
+                        "hostname not found"
+                    } else {
+                        "network error"
+                    };
+                    format!("Printer offline — cannot reach {} ({reason})", self.active_base_url)
                 }
                 ConnectionState::Disconnected => format!("Offline ({})", self.active_base_url),
                 ConnectionState::Connected => {
@@ -484,13 +503,17 @@ impl Controller {
             self.thumb_dirty = false;
         }
         win.set_print_state(
-            if is_busy {
+            if !st.connection.is_connected() {
+                "OFFLINE".into()
+            } else if is_busy {
                 "BUSY".into()
             } else {
                 st.print_state.to_uppercase().into()
             },
         );
-        let state_col = if is_busy {
+        let state_col = if !st.connection.is_connected() {
+            Color::from_rgb_u8(248, 113, 113)
+        } else if is_busy {
             Color::from_rgb_u8(251, 191, 36)
         } else {
             match st.print_state.as_str() {
