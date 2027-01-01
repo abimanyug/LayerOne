@@ -71,6 +71,7 @@ struct Controller {
     config_active_path: String,
     config_loading_path: Option<String>,
     config_saving_path: Option<String>,
+    config_open_after_save: Option<String>,
     config_is_image: bool,
     config_active_bytes: Option<Vec<u8>>,
     config_original_content: String,
@@ -1575,9 +1576,11 @@ impl Controller {
             }
             .into(),
         );
-        win.set_mesh_min(format!("{:+.3}", st.bed_mesh.min_z).into());
-        win.set_mesh_max(format!("{:+.3}", st.bed_mesh.max_z).into());
-        win.set_mesh_variance(format!("{:.3} mm", st.bed_mesh.variance).into());
+        if self.mesh_delta_baseline.is_none() {
+            win.set_mesh_min(format!("{:+.3}", st.bed_mesh.min_z).into());
+            win.set_mesh_max(format!("{:+.3}", st.bed_mesh.max_z).into());
+            win.set_mesh_variance(format!("{:.3} mm", st.bed_mesh.variance).into());
+        }
 
         let (rating_lbl, rating_tier) = st.bed_mesh.flatness_rating();
         win.set_mesh_rating(rating_lbl.into());
@@ -1603,8 +1606,10 @@ impl Controller {
                 )
                 .into(),
             );
-            win.set_mesh_mean_str(format!("{:+.3} mm", st.bed_mesh.mean_z).into());
-            win.set_mesh_stddev_str(format!("σ {:.3} mm", st.bed_mesh.std_dev).into());
+            if self.mesh_delta_baseline.is_none() {
+                win.set_mesh_mean_str(format!("{:+.3} mm", st.bed_mesh.mean_z).into());
+                win.set_mesh_stddev_str(format!("σ {:.3} mm", st.bed_mesh.std_dev).into());
+            }
 
             let tx = st.bed_mesh.tilt_x;
             win.set_mesh_tilt_x_str(format!("{:+.3} mm", tx).into());
@@ -2127,6 +2132,9 @@ impl Controller {
                     self.probe_cal_kind = 0;
                     self.probe_drift_active = false;
                     self.probe_drive_done = false;
+                    self.mesh_delta_baseline = None;
+                    self.pending_open_latest_shaketune = false;
+                    win.set_mesh_delta_baseline("".into());
                     self.ttg_draft.clear();
                     self.thumb_dirty = true;
                     self.mesh_dirty = true;
@@ -2556,6 +2564,14 @@ impl Controller {
                 } => {
                     if self.config_saving_path.as_deref() == Some(path.as_str()) {
                         self.config_saving_path = None;
+                    }
+                    if !self.state.config_files.iter().any(|f| f.path == path) {
+                        let _ = self.cmd_tx.send(MoonrakerCommand::RefreshConfigFiles);
+                    }
+                    if self.config_open_after_save.as_deref() == Some(path.as_str()) {
+                        self.config_open_after_save = None;
+                        self.config_loading_path = Some(path.clone());
+                        let _ = self.cmd_tx.send(MoonrakerCommand::ReadConfigFile(path.clone()));
                     }
                     if path == self.config_active_path && !self.config_is_image {
                         self.config_original_content = saved_content;
@@ -3681,6 +3697,7 @@ pub fn run(
         config_active_path: String::new(),
         config_loading_path: None,
         config_saving_path: None,
+        config_open_after_save: None,
         config_is_image: false,
         config_active_bytes: None,
         config_original_content: String::new(),
@@ -4137,7 +4154,7 @@ pub fn run(
                 }
             };
             ctrl.config_saving_path = Some(path.clone());
-            ctrl.config_loading_path = Some(path.clone());
+            ctrl.config_open_after_save = Some(path.clone());
             win.set_config_busy(true);
             win.set_config_status_str(format!("Creating {path}…").into());
             let _ = ctrl.cmd_tx.send(MoonrakerCommand::SaveConfigFile {
@@ -4145,7 +4162,6 @@ pub fn run(
                 content: format!("# {path}\n"),
                 restart_firmware: false,
             });
-            let _ = ctrl.cmd_tx.send(MoonrakerCommand::ReadConfigFile(path));
         });
     }
     {
@@ -5082,42 +5098,59 @@ pub fn run(
         let c = Rc::clone(&ctrl);
         let w = win.as_weak();
         win.on_export_history_csv(move || {
-            let Some(win) = w.upgrade() else { return };
             let ts = Local::now().format("%Y%m%d-%H%M%S");
             let default_file = format!("layerone-history-{ts}.csv");
-            if let Some(dest) = rfd::FileDialog::new()
-                .set_title("Export Print History CSV")
-                .set_file_name(&default_file)
-                .add_filter("CSV", &["csv"])
-                .save_file()
-            {
-                let mut ctrl = c.borrow_mut();
-                let csv = format_history_csv(&ctrl.state.history_jobs);
-                let count = ctrl.state.history_jobs.len();
-                match std::fs::write(&dest, csv) {
-                    Ok(()) => ctrl.toast(&win, format!("Exported {count} history jobs to CSV")),
-                    Err(e) => ctrl.toast(&win, format!("CSV export failed: {e}")),
+            let (csv, count) = {
+                let ctrl = c.borrow();
+                (
+                    format_history_csv(&ctrl.state.history_jobs),
+                    ctrl.state.history_jobs.len(),
+                )
+            };
+            let w_done = w.clone();
+            std::thread::spawn(move || {
+                if let Some(dest) = rfd::FileDialog::new()
+                    .set_title("Export Print History CSV")
+                    .set_file_name(&default_file)
+                    .add_filter("CSV", &["csv"])
+                    .save_file()
+                {
+                    let msg = match std::fs::write(&dest, csv) {
+                        Ok(()) => format!("Exported {count} history jobs to CSV"),
+                        Err(e) => format!("CSV export failed: {e}"),
+                    };
+                    let _ = slint::invoke_from_event_loop(move || {
+                        if let Some(win) = w_done.upgrade() {
+                            win.set_toast_text(msg.into());
+                        }
+                    });
                 }
-            }
+            });
         });
     }
     {
         let c = Rc::clone(&ctrl);
         let w = win.as_weak();
         win.on_save_klippy_log(move || {
-            let Some(win) = w.upgrade() else { return };
             let ts = Local::now().format("%Y%m%d-%H%M%S");
             let default_file = format!("klippy-{ts}.log");
-            if let Some(dest) = rfd::FileDialog::new()
-                .set_title("Save klippy.log")
-                .set_file_name(&default_file)
-                .add_filter("Log Files", &["log", "txt"])
-                .save_file()
-            {
-                let mut ctrl = c.borrow_mut();
-                ctrl.toast(&win, "Streaming klippy.log to disk…");
-                let _ = ctrl.cmd_tx.send(MoonrakerCommand::DownloadKlippyLog(dest));
-            }
+            let tx = c.borrow().cmd_tx.clone();
+            let w_done = w.clone();
+            std::thread::spawn(move || {
+                if let Some(dest) = rfd::FileDialog::new()
+                    .set_title("Save klippy.log")
+                    .set_file_name(&default_file)
+                    .add_filter("Log Files", &["log", "txt"])
+                    .save_file()
+                {
+                    let _ = tx.send(MoonrakerCommand::DownloadKlippyLog(dest));
+                    let _ = slint::invoke_from_event_loop(move || {
+                        if let Some(win) = w_done.upgrade() {
+                            win.set_toast_text("Streaming klippy.log to disk…".into());
+                        }
+                    });
+                }
+            });
         });
     }
     {
@@ -5470,8 +5503,12 @@ pub fn run(
                 }
                 _ => return,
             };
-            if action == "calibrate" || action == "scan" || action == "rapid_scan" {
+            if action == "calibrate" || action == "scan" || action == "rapid_scan" || action == "load" {
                 ctrl.state.bed_mesh.user_cleared = false;
+                if ctrl.mesh_delta_baseline.is_some() {
+                    ctrl.mesh_delta_baseline = None;
+                    win.set_mesh_delta_baseline("".into());
+                }
             }
             let _ = ctrl.cmd_tx.send(MoonrakerCommand::SendGcode(cmd));
         });
@@ -5534,6 +5571,7 @@ pub fn run(
             let _ = ctrl.cmd_tx.send(MoonrakerCommand::RefreshHostStats);
             let _ = ctrl.cmd_tx.send(MoonrakerCommand::RefreshUpdates);
             let _ = ctrl.cmd_tx.send(MoonrakerCommand::RefreshHistory);
+            let _ = ctrl.cmd_tx.send(MoonrakerCommand::RefreshMcuHealth);
         });
     }
     {
@@ -6427,7 +6465,6 @@ pub fn run(
         let c = Rc::clone(&ctrl);
         let w = win.as_weak();
         win.on_save_camera_snapshot(move || {
-            let Some(win) = w.upgrade() else { return };
             let (snap_url, transform, fallback_rgb, cam_name) = {
                 let ctrl = c.borrow();
                 let fb = ctrl
@@ -6452,33 +6489,42 @@ pub fn run(
                 .map(|ch| if ch.is_ascii_alphanumeric() { ch } else { '_' })
                 .collect();
             let default_file = format!("layerone-{safe_name}-{ts}.png");
-            if let Some(dest) = rfd::FileDialog::new()
-                .set_title("Save Camera Snapshot")
-                .set_file_name(&default_file)
-                .add_filter("PNG Image", &["png"])
-                .save_file()
-            {
-                let w_done = w.clone();
-                c.borrow_mut().toast(&win, "Saving native-resolution snapshot…");
-                tokio::spawn(async move {
-                    let res = save_native_snapshot(snap_url, transform, fallback_rgb, dest.clone())
-                        .await;
-                    let msg = match res {
-                        Ok(()) => format!(
-                            "Saved snapshot: {}",
-                            dest.file_name()
-                                .map(|s| s.to_string_lossy().to_string())
-                                .unwrap_or_else(|| dest.display().to_string())
-                        ),
-                        Err(e) => format!("Snapshot failed: {e}"),
-                    };
+            let rt_handle = tokio::runtime::Handle::current();
+            let w_done = w.clone();
+            std::thread::spawn(move || {
+                if let Some(dest) = rfd::FileDialog::new()
+                    .set_title("Save Camera Snapshot")
+                    .set_file_name(&default_file)
+                    .add_filter("PNG Image", &["png"])
+                    .save_file()
+                {
+                    let w_start = w_done.clone();
                     let _ = slint::invoke_from_event_loop(move || {
-                        if let Some(win) = w_done.upgrade() {
-                            win.set_toast_text(msg.into());
+                        if let Some(win) = w_start.upgrade() {
+                            win.set_toast_text("Saving native-resolution snapshot…".into());
                         }
                     });
-                });
-            }
+                    rt_handle.spawn(async move {
+                        let res =
+                            save_native_snapshot(snap_url, transform, fallback_rgb, dest.clone())
+                                .await;
+                        let msg = match res {
+                            Ok(()) => format!(
+                                "Saved snapshot: {}",
+                                dest.file_name()
+                                    .map(|s| s.to_string_lossy().to_string())
+                                    .unwrap_or_else(|| dest.display().to_string())
+                            ),
+                            Err(e) => format!("Snapshot failed: {e}"),
+                        };
+                        let _ = slint::invoke_from_event_loop(move || {
+                            if let Some(win) = w_done.upgrade() {
+                                win.set_toast_text(msg.into());
+                            }
+                        });
+                    });
+                }
+            });
         });
     }
     {
@@ -6541,26 +6587,35 @@ pub fn run(
         let c = Rc::clone(&ctrl);
         let w = win.as_weak();
         win.on_save_console_log(move || {
-            let Some(win) = w.upgrade() else { return };
             let ts = Local::now().format("%Y%m%d-%H%M%S");
             let default_file = format!("layerone-console-{ts}.txt");
-            if let Some(dest) = rfd::FileDialog::new()
-                .set_title("Save Console Log")
-                .set_file_name(&default_file)
-                .add_filter("Text Log", &["txt", "log"])
-                .save_file()
-            {
-                let mut ctrl = c.borrow_mut();
-                let count = ctrl.state.console.len();
-                let mut out = String::new();
+            let (out, count) = {
+                let ctrl = c.borrow();
+                let mut buf = String::new();
                 for line in &ctrl.state.console {
-                    out.push_str(&format!("[{}] {}\n", line.time, line.text));
+                    buf.push_str(&format!("[{}] {}\n", line.time, line.text));
                 }
-                match std::fs::write(&dest, out) {
-                    Ok(()) => ctrl.toast(&win, format!("Saved console log ({count} lines)")),
-                    Err(e) => ctrl.toast(&win, format!("Failed to save log: {e}")),
+                (buf, ctrl.state.console.len())
+            };
+            let w_done = w.clone();
+            std::thread::spawn(move || {
+                if let Some(dest) = rfd::FileDialog::new()
+                    .set_title("Save Console Log")
+                    .set_file_name(&default_file)
+                    .add_filter("Text Log", &["txt", "log"])
+                    .save_file()
+                {
+                    let msg = match std::fs::write(&dest, out) {
+                        Ok(()) => format!("Saved console log ({count} lines)"),
+                        Err(e) => format!("Failed to save log: {e}"),
+                    };
+                    let _ = slint::invoke_from_event_loop(move || {
+                        if let Some(win) = w_done.upgrade() {
+                            win.set_toast_text(msg.into());
+                        }
+                    });
                 }
-            }
+            });
         });
     }
     {
@@ -6768,21 +6823,26 @@ pub fn run(
                     return;
                 }
             }
-            if let Some(path) = rfd::FileDialog::new()
-                .set_title("Upload & Print G-Code")
-                .add_filter("G-code Files", &["gcode", "gco", "g"])
-                .pick_file()
-            {
-                let mut ctrl = c.borrow_mut();
-                let fname = path
-                    .file_name()
-                    .map(|s| s.to_string_lossy().to_string())
-                    .unwrap_or_else(|| "file.gcode".into());
-                ctrl.toast(&win, format!("Uploading {fname} for Pre-Flight…"));
-                let _ = ctrl
-                    .cmd_tx
-                    .send(MoonrakerCommand::UploadGcodeAndPreflight(path));
-            }
+            let tx = c.borrow().cmd_tx.clone();
+            let w_done = w.clone();
+            std::thread::spawn(move || {
+                if let Some(path) = rfd::FileDialog::new()
+                    .set_title("Upload & Print G-Code")
+                    .add_filter("G-code Files", &["gcode", "gco", "g"])
+                    .pick_file()
+                {
+                    let fname = path
+                        .file_name()
+                        .map(|s| s.to_string_lossy().to_string())
+                        .unwrap_or_else(|| "file.gcode".into());
+                    let _ = tx.send(MoonrakerCommand::UploadGcodeAndPreflight(path));
+                    let _ = slint::invoke_from_event_loop(move || {
+                        if let Some(win) = w_done.upgrade() {
+                            win.set_toast_text(format!("Uploading {fname} for Pre-Flight…").into());
+                        }
+                    });
+                }
+            });
         });
     }
     {
@@ -6844,6 +6904,8 @@ pub fn run(
                 win.set_editor_api_key(p.api_key.into());
                 win.set_editor_webcam(p.webcam_url.into());
                 win.set_editor_is_edit(true);
+                win.set_editor_test_state(0);
+                win.set_editor_test_message("".into());
             }
         });
     }
@@ -6911,6 +6973,8 @@ pub fn run(
             win.set_editor_api_key("".into());
             win.set_editor_webcam("".into());
             win.set_editor_is_edit(false);
+            win.set_editor_test_state(0);
+            win.set_editor_test_message("".into());
             ctrl.toast(&win, "Printer profile saved");
         });
     }
@@ -6925,6 +6989,8 @@ pub fn run(
                 win.set_editor_api_key("".into());
                 win.set_editor_webcam("".into());
                 win.set_editor_is_edit(false);
+                win.set_editor_test_state(0);
+                win.set_editor_test_message("".into());
             }
         });
     }
@@ -7790,7 +7856,7 @@ fn parse_color_string(raw: &str) -> Option<[f32; 3]> {
         "brown" => return Some([0.55, 0.35, 0.22]),
         _ => {}
     }
-    if s.len() >= 6 && s[..6].chars().all(|c| c.is_ascii_hexdigit()) {
+    if s.len() >= 6 && s.as_bytes()[..6].iter().all(|b| b.is_ascii_hexdigit()) {
         let r = u8::from_str_radix(&s[0..2], 16).ok()? as f32 / 255.0;
         let g = u8::from_str_radix(&s[2..4], 16).ok()? as f32 / 255.0;
         let b = u8::from_str_radix(&s[4..6], 16).ok()? as f32 / 255.0;
@@ -8612,6 +8678,9 @@ fn apply_tab_completion(input: &str, help: &[(String, String)]) -> Option<String
             }
         }
     }
+    while lcp > 0 && !matches[0].is_char_boundary(lcp) {
+        lcp -= 1;
+    }
     let prefix = &matches[0][..lcp];
     if prefix.len() > trimmed.len() {
         Some(prefix.to_string())
@@ -8842,6 +8911,11 @@ mod phase2_macro_tests {
             extract_cfg_from_klippy_message(msg, &cfg_files),
             Some("mmu/base/mmu.cfg".into())
         );
+
+        // 5. UTF-8 safety in hex color parser and tab completion
+        assert_eq!(parse_color_string("🔴🔴🔴"), None);
+        assert_eq!(parse_color_string("éééé"), None);
+        assert!(parse_color_string("#ff8800").is_some());
     }
 }
 

@@ -1753,24 +1753,35 @@ export component AppWindow inherits Window {
                     }
                 }
 
-                // Swap With Another Unloaded Gate (metadata + endless_spool_group)
+                // Swap With Another Unloaded Gate (metadata + endless_spool_group, scrollable for 8-16 gates)
                 if root.mmu-gates.length > 1 && !root.is-printing && root.gate-edit-index != root.mmu-active-gate: HorizontalLayout {
-                    spacing: 5px;
+                    spacing: 6px;
+                    height: 30px;
                     Text { text: "Swap with:"; font-size: 11px; color: Theme.text-muted; vertical-alignment: center; }
-                    for g in root.mmu-gates: HorizontalLayout {
-                        if g.index != root.gate-edit-index && g.index != root.mmu-active-gate: ModernButton {
-                            horizontal-stretch: 0;
-                            label: "G" + g.index;
-                            variant: "secondary";
-                            enabled: root.mmu-can-send && !root.mmu-busy;
-                            pad-x: 8px; pad-y: 3px; font-sz: 10.5px;
-                            clicked => {
-                                root.gate-editor-visible = false;
-                                root.swap-gate-with(g.index);
+                    ScrollView {
+                        horizontal-stretch: 1;
+                        height: 30px;
+                        HorizontalLayout {
+                            spacing: 0px;
+                            alignment: start;
+                            for g in root.mmu-gates: HorizontalLayout {
+                                if g.index != root.gate-edit-index && g.index != root.mmu-active-gate: HorizontalLayout {
+                                    padding-right: 5px;
+                                    ModernButton {
+                                        horizontal-stretch: 0;
+                                        label: "G" + g.index;
+                                        variant: "secondary";
+                                        enabled: root.mmu-can-send && !root.mmu-busy;
+                                        pad-x: 8px; pad-y: 3px; font-sz: 10.5px;
+                                        clicked => {
+                                            root.gate-editor-visible = false;
+                                            root.swap-gate-with(g.index);
+                                        }
+                                    }
+                                }
                             }
                         }
                     }
-                    Rectangle { horizontal-stretch: 1; }
                 }
 
                 HorizontalLayout {

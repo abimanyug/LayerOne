@@ -389,7 +389,8 @@ export component CockpitView inherits Rectangle {
                             horizontal-stretch: 0;
                             spacing: 7px;
                             Text {
-                                width: 38px;
+                                horizontal-stretch: 0;
+                                width: max(38px, self.preferred-width);
                                 text: progress-pct;
                                 font-size: 13px;
                                 font-weight: 700;
@@ -398,9 +399,10 @@ export component CockpitView inherits Rectangle {
                                 horizontal-alignment: right;
                                 vertical-alignment: center;
                             }
-                            Text { text: "·"; font-size: 12px; color: Theme.text-dim; vertical-alignment: center; }
+                            Text { horizontal-stretch: 0; text: "·"; font-size: 12px; color: Theme.text-dim; vertical-alignment: center; }
                             Text {
-                                min-width: 52px;
+                                horizontal-stretch: 0;
+                                width: max(52px, self.preferred-width);
                                 text: layer-str;
                                 font-size: 12px;
                                 font-family: "monospace";
@@ -408,9 +410,10 @@ export component CockpitView inherits Rectangle {
                                 horizontal-alignment: center;
                                 vertical-alignment: center;
                             }
-                            Text { text: "·"; font-size: 12px; color: Theme.text-dim; vertical-alignment: center; }
+                            Text { horizontal-stretch: 0; text: "·"; font-size: 12px; color: Theme.text-dim; vertical-alignment: center; }
                             Text {
-                                min-width: 78px;
+                                horizontal-stretch: 0;
+                                width: max(78px, self.preferred-width);
                                 text: "Rem " + remaining-str;
                                 font-size: 12px;
                                 font-family: "monospace";
@@ -418,9 +421,10 @@ export component CockpitView inherits Rectangle {
                                 horizontal-alignment: center;
                                 vertical-alignment: center;
                             }
-                            Text { text: "·"; font-size: 12px; color: Theme.text-dim; vertical-alignment: center; }
+                            Text { horizontal-stretch: 0; text: "·"; font-size: 12px; color: Theme.text-dim; vertical-alignment: center; }
                             Text {
-                                min-width: 92px;
+                                horizontal-stretch: 0;
+                                width: max(84px, self.preferred-width);
                                 text: "ETA " + eta-str;
                                 font-size: 12px;
                                 font-family: "monospace";
@@ -428,9 +432,10 @@ export component CockpitView inherits Rectangle {
                                 horizontal-alignment: center;
                                 vertical-alignment: center;
                             }
-                            Text { text: "·"; font-size: 12px; color: Theme.text-dim; vertical-alignment: center; }
+                            Text { horizontal-stretch: 0; text: "·"; font-size: 12px; color: Theme.text-dim; vertical-alignment: center; }
                             Text {
-                                min-width: 44px;
+                                horizontal-stretch: 0;
+                                width: max(44px, self.preferred-width);
                                 text: filament-str;
                                 font-size: 12px;
                                 font-family: "monospace";
@@ -480,10 +485,13 @@ export component CockpitView inherits Rectangle {
             }
         }
 
-        // 3. Main 2-Column Cockpit Workspace
-        HorizontalLayout {
+        // 3. Main 2-Column Cockpit Workspace (scrolls vertically only on very short windows with banners open)
+        cockpit_scroll := ScrollView {
             vertical-stretch: 1;
-            spacing: 12px;
+            HorizontalLayout {
+                width: cockpit_scroll.visible-width;
+                min-height: max(cockpit_scroll.visible-height, root.mmu-present ? 610px : 520px);
+                spacing: 12px;
 
             // =================================================================
             // LEFT COLUMN (~57%): CNC Toolhead Deck + Console + MMU Spool Bay
@@ -767,15 +775,15 @@ export component CockpitView inherits Rectangle {
 
                             // Row 5: Live Print Motion Telemetry Monitor (Vel · Accel · SCV · PA · Vol Flow)
                             HorizontalLayout {
-                                spacing: 6px;
+                                spacing: 5px;
                                 for stat in [
-                                    { k: "VEL", v: root.live-vel-str, c: Theme.accent },
-                                    { k: "ACCEL", v: root.live-accel-str, c: Theme.text },
-                                    { k: "SCV", v: root.live-scv-str, c: Theme.text },
-                                    { k: "PA", v: root.live-pa-str, c: Theme.extruder },
-                                    { k: "FLOW", v: root.live-flow-str, c: Theme.positive },
+                                    { k: "VEL", v: root.live-vel-str, c: Theme.accent, s: 16 },
+                                    { k: "ACCEL", v: root.live-accel-str, c: Theme.text, s: 13 },
+                                    { k: "SCV", v: root.live-scv-str, c: Theme.text, s: 10 },
+                                    { k: "PA", v: root.live-pa-str, c: Theme.extruder, s: 7 },
+                                    { k: "FLOW", v: root.live-flow-str, c: Theme.positive, s: 13 },
                                 ]: Rectangle {
-                                    horizontal-stretch: 1;
+                                    horizontal-stretch: stat.s;
                                     min-width: 0px;
                                     preferred-width: 0px;
                                     height: 36px;
@@ -784,7 +792,7 @@ export component CockpitView inherits Rectangle {
                                     border-width: 1px;
                                     border-color: Theme.border;
                                     VerticalLayout {
-                                        padding-left: 7px; padding-right: 7px;
+                                        padding-left: 4px; padding-right: 4px;
                                         alignment: center;
                                         spacing: 1px;
                                         Text { text: stat.k; font-size: 9px; font-weight: 700; letter-spacing: 0.6px; color: Theme.text-muted; horizontal-alignment: center; }
@@ -1146,9 +1154,9 @@ export component CockpitView inherits Rectangle {
                 preferred-width: 0px;
                 spacing: 10px;
 
-                // Edge-to-edge Camera Monitor with proper tall 16:9 / 4:3 framing & Floating HUD
+                // Edge-to-edge Camera Monitor with responsive framing & Floating HUD
                 SurfaceCard {
-                    height: 315px;
+                    height: clamp(root.height * 0.40, 220px, 315px);
                     clip: true;
 
                     // Full-bleed video or 2D Bed Gantry
@@ -1252,21 +1260,25 @@ export component CockpitView inherits Rectangle {
                         x: 10px; y: 8px;
                         width: parent.width - 20px;
                         height: 26px;
-                        spacing: 7px;
+                        spacing: 6px;
 
                         Rectangle {
+                            min-width: 0px;
+                            horizontal-stretch: 0;
                             border-radius: 999px;
                             background: (!show-gantry && webcam-count > 1 && cam-sw-ta.has-hover) ? #1a2333dd : #090c12bb;
                             border-width: 1px;
                             border-color: (!show-gantry && webcam-count > 1) ? Theme.accent.with-alpha(0.45) : #ffffff20;
                             HorizontalLayout {
-                                padding-left: 10px; padding-right: 10px; spacing: 6px;
+                                padding-left: 9px; padding-right: 9px; spacing: 5px;
                                 if !show-gantry && cam-live: Rectangle {
+                                    horizontal-stretch: 0;
                                     width: 7px; height: 7px; border-radius: 4px;
                                     y: (parent.height - self.height) / 2;
                                     background: Theme.positive;
                                 }
                                 Text {
+                                    min-width: 0px;
                                     text: !show-gantry
                                         ? (cam-fps-str != "" ? (webcam-name + (webcam-count > 1 ? " ▾" : "") + " · " + cam-fps-str) : (webcam-name + (webcam-count > 1 ? " ▾" : "")))
                                         : "BED & GANTRY";
@@ -1276,6 +1288,7 @@ export component CockpitView inherits Rectangle {
                                     letter-spacing: 0.4px;
                                     color: #f1f5fb;
                                     vertical-alignment: center;
+                                    overflow: elide;
                                 }
                             }
                             cam-sw-ta := TouchArea {
@@ -1285,7 +1298,7 @@ export component CockpitView inherits Rectangle {
                             }
                         }
 
-                        Rectangle { horizontal-stretch: 1; }
+                        Rectangle { horizontal-stretch: 1; min-width: 0px; }
 
                         if !show-gantry && cam-live: ModernButton {
                             horizontal-stretch: 0;
@@ -1297,6 +1310,7 @@ export component CockpitView inherits Rectangle {
                         }
 
                         if !show-gantry: SegmentedTrack {
+                            horizontal-stretch: 0;
                             height: 26px;
                             background: Theme.dark-mode ? #090c12cc : #ffffffdd;
                             HorizontalLayout {
@@ -1318,6 +1332,7 @@ export component CockpitView inherits Rectangle {
                         }
 
                         SegmentedTrack {
+                            horizontal-stretch: 0;
                             height: 26px;
                             background: Theme.dark-mode ? #090c12cc : #ffffffdd;
                             HorizontalLayout {
@@ -1532,6 +1547,7 @@ export component CockpitView inherits Rectangle {
                     }
                 }
             }
+        }
         }
     }
 }
