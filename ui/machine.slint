@@ -101,6 +101,7 @@ export component MachinePageView inherits Rectangle {
     callback config-switch-edit-mode(bool);
     callback revert-config-file();
     callback save-config-file(bool);
+    callback open-config-warning(string);
 
     background: transparent;
 
@@ -201,13 +202,36 @@ export component MachinePageView inherits Rectangle {
             border-color: Theme.warning.with-alpha(0.35);
             VerticalLayout {
                 padding: 12px;
-                spacing: 4px;
+                spacing: 5px;
                 SectionTitle { text: "KLIPPER CONFIG WARNINGS (" + config-warnings.length + ")"; color: Theme.warning; }
-                for w in config-warnings: Text {
-                    text: "• " + w;
-                    font-size: 11.5px;
-                    color: Theme.text;
-                    wrap: word-wrap;
+                for w in config-warnings: Rectangle {
+                    border-radius: 7px;
+                    background: cw-ta.has-hover ? Theme.warning.with-alpha(0.16) : transparent;
+                    HorizontalLayout {
+                        padding-left: 6px; padding-right: 8px; padding-top: 4px; padding-bottom: 4px;
+                        spacing: 10px;
+                        Text {
+                            horizontal-stretch: 1;
+                            min-width: 0px;
+                            text: "• " + w;
+                            font-size: 11.5px;
+                            color: Theme.text;
+                            wrap: word-wrap;
+                            vertical-alignment: center;
+                        }
+                        Text {
+                            horizontal-stretch: 0;
+                            text: "Open ›";
+                            font-size: 11px;
+                            font-weight: 700;
+                            color: cw-ta.has-hover ? Theme.text : Theme.warning;
+                            vertical-alignment: center;
+                        }
+                    }
+                    cw-ta := TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => { root.open-config-warning(w); }
+                    }
                 }
             }
         }
@@ -465,20 +489,26 @@ export component MachinePageView inherits Rectangle {
                     spacing: 10px;
 
                     HorizontalLayout {
+                        vertical-stretch: 0;
                         alignment: space-between;
                         SectionTitle { text: "UPDATE MANAGER"; vertical-alignment: center; }
                         ModernButton {
+                            horizontal-stretch: 0;
+                            height: 28px;
                             label: "Update All";
                             variant: "primary";
                             enabled: !root.is-printing;
-                            pad-y: 4px;
+                            pad-x: 12px;
+                            pad-y: 0px;
                             font-sz: 11.5px;
+                            y: (parent.height - self.height) / 2;
                             clicked => { root.trigger-update("all"); }
                         }
                     }
 
                     if updates.length == 0: Well {
-                        height: 120px;
+                        vertical-stretch: 1;
+                        min-height: 110px;
                         VerticalLayout {
                             alignment: center;
                             Text { text: "No update manager data available."; font-size: 12px; color: Theme.text-muted; horizontal-alignment: center; }

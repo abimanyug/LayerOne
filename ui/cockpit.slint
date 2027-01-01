@@ -57,6 +57,8 @@ export component CockpitView inherits Rectangle {
     property <bool> jog-locked: !root.connected || root.is-printing;
     in property <bool> mmu-can-send: true;
     in property <string> z-offset-str: "+0.000 mm";
+    in property <bool> z-offset-active: false;
+    in property <bool> can-reprint: false;
     in-out property <float> fan-pct: 0.0;
     in property <string> live-vel-str: "300 mm/s";
     in property <string> live-accel-str: "3000 mm/s²";
@@ -178,6 +180,7 @@ export component CockpitView inherits Rectangle {
     callback set-power(string, bool);
     callback save-klippy-log();
     callback open-shutdown-cfg(string);
+    callback reprint-last-job();
 
     background: transparent;
 
@@ -466,14 +469,28 @@ export component CockpitView inherits Rectangle {
                             ModernButton { horizontal-stretch: 0; label: "Resume"; variant: "primary"; enabled: !root.mmu-busy; pad-y: 5px; clicked => { root.resume-print(); } }
                             ModernButton { horizontal-stretch: 0; label: "Cancel"; variant: "danger"; pad-y: 5px; clicked => { root.request-cancel-print(); } }
                         }
-                        if print-state != "PRINTING" && print-state != "PAUSED": ModernButton {
+                        if print-state != "PRINTING" && print-state != "PAUSED": HorizontalLayout {
                             horizontal-stretch: 0;
-                            label: "Print File";
-                            variant: "primary";
-                            enabled: root.connected;
-                            pad-x: 14px;
-                            pad-y: 5px;
-                            clicked => { root.open-page(4); }
+                            spacing: 6px;
+                            if root.can-reprint: ModernButton {
+                                horizontal-stretch: 0;
+                                label: "Reprint";
+                                variant: "tinted";
+                                tint: Theme.accent;
+                                enabled: root.connected;
+                                pad-x: 12px;
+                                pad-y: 5px;
+                                clicked => { root.reprint-last-job(); }
+                            }
+                            ModernButton {
+                                horizontal-stretch: 0;
+                                label: "Print File";
+                                variant: "primary";
+                                enabled: root.connected;
+                                pad-x: 14px;
+                                pad-y: 5px;
+                                clicked => { root.open-page(4); }
+                            }
                         }
                     }
 
@@ -724,7 +741,7 @@ export component CockpitView inherits Rectangle {
                             HorizontalLayout {
                                 spacing: 5px;
                                 Text { text: "Z-Offset"; font-size: 11px; color: Theme.text-muted; vertical-alignment: center; }
-                                Text { width: 68px; text: z-offset-str; font-size: 11.5px; font-family: "monospace"; font-weight: 700; color: Theme.text; vertical-alignment: center; }
+                                Text { width: 68px; text: z-offset-str; font-size: 11.5px; font-family: "monospace"; font-weight: 700; color: root.z-offset-active ? Theme.warning : Theme.text; vertical-alignment: center; }
                                 Rectangle { horizontal-stretch: 1; }
                                 SegmentedTrack {
                                     height: 27px;
@@ -741,7 +758,7 @@ export component CockpitView inherits Rectangle {
                                     label: "Apply";
                                     variant: "tinted";
                                     tint: Theme.positive;
-                                    enabled: root.connected;
+                                    enabled: root.connected && root.z-offset-active;
                                     pad-x: 9px;
                                     pad-y: 4px;
                                     font-sz: 11px;

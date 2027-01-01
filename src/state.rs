@@ -787,6 +787,7 @@ pub struct PrinterState {
     pub steppers_enabled: bool,
     pub save_config_pending: bool,
     pub save_config_pending_items: Vec<String>,
+    pub extruder_nozzle_diameter: Option<f32>,
     pub z_offset_uses_probe: bool,
     pub has_z_offset_apply_probe: bool,
     pub has_z_tilt: bool,
@@ -949,6 +950,7 @@ impl Default for PrinterState {
             steppers_enabled: false,
             save_config_pending: false,
             save_config_pending_items: Vec::new(),
+            extruder_nozzle_diameter: None,
             z_offset_uses_probe: false,
             has_z_offset_apply_probe: false,
             has_z_tilt: false,
@@ -1110,6 +1112,7 @@ impl PrinterState {
         self.homed_axes.clear();
         self.steppers_enabled = false;
         self.save_config_pending = false;
+        self.extruder_nozzle_diameter = None;
         self.z_offset = 0.0;
         self.z_offset_uses_probe = false;
         self.has_z_offset_apply_probe = false;

@@ -81,6 +81,7 @@ struct Controller {
     config_find_query: String,
     config_find_matches: Vec<usize>,
     config_find_idx: usize,
+    config_pending_find_section: Option<String>,
     macro_search: String,
     console_history: Vec<String>,
     console_hist_idx: Option<usize>,
@@ -88,6 +89,8 @@ struct Controller {
     hide_temp_spam: bool,
     exclude_hovered_name: Option<String>,
     preflight_filename: String,
+    preflight_extr_temp: Option<f32>,
+    preflight_bed_temp: Option<f32>,
     macro_modal_name: String,
     macro_modal_params: Vec<(String, String)>,
     mesh_delta_baseline: Option<String>,
@@ -423,6 +426,8 @@ impl Controller {
 
     fn open_preflight_modal(&mut self, win: &AppWindow, filename: String, retries: u8) {
         self.preflight_filename = filename.clone();
+        self.preflight_extr_temp = None;
+        self.preflight_bed_temp = None;
         win.set_preflight_filename(filename.clone().into());
         win.set_preflight_loading(true);
         win.set_preflight_has_thumb(false);
@@ -432,6 +437,9 @@ impl Controller {
         win.set_preflight_material("--".into());
         win.set_preflight_nozzle("--".into());
         win.set_preflight_temps("--".into());
+        win.set_preflight_warnings(ModelRc::new(VecModel::from(Vec::<SharedString>::new())));
+        win.set_preflight_mmu_mismatch(false);
+        win.set_preflight_can_preheat(false);
         win.set_preflight_visible(true);
         let _ = self.cmd_tx.send(MoonrakerCommand::FetchPreflightMetadata {
             filename,
@@ -792,6 +800,11 @@ impl Controller {
             .into(),
         );
         win.set_z_offset_str(format!("{:+.3} mm", st.z_offset).into());
+        win.set_z_offset_active(st.z_offset.abs() > 0.0005);
+        win.set_can_reprint(
+            !st.filename.is_empty()
+                && matches!(st.print_state.as_str(), "complete" | "cancelled"),
+        );
         win.set_fan_pct((st.fan_speed * 100.0).round());
         win.set_speed_pct((st.speed_factor * 100.0).round());
         win.set_flow_pct((st.extrude_factor * 100.0).round());
@@ -2372,6 +2385,8 @@ impl Controller {
                 }
                 MoonrakerEvent::GcodeUploadedForPreflight(fname) => {
                     self.preflight_filename = fname.clone();
+                    self.preflight_extr_temp = None;
+                    self.preflight_bed_temp = None;
                     win.set_preflight_filename(fname.into());
                     win.set_preflight_loading(true);
                     win.set_preflight_has_thumb(false);
@@ -2381,6 +2396,9 @@ impl Controller {
                     win.set_preflight_material("--".into());
                     win.set_preflight_nozzle("--".into());
                     win.set_preflight_temps("--".into());
+                    win.set_preflight_warnings(ModelRc::new(VecModel::from(Vec::<SharedString>::new())));
+                    win.set_preflight_mmu_mismatch(false);
+                    win.set_preflight_can_preheat(false);
                     win.set_preflight_visible(true);
                 }
                 MoonrakerEvent::PreflightMetadataLoaded(meta) => {
@@ -2388,6 +2406,16 @@ impl Controller {
                         continue;
                     }
                     win.set_preflight_loading(false);
+                    self.preflight_extr_temp = meta.first_layer_extr_temp.filter(|&t| t > 1.0);
+                    self.preflight_bed_temp = meta.first_layer_bed_temp.filter(|&t| t > 1.0);
+                    win.set_preflight_can_preheat(
+                        self.preflight_extr_temp.is_some() || self.preflight_bed_temp.is_some(),
+                    );
+                    let (pf_warns, pf_mmu_mismatch) = evaluate_preflight_warnings(&self.state, &meta);
+                    let pf_warn_models: Vec<SharedString> =
+                        pf_warns.into_iter().map(SharedString::from).collect();
+                    win.set_preflight_warnings(ModelRc::new(VecModel::from(pf_warn_models)));
+                    win.set_preflight_mmu_mismatch(pf_mmu_mismatch);
                     let dur_str = meta
                         .estimated_time
                         .filter(|&s| s > 1.0)
@@ -2486,7 +2514,28 @@ impl Controller {
                     win.set_config_edit_mode(false);
                     win.set_config_dirty(false);
                     self.rebuild_config_highlights(win, &content);
-                    self.jump_config_to_line(win, 0);
+                    if let Some(sec) = self.config_pending_find_section.take() {
+                        let query = format!("[{sec}]");
+                        self.config_find_query = query.clone();
+                        self.config_find_idx = 0;
+                        win.set_config_find_query(query.into());
+                        self.rebuild_config_highlights(win, &content);
+                        if let Some(&line_idx) = self.config_find_matches.first() {
+                            self.jump_config_to_line(win, line_idx);
+                        } else {
+                            // Fall back to searching bare section name (e.g. if included from another file)
+                            self.config_find_query = sec.clone();
+                            win.set_config_find_query(sec.into());
+                            self.rebuild_config_highlights(win, &content);
+                            if let Some(&line_idx) = self.config_find_matches.first() {
+                                self.jump_config_to_line(win, line_idx);
+                            } else {
+                                self.jump_config_to_line(win, 0);
+                            }
+                        }
+                    } else {
+                        self.jump_config_to_line(win, 0);
+                    }
                     win.set_config_busy(self.config_saving_path.is_some());
                     win.set_config_status_str(format!("{lines} lines loaded").into());
                     self.sync_config_files_ui(win);
@@ -3007,6 +3056,11 @@ impl Controller {
                     if let Some(v) = ext_cfg.get("filament_diameter").and_then(|v| v.as_f64()) {
                         if v > 0.5 {
                             self.state.filament_diameter = v as f32;
+                        }
+                    }
+                    if let Some(v) = ext_cfg.get("nozzle_diameter").and_then(|v| v.as_f64()) {
+                        if v > 0.05 {
+                            self.state.extruder_nozzle_diameter = Some(v as f32);
                         }
                     }
                     if let Some(v) = ext_cfg
@@ -3707,6 +3761,7 @@ pub fn run(
         config_find_query: String::new(),
         config_find_matches: Vec::new(),
         config_find_idx: 0,
+        config_pending_find_section: None,
         macro_search: String::new(),
         console_history: Vec::new(),
         console_hist_idx: None,
@@ -3714,6 +3769,8 @@ pub fn run(
         hide_temp_spam: true,
         exclude_hovered_name: None,
         preflight_filename: String::new(),
+        preflight_extr_temp: None,
+        preflight_bed_temp: None,
         macro_modal_name: String::new(),
         macro_modal_params: Vec::new(),
         mesh_delta_baseline: None,
@@ -4519,6 +4576,93 @@ pub fn run(
                 let _ = ctrl.cmd_tx.send(MoonrakerCommand::StartPrint(fname));
                 win.set_active_page(0);
             }
+        });
+    }
+    {
+        let c = Rc::clone(&ctrl);
+        let w = win.as_weak();
+        win.on_preflight_preheat(move || {
+            let Some(win) = w.upgrade() else { return };
+            let mut ctrl = c.borrow_mut();
+            if !ctrl.state.connection.is_connected() || ctrl.state.klippy_state != "ready" {
+                ctrl.toast(&win, "Printer is not ready to preheat");
+                return;
+            }
+            let mut cmds = Vec::new();
+            let mut parts = Vec::new();
+            if let Some(bed) = ctrl.preflight_bed_temp {
+                let t = bed.clamp(0.0, ctrl.state.bed_max_temp.max(80.0));
+                cmds.push(format!("SET_HEATER_TEMPERATURE HEATER=heater_bed TARGET={t:.0}"));
+                parts.push(format!("Bed {t:.0}°C"));
+            }
+            if let Some(ext) = ctrl.preflight_extr_temp {
+                let t = ext.clamp(0.0, ctrl.state.extruder_max_temp.max(200.0));
+                cmds.push(format!("SET_HEATER_TEMPERATURE HEATER=extruder TARGET={t:.0}"));
+                parts.push(format!("Ext {t:.0}°C"));
+            }
+            for cmd in cmds {
+                let _ = ctrl.cmd_tx.send(MoonrakerCommand::SendGcode(cmd));
+            }
+            if !parts.is_empty() {
+                ctrl.toast(&win, &format!("Preheating: {}", parts.join(" · ")));
+                win.set_active_page(0);
+            }
+        });
+    }
+    {
+        let c = Rc::clone(&ctrl);
+        let w = win.as_weak();
+        win.on_reprint_last_job(move || {
+            let Some(win) = w.upgrade() else { return };
+            let mut ctrl = c.borrow_mut();
+            if !ctrl.state.connection.is_connected() || ctrl.state.klippy_state != "ready" {
+                ctrl.toast(&win, "Printer is not ready to start a print");
+                return;
+            }
+            let fname = ctrl.state.filename.clone();
+            if !fname.is_empty() {
+                ctrl.open_preflight_modal(&win, fname, 1);
+            }
+        });
+    }
+    {
+        let c = Rc::clone(&ctrl);
+        let w = win.as_weak();
+        win.on_open_config_warning(move |msg| {
+            let Some(win) = w.upgrade() else { return };
+            let mut ctrl = c.borrow_mut();
+            let section = extract_warning_section(msg.as_str());
+            win.set_active_page(5);
+            win.set_machine_sub_tab(1);
+            let target = "printer.cfg".to_string();
+            if ctrl.config_active_path == target && !ctrl.config_is_image && !ctrl.config_dirty {
+                if let Some(sec) = section {
+                    let text = win.get_config_editor_text().to_string();
+                    let query = format!("[{sec}]");
+                    ctrl.config_find_query = query.clone();
+                    ctrl.config_find_idx = 0;
+                    win.set_config_find_query(query.into());
+                    ctrl.rebuild_config_highlights(&win, &text);
+                    if let Some(&line_idx) = ctrl.config_find_matches.first() {
+                        ctrl.jump_config_to_line(&win, line_idx);
+                    } else {
+                        ctrl.config_find_query = sec.clone();
+                        win.set_config_find_query(sec.into());
+                        ctrl.rebuild_config_highlights(&win, &text);
+                        if let Some(&line_idx) = ctrl.config_find_matches.first() {
+                            ctrl.jump_config_to_line(&win, line_idx);
+                        }
+                    }
+                }
+                return;
+            }
+            ctrl.config_pending_find_section = section;
+            ctrl.config_loading_path = Some(target.clone());
+            ctrl.config_selected_dir.clear();
+            win.set_config_busy(true);
+            win.set_config_status_str("Loading printer.cfg…".into());
+            let _ = ctrl.cmd_tx.send(MoonrakerCommand::RefreshConfigFiles);
+            let _ = ctrl.cmd_tx.send(MoonrakerCommand::ReadConfigFile(target));
         });
     }
     {
@@ -9013,4 +9157,166 @@ fn extract_cfg_from_klippy_message(
         }
     }
     None
+}
+
+/// Evaluates Pre-Flight safety warnings by cross-checking parsed G-code metadata against
+/// live Klipper and Happy Hare state (MMU active gate material/empty, nozzle diameter, SAVE_CONFIG).
+fn evaluate_preflight_warnings(
+    state: &PrinterState,
+    meta: &crate::state::PreflightMetadata,
+) -> (Vec<String>, bool) {
+    let mut warnings = Vec::new();
+    let mut mmu_mismatch = false;
+
+    if state.mmu.present && state.mmu.active_gate >= 0 {
+        let active_idx = state.mmu.active_gate as usize;
+        if let Some(gate) = state.mmu.gates.iter().find(|g| g.index == active_idx) {
+            if gate.status == 0 {
+                warnings.push(format!("Active MMU gate G{} is empty", gate.index));
+                mmu_mismatch = true;
+            } else if !meta.filament_type.is_empty() && !gate.material.is_empty() {
+                let gcode_primary = meta
+                    .filament_type
+                    .split([';', ','])
+                    .next()
+                    .unwrap_or("")
+                    .trim();
+                let g_up = gcode_primary.to_uppercase();
+                let m_up = gate.material.trim().to_uppercase();
+                if !g_up.is_empty()
+                    && !m_up.is_empty()
+                    && g_up != m_up
+                    && !g_up.starts_with(&m_up)
+                    && !m_up.starts_with(&g_up)
+                {
+                    warnings.push(format!(
+                        "Material mismatch: G-code expects {gcode_primary}, active gate G{} has {}",
+                        gate.index,
+                        gate.material.trim()
+                    ));
+                    mmu_mismatch = true;
+                }
+            }
+        }
+    }
+
+    if let (Some(g_noz), Some(cfg_noz)) = (meta.nozzle_diameter, state.extruder_nozzle_diameter) {
+        if g_noz > 0.05 && cfg_noz > 0.05 && (g_noz - cfg_noz).abs() > 0.04 {
+            warnings.push(format!(
+                "Nozzle mismatch: G-code sliced for {g_noz:.2} mm, printer configured for {cfg_noz:.2} mm"
+            ));
+        }
+    }
+
+    if state.save_config_pending {
+        warnings.push(
+            "Pending SAVE_CONFIG changes — restart may discard unsaved calibration".into(),
+        );
+    }
+
+    (warnings, mmu_mismatch)
+}
+
+/// Extracts a Klipper config `[section]` name from a `config_warnings` message, e.g.
+/// `"Option 'z_offset' in section 'probe_eddy_current btt_eddy' is deprecated."`.
+fn extract_warning_section(msg: &str) -> Option<String> {
+    let idx = msg
+        .as_bytes()
+        .windows(8)
+        .position(|w| w.eq_ignore_ascii_case(b"section "))?;
+    let rest = msg[idx + 8..].trim_start();
+    let quote = rest.chars().next()?;
+    if quote == '\'' || quote == '"' || quote == '[' {
+        let end_ch = if quote == '[' { ']' } else { quote };
+        let inner = &rest[quote.len_utf8()..];
+        let end = inner.find(end_ch)?;
+        let sec = inner[..end].trim();
+        if !sec.is_empty() {
+            return Some(sec.to_string());
+        }
+    }
+    None
+}
+
+#[cfg(test)]
+mod ux_audit_tests {
+    use super::*;
+    use crate::state::{MmuGate, PreflightMetadata};
+
+    #[test]
+    fn preflight_detects_material_nozzle_and_save_config_mismatches() {
+        let mut st = PrinterState::default();
+        st.mmu.present = true;
+        st.mmu.active_gate = 1;
+        st.mmu.gates.push(MmuGate {
+            index: 1,
+            status: 1,
+            has_color: false,
+            color_rgb: [0.0; 3],
+            material: "PLA".into(),
+            name: String::new(),
+            spool_id: -1,
+            temperature: 210,
+            endless_spool_group: 0,
+        });
+        st.extruder_nozzle_diameter = Some(0.4);
+        st.save_config_pending = true;
+
+        let meta = PreflightMetadata {
+            filename: "part.gcode".into(),
+            filament_type: "ASA;PLA".into(),
+            nozzle_diameter: Some(0.6),
+            ..Default::default()
+        };
+        let (warns, mmu_mis) = evaluate_preflight_warnings(&st, &meta);
+        assert!(mmu_mis);
+        assert_eq!(warns.len(), 3);
+        assert!(warns[0].contains("ASA") && warns[0].contains("PLA"));
+        assert!(warns[1].contains("0.60 mm") && warns[1].contains("0.40 mm"));
+        assert!(warns[2].contains("SAVE_CONFIG"));
+    }
+
+    #[test]
+    fn preflight_passes_matching_material_and_nozzle() {
+        let mut st = PrinterState::default();
+        st.mmu.present = true;
+        st.mmu.active_gate = 0;
+        st.mmu.gates.push(MmuGate {
+            index: 0,
+            status: 2,
+            has_color: false,
+            color_rgb: [0.0; 3],
+            material: "PLA".into(),
+            name: String::new(),
+            spool_id: -1,
+            temperature: 210,
+            endless_spool_group: 0,
+        });
+        st.extruder_nozzle_diameter = Some(0.4);
+
+        let meta = PreflightMetadata {
+            filename: "benchy.gcode".into(),
+            filament_type: "PLA+".into(),
+            nozzle_diameter: Some(0.4),
+            ..Default::default()
+        };
+        let (warns, mmu_mis) = evaluate_preflight_warnings(&st, &meta);
+        assert!(!mmu_mis);
+        assert!(warns.is_empty());
+    }
+
+    #[test]
+    fn extracts_section_from_klipper_config_warnings() {
+        assert_eq!(
+            extract_warning_section(
+                "Option 'z_offset' in section 'probe_eddy_current btt_eddy' is deprecated."
+            ),
+            Some("probe_eddy_current btt_eddy".into())
+        );
+        assert_eq!(
+            extract_warning_section("Deprecated option in section [extruder]"),
+            Some("extruder".into())
+        );
+        assert_eq!(extract_warning_section("Generic warning with no section"), None);
+    }
 }

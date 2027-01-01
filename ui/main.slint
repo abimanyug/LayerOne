@@ -326,6 +326,11 @@ export component AppWindow inherits Window {
     in property <string> preflight-material: "--";
     in property <string> preflight-nozzle: "--";
     in property <string> preflight-temps: "--";
+    in property <[string]> preflight-warnings: [];
+    in property <bool> preflight-mmu-mismatch: false;
+    in property <bool> preflight-can-preheat: false;
+    in property <bool> z-offset-active: false;
+    in property <bool> can-reprint: false;
 
     // On-Demand Top-Bar Printer Switcher Popover
     in-out property <bool> profile-popover-visible: false;
@@ -424,6 +429,9 @@ export component AppWindow inherits Window {
     callback switch-to-profile(string);
     callback upload-and-print();
     callback confirm-preflight-print();
+    callback preflight-preheat();
+    callback reprint-last-job();
+    callback open-config-warning(string);
     callback macro-param-edited(int, string);
     callback execute-macro-with-params();
     callback reconnect();
@@ -854,6 +862,8 @@ export component AppWindow inherits Window {
                 print-active: root.print-active;
                 mmu-can-send: root.mmu-can-send;
                 z-offset-str: root.z-offset-str;
+                z-offset-active: root.z-offset-active;
+                can-reprint: root.can-reprint;
                 fan-pct <=> root.fan-pct;
                 live-vel-str: root.live-vel-str;
                 live-accel-str: root.live-accel-str;
@@ -951,6 +961,7 @@ export component AppWindow inherits Window {
                 set-power(d, on) => { root.set-power(d, on); }
                 save-klippy-log => { root.save-klippy-log(); }
                 open-shutdown-cfg(p) => { root.open-shutdown-cfg(p); }
+                reprint-last-job => { root.reprint-last-job(); }
             }
 
             if active-page == 1: MmuPageView {
@@ -1276,6 +1287,7 @@ export component AppWindow inherits Window {
                 config-switch-edit-mode(e) => { root.config-switch-edit-mode(e); }
                 revert-config-file => { root.revert-config-file(); }
                 save-config-file(r) => { root.save-config-file(r); }
+                open-config-warning(w) => { root.open-config-warning(w); }
             }
 
             if active-page == 6: SettingsPageView {
@@ -1809,7 +1821,7 @@ export component AppWindow inherits Window {
     if cam-fullscreen: Rectangle {
         width: parent.width;
         height: parent.height;
-        background: #06090eee;
+        background: #06080df5;
         TouchArea {
             clicked => { root.cam-fullscreen = false; }
         }
@@ -2269,15 +2281,64 @@ export component AppWindow inherits Window {
                     }
                 }
 
+                if root.preflight-warnings.length > 0: Rectangle {
+                    border-radius: 10px;
+                    background: Theme.warning.with-alpha(0.13);
+                    border-width: 1px;
+                    border-color: Theme.warning.with-alpha(0.42);
+                    VerticalLayout {
+                        padding: 10px;
+                        spacing: 6px;
+                        for w in root.preflight-warnings: Text {
+                            text: "⚠ " + w;
+                            font-size: 11.5px;
+                            font-weight: 600;
+                            color: Theme.warning;
+                            wrap: word-wrap;
+                        }
+                        if root.preflight-mmu-mismatch: HorizontalLayout {
+                            alignment: end;
+                            ModernButton {
+                                horizontal-stretch: 0;
+                                label: "Fix in MMU ›";
+                                variant: "tinted";
+                                tint: Theme.warning;
+                                pad-x: 10px; pad-y: 4px; font-sz: 11px;
+                                clicked => {
+                                    root.preflight-visible = false;
+                                    root.active-page = 1;
+                                    root.page-selected(1);
+                                }
+                            }
+                        }
+                    }
+                }
+
                 HorizontalLayout {
                     spacing: 10px;
-                    alignment: end;
+                    if root.preflight-can-preheat && !root.preflight-loading: ModernButton {
+                        horizontal-stretch: 0;
+                        label: "Preheat";
+                        variant: "tinted";
+                        tint: Theme.extruder;
+                        pad-x: 14px; pad-y: 8px;
+                        clicked => {
+                            root.preflight-visible = false;
+                            root.preflight-preheat();
+                        }
+                    }
+                    Rectangle { horizontal-stretch: 1; }
                     ModernButton {
+                        horizontal-stretch: 0;
                         label: "Cancel"; variant: "secondary"; pad-x: 16px; pad-y: 8px;
                         clicked => { root.preflight-visible = false; }
                     }
                     ModernButton {
-                        label: "Start Print"; variant: "primary"; pad-x: 18px; pad-y: 8px;
+                        horizontal-stretch: 0;
+                        label: root.preflight-warnings.length > 0 ? "Start Anyway" : "Start Print";
+                        variant: "primary";
+                        tint: root.preflight-warnings.length > 0 ? Theme.warning : Theme.accent;
+                        pad-x: 18px; pad-y: 8px;
                         clicked => {
                             root.preflight-visible = false;
                             root.confirm-preflight-print();

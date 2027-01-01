@@ -89,10 +89,12 @@ export component ModernButton inherits Rectangle {
     callback clicked();
 
     border-radius: 9px;
-    opacity: enabled ? 1.0 : 0.45;
+    opacity: enabled ? 1.0 : (Theme.dark-mode ? 0.55 : 0.85);
     property <bool> tint-is-light: (tint.red * 299 + tint.green * 587 + tint.blue * 114) > 165000;
 
-    background: variant == "primary"
+    background: !enabled
+        ? Theme.well
+        : variant == "primary"
         ? (ta.pressed ? @linear-gradient(180deg, tint.darker(0.15) 0%, tint.darker(0.25) 100%)
             : ta.has-hover ? @linear-gradient(180deg, tint.brighter(0.18) 0%, tint.brighter(0.04) 100%)
             : @linear-gradient(180deg, tint.brighter(0.10) 0%, tint.darker(0.08) 100%))
@@ -108,15 +110,16 @@ export component ModernButton inherits Rectangle {
         ? (ta.pressed ? Theme.accent.with-alpha(0.28) : ta.has-hover ? Theme.hover : @linear-gradient(180deg, Theme.card-elevated.brighter(0.10) 0%, Theme.card-elevated 100%))
         : (ta.pressed ? Theme.pressed : ta.has-hover ? Theme.hover : @linear-gradient(180deg, Theme.card-elevated.brighter(0.06) 0%, Theme.card-elevated 100%));
 
-    border-width: (variant == "primary" || variant == "danger-solid") ? 1px : 1px;
-    border-color: variant == "primary" ? #ffffff2a
+    border-width: 1px;
+    border-color: !enabled ? Theme.border
+        : variant == "primary" ? #ffffff2a
         : variant == "danger-solid" ? #ffffff30
         : variant == "tinted" ? tint.with-alpha(0.28)
         : variant == "danger" ? Theme.danger.with-alpha(0.32)
         : Theme.border;
 
-    drop-shadow-blur: (variant == "primary" || variant == "danger-solid") ? 12px : 0px;
-    drop-shadow-offset-y: (variant == "primary" || variant == "danger-solid") ? 2px : 0px;
+    drop-shadow-blur: (enabled && (variant == "primary" || variant == "danger-solid")) ? 12px : 0px;
+    drop-shadow-offset-y: (enabled && (variant == "primary" || variant == "danger-solid")) ? 2px : 0px;
     drop-shadow-color: variant == "danger-solid" ? Theme.danger.with-alpha(0.42) : tint.with-alpha(0.35);
 
     animate background { duration: 110ms; easing: ease-out; }
@@ -131,7 +134,8 @@ export component ModernButton inherits Rectangle {
             text: label;
             font-size: font-sz;
             font-weight: (variant == "primary" || variant == "danger" || variant == "danger-solid") ? 600 : 500;
-            color: variant == "primary" ? (tint-is-light ? #0b1018 : #ffffff)
+            color: !enabled ? Theme.text-dim
+                : variant == "primary" ? (tint-is-light ? #0b1018 : #ffffff)
                 : variant == "danger-solid" ? #ffffff
                 : variant == "danger" ? Theme.danger
                 : variant == "tinted" ? tint
@@ -823,31 +827,42 @@ export component SpoolCartridge inherits Rectangle {
         padding-bottom: 2px;
         spacing: 8px;
 
-        // Visual filament spool icon (outer flange + colored filament winding + dark hub)
+        // Visual filament spool icon (empty gates show a distinct hollow ring + diagonal slash)
         Rectangle {
             width: 30px;
             height: 30px;
             border-radius: 15px;
             y: (parent.height - self.height) / 2;
-            background: empty ? Theme.text-dim.with-alpha(0.18)
+            background: empty ? Theme.well
                 : has-color ? root.spool-color
                 : Theme.text-dim.with-alpha(0.32);
             border-width: 2px;
-            border-color: active ? Theme.text.with-alpha(0.85) : Theme.text.with-alpha(0.42);
+            border-color: empty ? Theme.text-dim.with-alpha(0.50)
+                : active ? Theme.text.with-alpha(0.85)
+                : Theme.text.with-alpha(0.42);
 
             // Inner filament groove ring (keeps pure black spools crisp on dark themes)
-            Rectangle {
+            if !empty: Rectangle {
                 x: 4px; y: 4px; width: 22px; height: 22px; border-radius: 11px;
                 background: transparent;
                 border-width: 1px;
                 border-color: #ffffff38;
             }
             // Spool hub
-            Rectangle {
+            if !empty: Rectangle {
                 x: 9px; y: 9px; width: 12px; height: 12px; border-radius: 6px;
                 background: Theme.well;
                 border-width: 1px;
                 border-color: Theme.text.with-alpha(0.40);
+            }
+            // Hollow empty-gate diagonal slash (disambiguates empty gates from black spools)
+            if empty: Path {
+                x: 0; y: 0; width: 30px; height: 30px;
+                viewbox-x: 0; viewbox-y: 0; viewbox-width: 30; viewbox-height: 30;
+                stroke: Theme.text-dim.with-alpha(0.72);
+                stroke-width: 1.8px;
+                MoveTo { x: 22; y: 8; }
+                LineTo { x: 8; y: 22; }
             }
         }
 
@@ -1036,7 +1051,7 @@ export component MmuSpoolCard inherits Rectangle {
                 background: @radial-gradient(circle, root.legible-color.with-alpha(0.35) 0%, transparent 72%);
             }
 
-            // Outer spool flange + filament winding
+            // Outer spool flange + filament winding (empty gates render recessed hollow ring + slash)
             Rectangle {
                 x: (parent.width - 66px) / 2;
                 y: (parent.height - 66px) / 2;
@@ -1045,23 +1060,33 @@ export component MmuSpoolCard inherits Rectangle {
                     : has-color ? root.spool-color
                     : Theme.card-elevated;
                 border-width: 2.5px;
-                border-color: active ? Theme.text.with-alpha(0.90)
+                border-color: status == 0 ? Theme.text-dim.with-alpha(0.50)
+                    : active ? Theme.text.with-alpha(0.90)
                     : has-color ? Theme.text.with-alpha(0.45)
                     : Theme.border-strong;
 
                 // Winding sheen ring 1
-                Rectangle {
+                if status != 0: Rectangle {
                     x: 6px; y: 6px; width: 54px; height: 54px; border-radius: 27px;
                     background: transparent;
                     border-width: 1px;
                     border-color: #ffffff3a;
                 }
                 // Winding sheen ring 2
-                Rectangle {
+                if status != 0: Rectangle {
                     x: 12px; y: 12px; width: 42px; height: 42px; border-radius: 21px;
                     background: transparent;
                     border-width: 1px;
                     border-color: #00000022;
+                }
+                // Diagonal slash for empty gates so they never impersonate black filament
+                if status == 0: Path {
+                    x: 0; y: 0; width: 66px; height: 66px;
+                    viewbox-x: 0; viewbox-y: 0; viewbox-width: 66; viewbox-height: 66;
+                    stroke: Theme.text-dim.with-alpha(0.60);
+                    stroke-width: 2.5px;
+                    MoveTo { x: 52; y: 14; }
+                    LineTo { x: 14; y: 52; }
                 }
                 // Dark inner spool hub
                 Rectangle {
