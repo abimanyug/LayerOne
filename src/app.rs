@@ -8689,6 +8689,25 @@ fn parse_probe_console_line(state: &mut PrinterState, raw: &str) {
         }
     }
 
+    // Eddy-NG Tap / Cartographer / Beacon probe lines:
+    // "probe: at 104.500,98.000 bed will contact at z=0.062610"
+    // "Tap probing reports z=0.062610"
+    if let Some(z_pos) = lower
+        .find("contact at z=")
+        .map(|i| i + 13)
+        .or_else(|| lower.find("reports z=").map(|i| i + 10))
+    {
+        let num_str = lower[z_pos..]
+            .split(|c: char| c.is_whitespace() || c == ',' || c == ')')
+            .next()
+            .unwrap_or("");
+        if let Ok(z) = num_str.parse::<f32>() {
+            if z.is_finite() {
+                state.probe_last_z = Some(z);
+            }
+        }
+    }
+
     // PROBE_ACCURACY summary:
     // "probe accuracy results: maximum 0.015, minimum 0.010, range 0.005, average 0.012, median 0.012, standard deviation 0.001"
     if lower.starts_with("probe accuracy results:") {

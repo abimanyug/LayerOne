@@ -1,3 +1,4 @@
+import { ScrollView } from "std-widgets.slint";
 import { Theme, ProbeSampleItem, CalStatusItem } from "theme.slint";
 import {
     SurfaceCard, Well, SegmentedTrack, SegBtn, ModernButton, StatusPill, SectionTitle
@@ -1329,34 +1330,50 @@ export component ProbeCalibrationStudio inherits SurfaceCard {
                 }
 
                 // =========================================================
-                // LIVE CALIBRATION FEEDBACK LOG (Always visible at bottom!)
+                // LIVE CALIBRATION FEEDBACK LOG (Scrollable & auto-scrolling)
                 // =========================================================
                 Well {
                     vertical-stretch: 1;
-                    min-height: 76px;
+                    min-height: 82px;
+                    max-height: 132px;
+                    clip: true;
                     VerticalLayout {
                         padding: 9px;
-                        spacing: 3px;
-                        alignment: start;
+                        spacing: 4px;
                         Text {
+                            vertical-stretch: 0;
                             text: "LIVE PROBE OUTPUT";
                             font-size: 9px;
                             font-weight: 700;
                             letter-spacing: 0.7px;
                             color: Theme.text-dim;
                         }
-                        if probe-log.length == 0: Text {
-                            text: "Klipper probe & calibration responses will appear here in real time.";
-                            font-size: 11px;
-                            font-family: "monospace";
-                            color: Theme.text-dim;
-                        }
-                        for line in probe-log: Text {
-                            text: line;
-                            font-size: 11px;
-                            font-family: "monospace";
-                            color: Theme.text;
-                            overflow: elide;
+                        probe_log_scroll := ScrollView {
+                            vertical-stretch: 1;
+                            property <length> prev-h: 0px;
+                            changed content-height => {
+                                if self.content-height != self.prev-h {
+                                    self.prev-h = self.content-height;
+                                    self.content-y = min(0px, self.visible-height - self.content-height);
+                                }
+                            }
+                            VerticalLayout {
+                                spacing: 3px;
+                                alignment: start;
+                                if probe-log.length == 0: Text {
+                                    text: "Klipper probe & calibration responses will appear here in real time.";
+                                    font-size: 11px;
+                                    font-family: "monospace";
+                                    color: Theme.text-dim;
+                                }
+                                for line in probe-log: Text {
+                                    text: line;
+                                    font-size: 11px;
+                                    font-family: "monospace";
+                                    color: Theme.text;
+                                    overflow: elide;
+                                }
+                            }
                         }
                     }
                 }
