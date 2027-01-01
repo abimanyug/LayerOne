@@ -1,5 +1,5 @@
 import { ScrollView } from "std-widgets.slint";
-import { Theme, HistoryJobItem, HistoryChartBar, UpdateItem, CanbusStatItem, ConfigTreeItem, ConfigCodeLine } from "theme.slint";
+import { Theme, HistoryJobItem, HistoryChartBar, UpdateItem, CanbusStatItem, ConfigTreeItem, ConfigCodeLine, ConfigSectionItem } from "theme.slint";
 import { SurfaceCard, Well, SegmentedTrack, SegBtn, ModernButton, ModernProgress, StatusPill, SectionTitle } from "components.slint";
 import { ConfigEditorView } from "config_editor.slint";
 
@@ -53,6 +53,15 @@ export component MachinePageView inherits Rectangle {
     in property <bool> config-dirty: false;
     in property <bool> config-busy: false;
     in property <string> config-status-str: "";
+    in-out property <string> config-find-query: "";
+    in property <string> config-find-count-str: "";
+    in property <bool> config-find-has-matches: false;
+    in property <[ConfigSectionItem]> config-sections: [];
+    in property <int> config-scroll-seq: 0;
+    in property <int> config-scroll-line: 0;
+    in property <bool> config-can-go-back: false;
+    in property <bool> config-can-delete: false;
+    in property <bool> config-is-backup: false;
 
     callback sub-tab-changed(int);
     callback refresh-machine();
@@ -68,6 +77,15 @@ export component MachinePageView inherits Rectangle {
     callback toggle-config-backups(bool);
     callback toggle-config-dir(string);
     callback open-config-file(string);
+    callback open-config-include(string);
+    callback config-go-back();
+    callback create-config-file(string);
+    callback request-delete-config-file();
+    callback request-restore-config-backup();
+    callback config-find-changed(string);
+    callback config-find-next();
+    callback config-find-prev();
+    callback config-jump-to-line(int);
     callback config-content-edited(string);
     callback config-switch-edit-mode(bool);
     callback revert-config-file();
@@ -124,6 +142,15 @@ export component MachinePageView inherits Rectangle {
             busy: root.config-busy;
             status-str: root.config-status-str;
             is-printing: root.is-printing;
+            find-query <=> root.config-find-query;
+            find-count-str: root.config-find-count-str;
+            find-has-matches: root.config-find-has-matches;
+            sections: root.config-sections;
+            scroll-seq: root.config-scroll-seq;
+            scroll-line: root.config-scroll-line;
+            can-go-back: root.config-can-go-back;
+            can-delete: root.config-can-delete;
+            is-backup: root.config-is-backup;
             refresh-files => { root.refresh-config-files(); }
             upload-file => { root.upload-config-file(); }
             download-file => { root.download-config-file(); }
@@ -131,6 +158,15 @@ export component MachinePageView inherits Rectangle {
             toggle-hide-backups(h) => { root.toggle-config-backups(h); }
             toggle-dir(d) => { root.toggle-config-dir(d); }
             open-file(p) => { root.open-config-file(p); }
+            open-include(p) => { root.open-config-include(p); }
+            go-back => { root.config-go-back(); }
+            create-new-file(p) => { root.create-config-file(p); }
+            request-delete-file => { root.request-delete-config-file(); }
+            request-restore-backup => { root.request-restore-config-backup(); }
+            find-changed(q) => { root.config-find-changed(q); }
+            find-next => { root.config-find-next(); }
+            find-prev => { root.config-find-prev(); }
+            jump-to-line(l) => { root.config-jump-to-line(l); }
             content-edited(t) => { root.config-content-edited(t); }
             switch-edit-mode(e) => { root.config-switch-edit-mode(e); }
             revert-file => { root.revert-config-file(); }

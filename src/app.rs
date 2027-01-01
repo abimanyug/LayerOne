@@ -39,6 +39,8 @@ enum ConfirmAction {
     RemoveMesh(String),
     DiscardConfigAndOpen(String),
     DiscardConfigAndSwitchProfile(String),
+    DeleteConfigFile(String),
+    RestoreBackupAsPrinterCfg(String),
     RunMacro(String),
     SaveConfig,
     PowerOffHot(String),
@@ -74,6 +76,10 @@ struct Controller {
     config_original_content: String,
     config_line_count: usize,
     config_dirty: bool,
+    config_nav_stack: Vec<String>,
+    config_find_query: String,
+    config_find_matches: Vec<usize>,
+    config_find_idx: usize,
     macro_search: String,
     console_history: Vec<String>,
     console_hist_idx: Option<usize>,
@@ -327,6 +333,67 @@ impl Controller {
     fn toast(&mut self, win: &AppWindow, msg: impl Into<String>) {
         win.set_toast_text(SharedString::from(msg.into()));
         self.toast_ttl = 30;
+    }
+
+    /// Re-tokenizes the active config buffer with `[include ...]` link resolution,
+    /// `[section]` jump list, and in-file Find match highlighting.
+    fn rebuild_config_highlights(&mut self, win: &AppWindow, text: &str) {
+        let q = self.config_find_query.trim().to_lowercase();
+        let mut matches = Vec::new();
+        if !q.is_empty() {
+            for (idx, line) in text.split('\n').enumerate() {
+                if line.to_lowercase().contains(&q) {
+                    matches.push(idx);
+                }
+            }
+        }
+        self.config_find_matches = matches;
+        if self.config_find_idx >= self.config_find_matches.len() {
+            self.config_find_idx = 0;
+        }
+        let active_line = self
+            .config_find_matches
+            .get(self.config_find_idx)
+            .copied();
+
+        let existing_paths: Vec<&str> = self
+            .state
+            .config_files
+            .iter()
+            .map(|f| f.path.as_str())
+            .collect();
+        let (highlighted, sections) = tokenize_klipper_config(
+            text,
+            &self.config_active_path,
+            &existing_paths,
+            &q,
+            active_line,
+        );
+        win.set_config_highlighted_lines(ModelRc::new(VecModel::from(highlighted)));
+        win.set_config_sections(ModelRc::new(VecModel::from(sections)));
+        win.set_config_find_has_matches(!self.config_find_matches.is_empty());
+        let cnt_str = if q.is_empty() {
+            String::new()
+        } else if self.config_find_matches.is_empty() {
+            "0/0".to_string()
+        } else {
+            format!(
+                "{}/{}",
+                self.config_find_idx + 1,
+                self.config_find_matches.len()
+            )
+        };
+        win.set_config_find_count_str(cnt_str.into());
+        win.set_config_can_go_back(!self.config_nav_stack.is_empty());
+        win.set_config_can_delete(
+            !self.config_active_path.is_empty() && !is_protected_config(&self.config_active_path),
+        );
+        win.set_config_is_backup(is_klipper_backup(&self.config_active_path));
+    }
+
+    fn jump_config_to_line(&self, win: &AppWindow, line_idx: usize) {
+        win.set_config_scroll_line(line_idx as i32);
+        win.set_config_scroll_seq(win.get_config_scroll_seq().wrapping_add(1));
     }
 
     fn open_preflight_modal(&mut self, win: &AppWindow, filename: String, retries: u8) {
@@ -2283,16 +2350,20 @@ impl Controller {
                     self.config_original_content = content.clone();
                     self.config_line_count = content.split('\n').count().max(1);
                     self.config_dirty = false;
-                    let highlighted = tokenize_klipper_config(&content);
+                    self.config_find_query.clear();
+                    self.config_find_matches.clear();
+                    self.config_find_idx = 0;
                     let line_nums = build_line_numbers(&content);
-                    let lines = highlighted.len();
+                    let lines = self.config_line_count;
                     win.set_config_active_path(path.into());
                     win.set_config_is_image(false);
-                    win.set_config_editor_text(content.into());
+                    win.set_config_find_query("".into());
+                    win.set_config_editor_text(content.clone().into());
                     win.set_config_line_numbers(line_nums.into());
-                    win.set_config_highlighted_lines(ModelRc::new(VecModel::from(highlighted)));
                     win.set_config_edit_mode(false);
                     win.set_config_dirty(false);
+                    self.rebuild_config_highlights(win, &content);
+                    self.jump_config_to_line(win, 0);
                     win.set_config_busy(self.config_saving_path.is_some());
                     win.set_config_status_str(format!("{lines} lines loaded").into());
                     self.sync_config_files_ui(win);
@@ -2327,12 +2398,40 @@ impl Controller {
                         }
                     }
                     self.config_active_bytes = Some(bytes);
-                    win.set_config_active_path(path.into());
+                    win.set_config_active_path(path.clone().into());
                     win.set_config_editor_text("".into());
                     win.set_config_is_image(true);
                     win.set_config_dirty(false);
+                    win.set_config_can_go_back(!self.config_nav_stack.is_empty());
+                    win.set_config_can_delete(!is_protected_config(&path));
+                    win.set_config_is_backup(false);
                     win.set_config_busy(self.config_saving_path.is_some());
                     self.sync_config_files_ui(win);
+                }
+                MoonrakerEvent::ConfigFileDeleted(path) => {
+                    if self.config_active_path == path {
+                        self.config_active_path.clear();
+                        self.config_original_content.clear();
+                        self.config_dirty = false;
+                        self.config_is_image = false;
+                        self.config_find_query.clear();
+                        self.config_find_matches.clear();
+                        win.set_config_active_path("".into());
+                        win.set_config_editor_text("".into());
+                        win.set_config_highlighted_lines(ModelRc::new(VecModel::from(
+                            Vec::<ConfigCodeLine>::new(),
+                        )));
+                        win.set_config_sections(ModelRc::new(VecModel::from(
+                            Vec::<ConfigSectionItem>::new(),
+                        )));
+                        win.set_config_dirty(false);
+                        win.set_config_can_delete(false);
+                        win.set_config_is_backup(false);
+                    }
+                    self.config_nav_stack.retain(|p| p != &path);
+                    win.set_config_can_go_back(!self.config_nav_stack.is_empty());
+                    win.set_config_busy(false);
+                    self.toast(win, format!("Deleted {path}"));
                 }
                 MoonrakerEvent::ConfigFileSaved {
                     path,
@@ -3461,6 +3560,10 @@ pub fn run(
         config_original_content: String::new(),
         config_line_count: 0,
         config_dirty: false,
+        config_nav_stack: Vec::new(),
+        config_find_query: String::new(),
+        config_find_matches: Vec::new(),
+        config_find_idx: 0,
         macro_search: String::new(),
         console_history: Vec::new(),
         console_hist_idx: None,
@@ -3799,6 +3902,233 @@ pub fn run(
         });
     }
     {
+        let c = Rc::clone(&ctrl);
+        let w = win.as_weak();
+        win.on_open_config_include(move |target| {
+            let Some(win) = w.upgrade() else { return };
+            let mut ctrl = c.borrow_mut();
+            let p = target.to_string();
+            if p.is_empty() || p == ctrl.config_active_path {
+                return;
+            }
+            if ctrl.config_dirty && !ctrl.config_active_path.is_empty() {
+                let cur = ctrl.config_active_path.clone();
+                ctrl.pending_modal = Some(ConfirmAction::DiscardConfigAndOpen(p));
+                win.set_modal_title("Discard Unsaved Changes?".into());
+                win.set_modal_body(
+                    format!("You have unsaved edits in \"{cur}\". Discard them and follow include?")
+                        .into(),
+                );
+                win.set_modal_confirm_label("Discard & Open".into());
+                win.set_modal_danger(true);
+                win.set_modal_visible(true);
+                return;
+            }
+            if !ctrl.config_active_path.is_empty() {
+                let cur = ctrl.config_active_path.clone();
+                ctrl.config_nav_stack.push(cur);
+                if ctrl.config_nav_stack.len() > 25 {
+                    ctrl.config_nav_stack.remove(0);
+                }
+            }
+            ctrl.config_loading_path = Some(p.clone());
+            ctrl.config_selected_dir = p
+                .rsplit_once('/')
+                .map(|(d, _)| d.to_string())
+                .unwrap_or_default();
+            win.set_config_busy(true);
+            win.set_config_status_str(format!("Loading {p}…").into());
+            ctrl.sync_config_files_ui(&win);
+            let _ = ctrl.cmd_tx.send(MoonrakerCommand::ReadConfigFile(p));
+        });
+    }
+    {
+        let c = Rc::clone(&ctrl);
+        let w = win.as_weak();
+        win.on_config_go_back(move || {
+            let Some(win) = w.upgrade() else { return };
+            let mut ctrl = c.borrow_mut();
+            let Some(prev) = ctrl.config_nav_stack.pop() else {
+                win.set_config_can_go_back(false);
+                return;
+            };
+            if ctrl.config_dirty && !ctrl.config_active_path.is_empty() {
+                let cur = ctrl.config_active_path.clone();
+                ctrl.pending_modal = Some(ConfirmAction::DiscardConfigAndOpen(prev));
+                win.set_modal_title("Discard Unsaved Changes?".into());
+                win.set_modal_body(
+                    format!("You have unsaved edits in \"{cur}\". Discard them and go back?")
+                        .into(),
+                );
+                win.set_modal_confirm_label("Discard & Go Back".into());
+                win.set_modal_danger(true);
+                win.set_modal_visible(true);
+                return;
+            }
+            win.set_config_can_go_back(!ctrl.config_nav_stack.is_empty());
+            ctrl.config_loading_path = Some(prev.clone());
+            ctrl.config_selected_dir = prev
+                .rsplit_once('/')
+                .map(|(d, _)| d.to_string())
+                .unwrap_or_default();
+            win.set_config_busy(true);
+            win.set_config_status_str(format!("Loading {prev}…").into());
+            ctrl.sync_config_files_ui(&win);
+            let _ = ctrl.cmd_tx.send(MoonrakerCommand::ReadConfigFile(prev));
+        });
+    }
+    {
+        let c = Rc::clone(&ctrl);
+        let w = win.as_weak();
+        win.on_create_config_file(move |raw_path| {
+            let Some(win) = w.upgrade() else { return };
+            let mut ctrl = c.borrow_mut();
+            if matches!(ctrl.state.print_state.as_str(), "printing" | "paused") {
+                ctrl.toast(&win, "Creating config files is disabled during an active print");
+                return;
+            }
+            let existing: Vec<&str> = ctrl
+                .state
+                .config_files
+                .iter()
+                .map(|f| f.path.as_str())
+                .collect();
+            let path = match validate_new_config_path(raw_path.as_str(), &existing) {
+                Ok(p) => p,
+                Err(msg) => {
+                    ctrl.toast(&win, msg);
+                    return;
+                }
+            };
+            ctrl.config_saving_path = Some(path.clone());
+            ctrl.config_loading_path = Some(path.clone());
+            win.set_config_busy(true);
+            win.set_config_status_str(format!("Creating {path}…").into());
+            let _ = ctrl.cmd_tx.send(MoonrakerCommand::SaveConfigFile {
+                path: path.clone(),
+                content: format!("# {path}\n"),
+                restart_firmware: false,
+            });
+            let _ = ctrl.cmd_tx.send(MoonrakerCommand::ReadConfigFile(path));
+        });
+    }
+    {
+        let c = Rc::clone(&ctrl);
+        let w = win.as_weak();
+        win.on_request_delete_config_file(move || {
+            let Some(win) = w.upgrade() else { return };
+            let mut ctrl = c.borrow_mut();
+            if matches!(ctrl.state.print_state.as_str(), "printing" | "paused") {
+                ctrl.toast(&win, "Deleting config files is disabled during an active print");
+                return;
+            }
+            let path = ctrl.config_active_path.clone();
+            if path.is_empty() || is_protected_config(&path) {
+                ctrl.toast(&win, "Core Klipper/Moonraker config files cannot be deleted");
+                return;
+            }
+            ctrl.pending_modal = Some(ConfirmAction::DeleteConfigFile(path.clone()));
+            win.set_modal_title("Delete Config File?".into());
+            win.set_modal_body(
+                format!(
+                    "Permanently delete \"{path}\" from Moonraker config?\n\nWarning: If this file is referenced by an [include ...] in printer.cfg, Klipper will report a config error on next restart."
+                )
+                .into(),
+            );
+            win.set_modal_confirm_label("Delete File".into());
+            win.set_modal_danger(true);
+            win.set_modal_visible(true);
+        });
+    }
+    {
+        let c = Rc::clone(&ctrl);
+        let w = win.as_weak();
+        win.on_request_restore_config_backup(move || {
+            let Some(win) = w.upgrade() else { return };
+            let mut ctrl = c.borrow_mut();
+            if matches!(ctrl.state.print_state.as_str(), "printing" | "paused") {
+                ctrl.toast(&win, "Restoring backups is disabled during an active print");
+                return;
+            }
+            let path = ctrl.config_active_path.clone();
+            if path.is_empty() || !is_klipper_backup(&path) || ctrl.config_is_image {
+                return;
+            }
+            ctrl.pending_modal = Some(ConfirmAction::RestoreBackupAsPrinterCfg(path.clone()));
+            win.set_modal_title("Restore Backup as printer.cfg?".into());
+            win.set_modal_body(
+                format!(
+                    "Overwrite printer.cfg with \"{path}\"?\n\nWARNING: This rolls back the #*# SAVE_CONFIG block (Z-offset, PID tunes, bed meshes, and probe calibration). A Firmware Restart will be required afterward."
+                )
+                .into(),
+            );
+            win.set_modal_confirm_label("Restore printer.cfg".into());
+            win.set_modal_danger(true);
+            win.set_modal_visible(true);
+        });
+    }
+    {
+        let c = Rc::clone(&ctrl);
+        let w = win.as_weak();
+        win.on_config_find_changed(move |q| {
+            let Some(win) = w.upgrade() else { return };
+            let mut ctrl = c.borrow_mut();
+            ctrl.config_find_query = q.to_string();
+            ctrl.config_find_idx = 0;
+            let text = win.get_config_editor_text().to_string();
+            ctrl.rebuild_config_highlights(&win, &text);
+            if let Some(&line) = ctrl.config_find_matches.first() {
+                ctrl.jump_config_to_line(&win, line);
+            }
+        });
+    }
+    {
+        let c = Rc::clone(&ctrl);
+        let w = win.as_weak();
+        win.on_config_find_next(move || {
+            let Some(win) = w.upgrade() else { return };
+            let mut ctrl = c.borrow_mut();
+            if ctrl.config_find_matches.is_empty() {
+                return;
+            }
+            ctrl.config_find_idx = (ctrl.config_find_idx + 1) % ctrl.config_find_matches.len();
+            let line = ctrl.config_find_matches[ctrl.config_find_idx];
+            let text = win.get_config_editor_text().to_string();
+            ctrl.rebuild_config_highlights(&win, &text);
+            ctrl.jump_config_to_line(&win, line);
+        });
+    }
+    {
+        let c = Rc::clone(&ctrl);
+        let w = win.as_weak();
+        win.on_config_find_prev(move || {
+            let Some(win) = w.upgrade() else { return };
+            let mut ctrl = c.borrow_mut();
+            if ctrl.config_find_matches.is_empty() {
+                return;
+            }
+            ctrl.config_find_idx = if ctrl.config_find_idx == 0 {
+                ctrl.config_find_matches.len() - 1
+            } else {
+                ctrl.config_find_idx - 1
+            };
+            let line = ctrl.config_find_matches[ctrl.config_find_idx];
+            let text = win.get_config_editor_text().to_string();
+            ctrl.rebuild_config_highlights(&win, &text);
+            ctrl.jump_config_to_line(&win, line);
+        });
+    }
+    {
+        let c = Rc::clone(&ctrl);
+        let w = win.as_weak();
+        win.on_config_jump_to_line(move |line_idx| {
+            if let Some(win) = w.upgrade() {
+                c.borrow().jump_config_to_line(&win, line_idx.max(0) as usize);
+            }
+        });
+    }
+    {
+        let c = Rc::clone(&ctrl);
         let w = win.as_weak();
         win.on_config_switch_edit_mode(move |edit| {
             let Some(win) = w.upgrade() else { return };
@@ -3806,8 +4136,7 @@ pub fn run(
             if edit {
                 win.set_config_line_numbers(build_line_numbers(&text).into());
             } else {
-                let highlighted = tokenize_klipper_config(&text);
-                win.set_config_highlighted_lines(ModelRc::new(VecModel::from(highlighted)));
+                c.borrow_mut().rebuild_config_highlights(&win, &text);
             }
         });
     }
@@ -3821,13 +4150,12 @@ pub fn run(
                 return;
             }
             let orig = ctrl.config_original_content.clone();
-            let highlighted = tokenize_klipper_config(&orig);
             let line_nums = build_line_numbers(&orig);
             ctrl.config_line_count = orig.split('\n').count().max(1);
             ctrl.config_dirty = false;
-            win.set_config_editor_text(orig.into());
+            win.set_config_editor_text(orig.clone().into());
             win.set_config_line_numbers(line_nums.into());
-            win.set_config_highlighted_lines(ModelRc::new(VecModel::from(highlighted)));
+            ctrl.rebuild_config_highlights(&win, &orig);
             win.set_config_dirty(false);
             win.set_config_status_str("Reverted unsaved changes".into());
         });
@@ -4177,6 +4505,28 @@ pub fn run(
                     }
                     ConfirmAction::DiscardConfigAndSwitchProfile(id) => {
                         ctrl.switch_profile_clean(&win, id, true);
+                    }
+                    ConfirmAction::DeleteConfigFile(path) => {
+                        win.set_config_busy(true);
+                        win.set_config_status_str(format!("Deleting {path}…").into());
+                        let _ = ctrl.cmd_tx.send(MoonrakerCommand::DeleteConfigFile(path));
+                    }
+                    ConfirmAction::RestoreBackupAsPrinterCfg(backup_path) => {
+                        let content = win.get_config_editor_text().to_string();
+                        ctrl.config_saving_path = Some("printer.cfg".into());
+                        win.set_config_busy(true);
+                        win.set_config_status_str(
+                            format!("Restoring {backup_path} → printer.cfg…").into(),
+                        );
+                        let _ = ctrl.cmd_tx.send(MoonrakerCommand::SaveConfigFile {
+                            path: "printer.cfg".into(),
+                            content,
+                            restart_firmware: false,
+                        });
+                        ctrl.toast(
+                            &win,
+                            "Restored backup to printer.cfg — run Firmware Restart when ready",
+                        );
                     }
                     ConfirmAction::RunMacro(mac) => {
                         let _ = ctrl.cmd_tx.send(MoonrakerCommand::SendGcode(mac.clone()));
@@ -7324,13 +7674,23 @@ fn build_line_numbers(text: &str) -> String {
     out
 }
 
-/// Lightweight Klipper `.cfg` / Moonraker `.conf` syntax highlighter.
-fn tokenize_klipper_config(text: &str) -> Vec<ConfigCodeLine> {
+/// Lightweight Klipper `.cfg` / Moonraker `.conf` syntax highlighter with
+/// in-file Find match flags, `[section]` jump list, and clickable `[include ...]` links.
+fn tokenize_klipper_config(
+    text: &str,
+    active_path: &str,
+    existing_files: &[&str],
+    find_query_lower: &str,
+    active_match_line: Option<usize>,
+) -> (Vec<ConfigCodeLine>, Vec<ConfigSectionItem>) {
     let mut lines = Vec::new();
+    let mut sections = Vec::new();
     for (idx, raw_line) in text.split('\n').enumerate() {
         let line = raw_line.trim_end_matches('\r');
         let line_no = (idx + 1).to_string();
         let trimmed = line.trim_start();
+        let matched = !find_query_lower.is_empty() && line.to_lowercase().contains(find_query_lower);
+        let active_match = active_match_line == Some(idx);
 
         if trimmed.is_empty() {
             lines.push(ConfigCodeLine {
@@ -7342,11 +7702,14 @@ fn tokenize_klipper_config(text: &str) -> Vec<ConfigCodeLine> {
                 val: "".into(),
                 val_kind: 0,
                 comment: "".into(),
+                matched,
+                active_match,
+                include_target: "".into(),
             });
             continue;
         }
 
-        // Full-line comment (# or ;)
+        // Full-line comment (# or ;) — includes #*# SAVE_CONFIG lines for Find highlighting
         if trimmed.starts_with('#') || trimmed.starts_with(';') {
             lines.push(ConfigCodeLine {
                 line_no: line_no.into(),
@@ -7357,13 +7720,25 @@ fn tokenize_klipper_config(text: &str) -> Vec<ConfigCodeLine> {
                 val: "".into(),
                 val_kind: 0,
                 comment: "".into(),
+                matched,
+                active_match,
+                include_target: "".into(),
             });
             continue;
         }
 
-        // Section header: [stepper_x] or [gcode_macro START_PRINT]
+        // Section header: [stepper_x], [gcode_macro START_PRINT], or [include macros.cfg]
         if trimmed.starts_with('[') {
             let (code_part, comment_part) = split_inline_comment(line);
+            let sec_label = code_part.trim();
+            if sec_label.ends_with(']') {
+                sections.push(ConfigSectionItem {
+                    label: sec_label.into(),
+                    line_idx: idx as i32,
+                });
+            }
+            let include_target =
+                resolve_klipper_include(sec_label, active_path, existing_files).unwrap_or_default();
             lines.push(ConfigCodeLine {
                 line_no: line_no.into(),
                 kind: 1,
@@ -7373,6 +7748,9 @@ fn tokenize_klipper_config(text: &str) -> Vec<ConfigCodeLine> {
                 val: "".into(),
                 val_kind: 0,
                 comment: comment_part.into(),
+                matched,
+                active_match,
+                include_target: include_target.into(),
             });
             continue;
         }
@@ -7388,6 +7766,9 @@ fn tokenize_klipper_config(text: &str) -> Vec<ConfigCodeLine> {
                 val: "".into(),
                 val_kind: 0,
                 comment: "".into(),
+                matched,
+                active_match,
+                include_target: "".into(),
             });
             continue;
         }
@@ -7413,6 +7794,9 @@ fn tokenize_klipper_config(text: &str) -> Vec<ConfigCodeLine> {
                 val: val.into(),
                 val_kind,
                 comment: comment_part.into(),
+                matched,
+                active_match,
+                include_target: "".into(),
             });
             continue;
         }
@@ -7428,9 +7812,93 @@ fn tokenize_klipper_config(text: &str) -> Vec<ConfigCodeLine> {
             val: "".into(),
             val_kind: 0,
             comment: cm_part.into(),
+            matched,
+            active_match,
+            include_target: "".into(),
         });
     }
-    lines
+    (lines, sections)
+}
+
+fn is_protected_config(path: &str) -> bool {
+    let lower = path.trim().to_lowercase();
+    matches!(lower.as_str(), "printer.cfg" | "moonraker.conf")
+}
+
+/// Validates a new config filename (rejects `..`, leading `/`, empty, or existing file overwrite).
+fn validate_new_config_path(raw: &str, existing: &[&str]) -> Result<String, String> {
+    let trimmed = raw.trim().replace('\\', "/");
+    if trimmed.is_empty() {
+        return Err("Filename cannot be empty".into());
+    }
+    if trimmed.starts_with('/') || trimmed.ends_with('/') {
+        return Err("Filename cannot start or end with '/'".into());
+    }
+    let parts: Vec<&str> = trimmed.split('/').collect();
+    if parts.iter().any(|p| p.is_empty() || *p == "." || *p == "..") {
+        return Err("Invalid path (cannot contain '..' or empty segments)".into());
+    }
+    if existing.iter().any(|e| e.eq_ignore_ascii_case(&trimmed)) {
+        return Err(format!("\"{trimmed}\" already exists"));
+    }
+    Ok(trimmed)
+}
+
+/// Resolves an exact `[include <target>]` header against `parent_dir(active_path)` first,
+/// then config root. Skips wildcard globs (`*`, `?`) and rejects path escapes outside `config/`.
+fn resolve_klipper_include(
+    section_header: &str,
+    active_path: &str,
+    existing_files: &[&str],
+) -> Option<String> {
+    let inner = section_header.trim().strip_prefix('[')?.strip_suffix(']')?.trim();
+    let rest = inner
+        .strip_prefix("include ")
+        .or_else(|| inner.strip_prefix("INCLUDE "))?
+        .trim();
+    if rest.is_empty() || rest.contains('*') || rest.contains('?') || rest.starts_with('/') {
+        return None;
+    }
+
+    let normalize = |base_dir: &str, rel: &str| -> Option<String> {
+        let mut stack: Vec<&str> = if base_dir.is_empty() {
+            Vec::new()
+        } else {
+            base_dir.split('/').filter(|s| !s.is_empty()).collect()
+        };
+        for seg in rel.split('/') {
+            match seg {
+                "" | "." => {}
+                ".." => {
+                    stack.pop()?; // Reject escaping above config/ root
+                }
+                other => stack.push(other),
+            }
+        }
+        if stack.is_empty() {
+            None
+        } else {
+            Some(stack.join("/"))
+        }
+    };
+
+    let parent_dir = active_path
+        .rsplit_once('/')
+        .map(|(d, _)| d)
+        .unwrap_or("");
+    if let Some(rel_cand) = normalize(parent_dir, rest) {
+        if let Some(&hit) = existing_files.iter().find(|&&f| f == rel_cand) {
+            return Some(hit.to_string());
+        }
+    }
+    if !parent_dir.is_empty() {
+        if let Some(root_cand) = normalize("", rest) {
+            if let Some(&hit) = existing_files.iter().find(|&&f| f == root_cand) {
+                return Some(hit.to_string());
+            }
+        }
+    }
+    None
 }
 
 fn split_inline_comment(s: &str) -> (&str, &str) {
@@ -7900,6 +8368,39 @@ mod phase2_macro_tests {
         assert_eq!(
             build_macro_command("PRINT_START", &params),
             "PRINT_START BED=105 MSG=\"hello worldM112\""
+        );
+    }
+
+    #[test]
+    fn resolves_klipper_relative_includes_and_blocks_globs_and_escapes() {
+        let files = ["printer.cfg", "mmu/base/mmu.cfg", "mmu/base/mmu_hardware.cfg", "macros/clean.cfg"];
+        assert_eq!(
+            resolve_klipper_include("[include mmu_hardware.cfg]", "mmu/base/mmu.cfg", &files),
+            Some("mmu/base/mmu_hardware.cfg".into())
+        );
+        assert_eq!(
+            resolve_klipper_include("[include ../../macros/clean.cfg]", "mmu/base/mmu.cfg", &files),
+            Some("macros/clean.cfg".into())
+        );
+        assert_eq!(
+            resolve_klipper_include("[include macros/*.cfg]", "printer.cfg", &files),
+            None
+        );
+        assert_eq!(
+            resolve_klipper_include("[include ../../../etc/passwd]", "mmu/base/mmu.cfg", &files),
+            None
+        );
+    }
+
+    #[test]
+    fn validates_new_config_paths_against_traversal_and_overwrite() {
+        let files = ["printer.cfg", "macros/start.cfg"];
+        assert!(validate_new_config_path("../evil.cfg", &files).is_err());
+        assert!(validate_new_config_path("/abs.cfg", &files).is_err());
+        assert!(validate_new_config_path("printer.cfg", &files).is_err());
+        assert_eq!(
+            validate_new_config_path("macros/new.cfg", &files).unwrap(),
+            "macros/new.cfg"
         );
     }
 }

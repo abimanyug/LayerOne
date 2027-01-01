@@ -1,5 +1,5 @@
 import { ScrollView, ListView } from "std-widgets.slint";
-import { Theme, ConfigTreeItem, ConfigCodeLine } from "theme.slint";
+import { Theme, ConfigTreeItem, ConfigCodeLine, ConfigSectionItem } from "theme.slint";
 import {
     SurfaceCard, Well, SegmentedTrack, SegBtn, ModernButton, ModernInput,
     StatusPill, SectionTitle
@@ -21,6 +21,20 @@ export component ConfigEditorView inherits Rectangle {
     in property <string> status-str: "";
     in property <bool> is-printing: false;
 
+    // Phase 3 Power Tools: Find, Sections, Include Nav, File Lifecycle
+    in-out property <string> find-query: "";
+    in property <string> find-count-str: "";
+    in property <bool> find-has-matches: false;
+    in property <[ConfigSectionItem]> sections: [];
+    in property <int> scroll-seq: 0;
+    in property <int> scroll-line: 0;
+    in property <bool> can-go-back: false;
+    in property <bool> can-delete: false;
+    in property <bool> is-backup: false;
+    property <bool> sections-open: false;
+    property <bool> new-file-open: false;
+    property <string> new-file-input: "";
+
     callback refresh-files();
     callback upload-file();
     callback download-file();
@@ -28,6 +42,15 @@ export component ConfigEditorView inherits Rectangle {
     callback toggle-hide-backups(bool);
     callback toggle-dir(string);
     callback open-file(string);
+    callback open-include(string);
+    callback go-back();
+    callback create-new-file(string);
+    callback request-delete-file();
+    callback request-restore-backup();
+    callback find-changed(string);
+    callback find-next();
+    callback find-prev();
+    callback jump-to-line(int);
     callback content-edited(string);
     callback switch-edit-mode(bool);
     callback revert-file();
@@ -51,20 +74,68 @@ export component ConfigEditorView inherits Rectangle {
                 spacing: 9px;
 
                 HorizontalLayout {
-                    spacing: 6px;
+                    spacing: 5px;
                     SectionTitle { text: "CONFIG TREE"; vertical-alignment: center; }
                     Rectangle { horizontal-stretch: 1; }
                     ModernButton {
+                        label: "+ New";
+                        variant: "secondary";
+                        enabled: !root.is-printing && !root.busy;
+                        pad-x: 8px; pad-y: 4px; font-sz: 10.5px;
+                        clicked => {
+                            root.new-file-open = !root.new-file-open;
+                            root.new-file-input = "";
+                        }
+                    }
+                    ModernButton {
                         label: "Upload";
                         variant: "primary";
-                        pad-x: 9px; pad-y: 4px; font-sz: 10.5px;
+                        pad-x: 8px; pad-y: 4px; font-sz: 10.5px;
                         clicked => { root.upload-file(); }
                     }
                     ModernButton {
                         label: "↻";
                         variant: "secondary";
-                        pad-x: 8px; pad-y: 4px; font-sz: 11px;
+                        pad-x: 7px; pad-y: 4px; font-sz: 11px;
                         clicked => { root.refresh-files(); }
+                    }
+                }
+
+                if root.new-file-open: HorizontalLayout {
+                    spacing: 5px;
+                    ModernInput {
+                        horizontal-stretch: 1;
+                        height: 28px;
+                        text <=> root.new-file-input;
+                        placeholder: "macros/custom.cfg";
+                        monospace: true;
+                        font-sz: 11px;
+                        accepted(v) => {
+                            if v != "" {
+                                root.create-new-file(v);
+                                root.new-file-open = false;
+                                root.new-file-input = "";
+                            }
+                        }
+                    }
+                    ModernButton {
+                        horizontal-stretch: 0;
+                        label: "Create";
+                        variant: "primary";
+                        enabled: root.new-file-input != "" && !root.is-printing;
+                        pad-x: 8px; pad-y: 4px; font-sz: 10.5px;
+                        clicked => {
+                            root.create-new-file(root.new-file-input);
+                            root.new-file-open = false;
+                            root.new-file-input = "";
+                        }
+                    }
+                    ModernButton {
+                        horizontal-stretch: 0;
+                        label: "✕";
+                        variant: "secondary";
+                        pad-x: 6px; pad-y: 4px; font-sz: 10.5px;
+                        clicked => { root.new-file-open = false; root.new-file-input = ""; }
                     }
                 }
 
@@ -213,7 +284,15 @@ export component ConfigEditorView inherits Rectangle {
 
                 // Toolbar
                 HorizontalLayout {
-                    spacing: 8px;
+                    spacing: 7px;
+
+                    if root.can-go-back: ModernButton {
+                        horizontal-stretch: 0;
+                        label: "← Back";
+                        variant: "secondary";
+                        pad-x: 8px; pad-y: 4px; font-sz: 10.5px;
+                        clicked => { root.sections-open = false; root.go-back(); }
+                    }
 
                     Text {
                         min-width: 0px;
@@ -245,6 +324,16 @@ export component ConfigEditorView inherits Rectangle {
 
                     Rectangle { horizontal-stretch: 1; }
 
+                    if root.active-path != "" && !root.is-image && root.is-backup: ModernButton {
+                        horizontal-stretch: 0;
+                        label: "Restore as printer.cfg";
+                        variant: "tinted";
+                        tint: Theme.warning;
+                        enabled: !root.busy && !root.is-printing;
+                        pad-x: 9px; pad-y: 5px; font-sz: 11px;
+                        clicked => { root.request-restore-backup(); }
+                    }
+
                     if root.active-path != "" && !root.is-image: SegmentedTrack {
                         height: 28px;
                         y: (parent.height - self.height) / 2;
@@ -261,7 +350,7 @@ export component ConfigEditorView inherits Rectangle {
                                 label: "Edit";
                                 active: root.edit-mode;
                                 pad-x: 11px; pad-y: 2px; font-sz: 10.5px;
-                                clicked => { root.edit-mode = true; root.switch-edit-mode(true); }
+                                clicked => { root.sections-open = false; root.edit-mode = true; root.switch-edit-mode(true); }
                             }
                         }
                     }
@@ -270,30 +359,84 @@ export component ConfigEditorView inherits Rectangle {
                         label: "Download";
                         variant: "secondary";
                         enabled: !root.busy;
-                        pad-x: 10px; pad-y: 5px;
+                        pad-x: 9px; pad-y: 5px;
                         clicked => { root.download-file(); }
+                    }
+
+                    if root.active-path != "" && root.can-delete: ModernButton {
+                        label: "Delete";
+                        variant: "danger";
+                        enabled: !root.busy && !root.is-printing;
+                        pad-x: 9px; pad-y: 5px;
+                        clicked => { root.request-delete-file(); }
                     }
 
                     if root.active-path != "" && !root.is-image: ModernButton {
                         label: "Revert";
                         variant: "secondary";
                         enabled: root.dirty && !root.busy;
-                        pad-x: 10px; pad-y: 5px;
+                        pad-x: 9px; pad-y: 5px;
                         clicked => { root.revert-file(); }
                     }
                     if root.active-path != "" && !root.is-image: ModernButton {
                         label: "Save";
                         variant: "secondary";
                         enabled: !root.busy;
-                        pad-x: 11px; pad-y: 5px;
+                        pad-x: 10px; pad-y: 5px;
                         clicked => { root.save-file(false); }
                     }
                     if root.active-path != "" && !root.is-image: ModernButton {
                         label: "Save & Restart";
                         variant: "primary";
                         enabled: !root.busy && !root.is-printing;
-                        pad-x: 13px; pad-y: 5px;
+                        pad-x: 12px; pad-y: 5px;
                         clicked => { root.save-file(true); }
+                    }
+                }
+
+                // Highlighted-mode Find & [section] Jump Bar
+                if root.active-path != "" && !root.is-image && !root.edit-mode: HorizontalLayout {
+                    spacing: 6px;
+                    ModernInput {
+                        width: 220px;
+                        height: 27px;
+                        text <=> root.find-query;
+                        placeholder: "Find in file… (incl. SAVE_CONFIG)";
+                        monospace: true;
+                        font-sz: 11px;
+                        edited(q) => { root.find-changed(q); }
+                        accepted(_) => { root.find-next(); }
+                    }
+                    ModernButton {
+                        horizontal-stretch: 0;
+                        label: "▲";
+                        variant: "secondary";
+                        enabled: root.find-has-matches;
+                        pad-x: 8px; pad-y: 3px; font-sz: 10px;
+                        clicked => { root.find-prev(); }
+                    }
+                    ModernButton {
+                        horizontal-stretch: 0;
+                        label: "▼";
+                        variant: "secondary";
+                        enabled: root.find-has-matches;
+                        pad-x: 8px; pad-y: 3px; font-sz: 10px;
+                        clicked => { root.find-next(); }
+                    }
+                    if root.find-count-str != "": Text {
+                        text: root.find-count-str;
+                        font-size: 11px;
+                        font-family: "monospace";
+                        color: root.find-has-matches ? Theme.accent : Theme.text-dim;
+                        vertical-alignment: center;
+                    }
+                    Rectangle { horizontal-stretch: 1; }
+                    if root.sections.length > 0: ModernButton {
+                        horizontal-stretch: 0;
+                        label: "Sections (" + root.sections.length + ") ▾";
+                        variant: root.sections-open ? "tinted" : "secondary";
+                        pad-x: 10px; pad-y: 4px; font-sz: 10.5px;
+                        clicked => { root.sections-open = !root.sections-open; }
                     }
                 }
 
@@ -341,12 +484,22 @@ export component ConfigEditorView inherits Rectangle {
                     if root.active-path != "" && !root.is-image && !root.edit-mode: ListView {
                         width: parent.width;
                         height: parent.height;
+                        property <int> _jump-seq: root.scroll-seq;
+                        changed _jump-seq => {
+                            let target = -(root.scroll-line * 20px) + max(0px, self.visible-height * 0.35);
+                            let lo = min(0px, self.visible-height - self.content-height);
+                            self.content-y = max(lo, min(0px, target));
+                        }
 
                         for ln in root.highlighted-lines: Rectangle {
                             height: 20px;
-                            background: ln.kind == 1
-                                ? Theme.accent.with-alpha(0.08)
-                                : lta.has-hover ? Theme.text.with-alpha(0.04) : transparent;
+                            background: ln.active-match
+                                ? Theme.warning.with-alpha(0.28)
+                                : ln.matched
+                                    ? Theme.warning.with-alpha(0.12)
+                                    : ln.kind == 1
+                                        ? Theme.accent.with-alpha(0.08)
+                                        : lta.has-hover ? Theme.text.with-alpha(0.04) : transparent;
 
                             HorizontalLayout {
                                 spacing: 0px;
@@ -375,13 +528,24 @@ export component ConfigEditorView inherits Rectangle {
                                     spacing: 0px;
                                     alignment: start;
 
-                                    if ln.kind == 1: Text {
-                                        text: ln.prefix;
-                                        font-family: "monospace";
-                                        font-size: 12.5px;
-                                        font-weight: 700;
-                                        color: Theme.accent;
-                                        vertical-alignment: center;
+                                    if ln.kind == 1: HorizontalLayout {
+                                        spacing: 6px;
+                                        Text {
+                                            text: ln.prefix;
+                                            font-family: "monospace";
+                                            font-size: 12.5px;
+                                            font-weight: 700;
+                                            color: ln.include-target != "" ? Theme.positive : Theme.accent;
+                                            vertical-alignment: center;
+                                        }
+                                        if ln.include-target != "": Text {
+                                            text: "↗ " + ln.include-target;
+                                            font-family: "monospace";
+                                            font-size: 10.5px;
+                                            font-weight: 600;
+                                            color: Theme.positive;
+                                            vertical-alignment: center;
+                                        }
                                     }
                                     if ln.kind == 2: Text {
                                         text: ln.prefix;
@@ -449,10 +613,16 @@ export component ConfigEditorView inherits Rectangle {
                             }
 
                             lta := TouchArea {
-                                mouse-cursor: text;
+                                mouse-cursor: ln.include-target != "" ? pointer : text;
                                 clicked => {
-                                    root.edit-mode = true;
-                                    root.switch-edit-mode(true);
+                                    if ln.include-target != "" {
+                                        root.sections-open = false;
+                                        root.open-include(ln.include-target);
+                                    } else {
+                                        root.sections-open = false;
+                                        root.edit-mode = true;
+                                        root.switch-edit-mode(true);
+                                    }
                                 }
                             }
                         }
@@ -520,7 +690,7 @@ export component ConfigEditorView inherits Rectangle {
                                 : (root.is-image
                                     ? "Image preview · Use Download to save a local copy."
                                     : (!root.edit-mode
-                                        ? "Syntax-highlighted view · Click any line or 'Edit' to modify."
+                                        ? "Syntax-highlighted view · Click [include ...] ↗ to follow, or any line to edit."
                                         : "Edit mode · Save uploads directly to Moonraker's config directory.")));
                         font-size: 11px;
                         font-family: "monospace";
@@ -528,6 +698,65 @@ export component ConfigEditorView inherits Rectangle {
                         vertical-alignment: center;
                         horizontal-stretch: 1;
                         overflow: elide;
+                    }
+                }
+            }
+        }
+    }
+
+    // Unclipped scrollable [section] Jump Popover
+    if root.sections-open && !root.edit-mode && root.sections.length > 0: Rectangle {
+        width: parent.width;
+        height: parent.height;
+        background: transparent;
+        TouchArea {
+            clicked => { root.sections-open = false; }
+        }
+        SurfaceCard {
+            x: parent.width - self.width - 28px;
+            y: 86px;
+            width: 300px;
+            height: min(360px, root.sections.length * 30px + 20px);
+            border-color: Theme.accent.with-alpha(0.42);
+            TouchArea {}
+            ScrollView {
+                width: parent.width;
+                height: parent.height;
+                VerticalLayout {
+                    padding: 8px;
+                    spacing: 2px;
+                    alignment: start;
+                    for sec in root.sections: Rectangle {
+                        height: 28px;
+                        border-radius: 6px;
+                        background: secta.has-hover ? Theme.hover : transparent;
+                        HorizontalLayout {
+                            padding-left: 8px; padding-right: 8px; spacing: 8px;
+                            Text {
+                                text: sec.label;
+                                font-size: 11.5px;
+                                font-family: "monospace";
+                                font-weight: 600;
+                                color: Theme.accent;
+                                vertical-alignment: center;
+                                horizontal-stretch: 1;
+                                overflow: elide;
+                            }
+                            Text {
+                                text: "L" + (sec.line-idx + 1);
+                                font-size: 10px;
+                                font-family: "monospace";
+                                color: Theme.text-dim;
+                                vertical-alignment: center;
+                            }
+                        }
+                        secta := TouchArea {
+                            mouse-cursor: pointer;
+                            clicked => {
+                                root.sections-open = false;
+                                root.jump-to-line(sec.line-idx);
+                            }
+                        }
                     }
                 }
             }

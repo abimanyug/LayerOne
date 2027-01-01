@@ -189,6 +189,14 @@ export struct ConfigCodeLine {
     val: string,
     val-kind: int, // 0=default, 1=num/bool, 2=pin/path
     comment: string,
+    matched: bool,
+    active-match: bool,
+    include-target: string,
+}
+
+export struct ConfigSectionItem {
+    label: string,
+    line-idx: int,
 }
 
 export struct PowerDeviceItem {

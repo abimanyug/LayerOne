@@ -1,7 +1,7 @@
 import { ScrollView } from "std-widgets.slint";
 import {
     Theme, ExtraSensorItem, ConsoleLineItem, MmuGateItem, MmuSensorItem, ActionPromptBtn,
-    GcodeFileItem, ConfigTreeItem, ConfigCodeLine, PowerDeviceItem, ProfileItem, ProfileStatusItem,
+    GcodeFileItem, ConfigTreeItem, ConfigCodeLine, ConfigSectionItem, PowerDeviceItem, ProfileItem, ProfileStatusItem,
     MacroItem, MacroParamField,
     TtgMapItem, ExcludeObjectItem, ScrewTiltItem, ProbeSampleItem, CalStatusItem, AxisLabelItem, OutputPinItem,
     ExtraFanItem, ControlledThermalItem, CanbusStatItem, HistoryJobItem, HistoryChartBar, UpdateItem, FilamentSensorItem, QueuedJobItem
@@ -15,7 +15,7 @@ import { MmuPageView, MacrosPageView, FilesPageView, SettingsPageView } from "vi
 
 export {
     Theme, ExtraSensorItem, ConsoleLineItem, MmuGateItem, MmuSensorItem, ActionPromptBtn,
-    GcodeFileItem, ConfigTreeItem, ConfigCodeLine, PowerDeviceItem, ProfileItem, ProfileStatusItem,
+    GcodeFileItem, ConfigTreeItem, ConfigCodeLine, ConfigSectionItem, PowerDeviceItem, ProfileItem, ProfileStatusItem,
     MacroItem, MacroParamField,
     TtgMapItem, ExcludeObjectItem, ScrewTiltItem, ProbeSampleItem, CalStatusItem, AxisLabelItem, OutputPinItem,
     ExtraFanItem, ControlledThermalItem, CanbusStatItem, HistoryJobItem, HistoryChartBar, UpdateItem, FilamentSensorItem, QueuedJobItem
@@ -360,6 +360,15 @@ export component AppWindow inherits Window {
     in property <bool> config-dirty: false;
     in property <bool> config-busy: false;
     in property <string> config-status-str: "";
+    in-out property <string> config-find-query: "";
+    in property <string> config-find-count-str: "";
+    in property <bool> config-find-has-matches: false;
+    in property <[ConfigSectionItem]> config-sections: [];
+    in property <int> config-scroll-seq: 0;
+    in property <int> config-scroll-line: 0;
+    in property <bool> config-can-go-back: false;
+    in property <bool> config-can-delete: false;
+    in property <bool> config-is-backup: false;
 
     // Machine (Host, Updates, Warnings, History)
     in property <float> cpu-pct: 0.0;
@@ -500,6 +509,15 @@ export component AppWindow inherits Window {
     callback toggle-config-backups(bool);
     callback toggle-config-dir(string);
     callback open-config-file(string);
+    callback open-config-include(string);
+    callback config-go-back();
+    callback create-config-file(string);
+    callback request-delete-config-file();
+    callback request-restore-config-backup();
+    callback config-find-changed(string);
+    callback config-find-next();
+    callback config-find-prev();
+    callback config-jump-to-line(int);
     callback config-content-edited(string);
     callback config-switch-edit-mode(bool);
     callback revert-config-file();
@@ -1187,6 +1205,15 @@ export component AppWindow inherits Window {
                 config-dirty: root.config-dirty;
                 config-busy: root.config-busy;
                 config-status-str: root.config-status-str;
+                config-find-query <=> root.config-find-query;
+                config-find-count-str: root.config-find-count-str;
+                config-find-has-matches: root.config-find-has-matches;
+                config-sections: root.config-sections;
+                config-scroll-seq: root.config-scroll-seq;
+                config-scroll-line: root.config-scroll-line;
+                config-can-go-back: root.config-can-go-back;
+                config-can-delete: root.config-can-delete;
+                config-is-backup: root.config-is-backup;
                 sub-tab-changed(t) => { root.machine-sub-tab-changed(t); }
                 refresh-machine => { root.refresh-machine(); }
                 trigger-update(n) => { root.trigger-update(n); }
@@ -1201,6 +1228,15 @@ export component AppWindow inherits Window {
                 toggle-config-backups(h) => { root.toggle-config-backups(h); }
                 toggle-config-dir(d) => { root.toggle-config-dir(d); }
                 open-config-file(p) => { root.open-config-file(p); }
+                open-config-include(p) => { root.open-config-include(p); }
+                config-go-back => { root.config-go-back(); }
+                create-config-file(p) => { root.create-config-file(p); }
+                request-delete-config-file => { root.request-delete-config-file(); }
+                request-restore-config-backup => { root.request-restore-config-backup(); }
+                config-find-changed(q) => { root.config-find-changed(q); }
+                config-find-next => { root.config-find-next(); }
+                config-find-prev => { root.config-find-prev(); }
+                config-jump-to-line(l) => { root.config-jump-to-line(l); }
                 config-content-edited(t) => { root.config-content-edited(t); }
                 config-switch-edit-mode(e) => { root.config-switch-edit-mode(e); }
                 revert-config-file => { root.revert-config-file(); }

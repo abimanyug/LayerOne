@@ -68,6 +68,7 @@ pub enum MoonrakerCommand {
         local_path: PathBuf,
         target_dir: String,
     },
+    DeleteConfigFile(String),
 }
 
 #[derive(Debug, Clone)]
@@ -149,6 +150,7 @@ pub enum MoonrakerEvent {
         restarted: bool,
         restart_error: Option<String>,
     },
+    ConfigFileDeleted(String),
     ConfigOpFailed(String),
     Toast(String),
 }
@@ -912,6 +914,24 @@ async fn run_moonraker_loop(
                                             .await;
                                     });
                                 }
+                                MoonrakerCommand::DeleteConfigFile(path) => {
+                                    let id = rpc_id;
+                                    rpc_id += 1;
+                                    pending.insert(id, format!("server.files.delete_config:{path}"));
+                                    let msg = json!({
+                                        "jsonrpc": "2.0",
+                                        "method": "server.files.delete_file",
+                                        "params": {"path": format!("config/{path}")},
+                                        "id": id
+                                    });
+                                    if ws_write.send(WsMessage::Text(msg.to_string())).await.is_err() {
+                                        pending.remove(&id);
+                                        let _ = evt_tx.send(MoonrakerEvent::ConfigOpFailed(
+                                            "Failed to delete config file (disconnected)".into(),
+                                        ));
+                                        break;
+                                    }
+                                }
                                 _ => {}
                             }
                         }
@@ -1249,6 +1269,8 @@ async fn handle_ws_json<S>(
                 error: Some(msg.to_string()),
             });
             let _ = evt_tx.send(MoonrakerEvent::Toast(format!("Error: {msg}")));
+        } else if method.starts_with("server.files.delete_config:") {
+            let _ = evt_tx.send(MoonrakerEvent::ConfigOpFailed(format!("Delete failed: {msg}")));
         } else if method.starts_with("server.files.delete_file:")
             || method.starts_with("machine.services.restart:")
             || method == "machine.device_power.post_device"
@@ -1268,6 +1290,18 @@ async fn handle_ws_json<S>(
             script: script.to_string(),
             ok: true,
             error: None,
+        });
+        return;
+    }
+
+    if let Some(path) = method.strip_prefix("server.files.delete_config:") {
+        let _ = evt_tx.send(MoonrakerEvent::ConfigFileDeleted(path.to_string()));
+        let h = http.clone();
+        let b = base_url.to_string();
+        let k = api_key.to_string();
+        let tx = evt_tx.clone();
+        tokio::spawn(async move {
+            fetch_config_files(&h, &b, &k, &tx).await;
         });
         return;
     }
