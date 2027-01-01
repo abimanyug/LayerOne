@@ -40,6 +40,11 @@ pub enum MoonrakerCommand {
         filename: String,
         retries: u8,
     },
+    FetchGcodeRange {
+        filename: String,
+        start_byte: u64,
+        end_byte: u64,
+    },
     DeleteGcode(String),
     SetPowerDevice {
         device: String,
@@ -108,6 +113,11 @@ pub enum MoonrakerEvent {
     FilesUpdated(Vec<GcodeFile>),
     GcodeUploadedForPreflight(String),
     PreflightMetadataLoaded(PreflightMetadata),
+    GcodeRangeLoaded {
+        filename: String,
+        start_byte: u64,
+        bytes: Vec<u8>,
+    },
     MacrosUpdated(Vec<String>),
     ProbeInfoDetected(ProbeInfo),
     PowerDevicesUpdated(Vec<PowerDevice>),
@@ -650,6 +660,19 @@ async fn run_moonraker_loop(
                                     let tx = evt_tx.clone();
                                     tokio::spawn(async move {
                                         fetch_preflight_metadata(&h, &b, &k, &filename, retries, &tx).await;
+                                    });
+                                }
+                                MoonrakerCommand::FetchGcodeRange {
+                                    filename,
+                                    start_byte,
+                                    end_byte,
+                                } => {
+                                    let h = http.clone();
+                                    let b = base_url.clone();
+                                    let k = api_key.clone();
+                                    let tx = evt_tx.clone();
+                                    tokio::spawn(async move {
+                                        fetch_gcode_range(&h, &b, &k, &filename, start_byte, end_byte, &tx).await;
                                     });
                                 }
                                 MoonrakerCommand::DeleteGcode(path) => {
@@ -2445,6 +2468,41 @@ async fn fetch_file_metadata(
 
 /// On-demand single-file metadata fetch for the Pre-Flight Confirmation card.
 /// Retries up to `retries` times (~500ms apart) when Moonraker is still parsing a freshly uploaded file.
+async fn fetch_gcode_range(
+    http: &reqwest::Client,
+    base_url: &str,
+    api_key: &str,
+    filename: &str,
+    start_byte: u64,
+    end_byte: u64,
+    evt_tx: &mpsc::UnboundedSender<MoonrakerEvent>,
+) {
+    let encoded: String = filename
+        .split('/')
+        .map(|seg| url::form_urlencoded::byte_serialize(seg.as_bytes()).collect::<String>())
+        .collect::<Vec<_>>()
+        .join("/");
+    let url = format!("{base_url}/server/files/gcodes/{encoded}");
+    let mut req = http
+        .get(&url)
+        .header("Range", format!("bytes={start_byte}-{end_byte}"))
+        .timeout(Duration::from_secs(4));
+    if !api_key.is_empty() {
+        req = req.header("X-Api-Key", api_key);
+    }
+    if let Ok(resp) = req.send().await {
+        if resp.status().is_success() || resp.status().as_u16() == 206 {
+            if let Ok(bytes) = resp.bytes().await {
+                let _ = evt_tx.send(MoonrakerEvent::GcodeRangeLoaded {
+                    filename: filename.to_string(),
+                    start_byte,
+                    bytes: bytes.to_vec(),
+                });
+            }
+        }
+    }
+}
+
 async fn fetch_preflight_metadata(
     http: &reqwest::Client,
     base_url: &str,

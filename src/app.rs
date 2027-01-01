@@ -2,7 +2,12 @@
 //! MJPEG camera, First-Boot Setup, and KDE Plasma 6 theme/tray/notifications.
 
 use crate::camera::{
-    save_native_snapshot, spawn_camera_stream, CameraStatus, CameraTransform,
+    crop_optical_loupe, save_native_snapshot, spawn_camera_stream, CameraStatus, CameraTransform,
+    FullResFrame,
+};
+use crate::toolpath::{
+    compute_footprint_mesh_xray, parse_gcode_window, parse_local_gcode_preflight,
+    render_nozzle_scope, ToolpathSegment,
 };
 use crate::chart::render_thermal_chart;
 use crate::config::{AppConfig, ColorScheme, PrinterProfile, ThemePreference};
@@ -61,6 +66,22 @@ struct Controller {
     cam_status: CameraStatus,
     cam_live: bool,
     last_cam_rgb: Arc<std::sync::Mutex<Option<slint::SharedPixelBuffer<slint::Rgb8Pixel>>>>,
+    cam_capture_fullres: Arc<AtomicBool>,
+    last_cam_fullres: Arc<std::sync::Mutex<Option<Arc<FullResFrame>>>>,
+    scope_stage_active: bool,
+    scope_trail: VecDeque<(f32, f32, f32)>,
+    scope_segments: Vec<ToolpathSegment>,
+    scope_last_fetch_byte: u64,
+    scope_last_filename: String,
+    preflight_local_path: Option<std::path::PathBuf>,
+    pending_watch_dir: Arc<std::sync::Mutex<Option<String>>>,
+    pending_local_preflight: Arc<std::sync::Mutex<Option<std::path::PathBuf>>>,
+    slicer_watch_known: std::collections::HashMap<std::path::PathBuf, std::time::SystemTime>,
+    z_pending_delta: f32,
+    z_pending_ticks: u8,
+    soak_samples: VecDeque<(std::time::Instant, f32, f32)>,
+    soak_notify_armed: bool,
+    soak_notified: bool,
     editing_profile_id: Option<String>,
     files_search: String,
     files_sort_mode: i32,
@@ -286,6 +307,8 @@ impl Controller {
         let w_status = win.as_weak();
         let ui_busy = Arc::new(AtomicBool::new(false));
         let last_rgb = Arc::clone(&self.last_cam_rgb);
+        let last_fullres = Arc::clone(&self.last_cam_fullres);
+        let cap_fullres = Arc::clone(&self.cam_capture_fullres);
         let transform = CameraTransform {
             flip_h: self.state.webcam_flip_h,
             flip_v: self.state.webcam_flip_v,
@@ -295,9 +318,15 @@ impl Controller {
             self.state.webcam_stream_url.clone(),
             self.state.webcam_snapshot_url.clone(),
             transform,
-            move |buf, fps, mode| {
+            cap_fullres,
+            move |buf, full, fps, mode| {
                 if let Ok(mut guard) = last_rgb.try_lock() {
                     *guard = Some(buf.clone());
+                }
+                if let Some(fr) = full {
+                    if let Ok(mut guard) = last_fullres.try_lock() {
+                        *guard = Some(fr);
+                    }
                 }
                 // Drop frame if UI thread hasn't consumed the previous one yet
                 if ui_busy.swap(true, Ordering::AcqRel) {
@@ -426,10 +455,12 @@ impl Controller {
 
     fn open_preflight_modal(&mut self, win: &AppWindow, filename: String, retries: u8) {
         self.preflight_filename = filename.clone();
+        self.preflight_local_path = None;
         self.preflight_extr_temp = None;
         self.preflight_bed_temp = None;
         win.set_preflight_filename(filename.clone().into());
         win.set_preflight_loading(true);
+        win.set_preflight_is_local(false);
         win.set_preflight_has_thumb(false);
         win.set_preflight_thumb(Image::default());
         win.set_preflight_duration("--".into());
@@ -437,6 +468,8 @@ impl Controller {
         win.set_preflight_material("--".into());
         win.set_preflight_nozzle("--".into());
         win.set_preflight_temps("--".into());
+        win.set_preflight_has_mesh_xray(false);
+        win.set_preflight_mesh_xray_summary("".into());
         win.set_preflight_warnings(ModelRc::new(VecModel::from(Vec::<SharedString>::new())));
         win.set_preflight_mmu_mismatch(false);
         win.set_preflight_can_preheat(false);
@@ -445,6 +478,278 @@ impl Controller {
             filename,
             retries,
         });
+    }
+
+    fn open_local_preflight(&mut self, win: &AppWindow, path: std::path::PathBuf) {
+        let xray = match parse_local_gcode_preflight(&path) {
+            Ok(x) => x,
+            Err(e) => {
+                self.toast(win, format!("Could not read local G-code: {e}"));
+                return;
+            }
+        };
+        self.preflight_filename = xray.filename.clone();
+        self.preflight_local_path = Some(path);
+        self.preflight_extr_temp = xray.first_layer_extr_temp.filter(|&t| t > 1.0);
+        self.preflight_bed_temp = xray.first_layer_bed_temp.filter(|&t| t > 1.0);
+        win.set_preflight_filename(xray.filename.clone().into());
+        win.set_preflight_loading(false);
+        win.set_preflight_is_local(true);
+        win.set_preflight_has_thumb(false);
+        win.set_preflight_thumb(Image::default());
+        win.set_preflight_duration(
+            xray.estimated_time
+                .filter(|&s| s > 1.0)
+                .map(format_duration)
+                .unwrap_or_else(|| "--".into())
+                .into(),
+        );
+        let fil_str = match (xray.filament_total_mm, xray.filament_weight_g) {
+            (Some(mm), Some(g)) if mm > 1.0 && g > 0.1 => format!("{:.1} m · {:.0} g", mm / 1000.0, g),
+            (Some(mm), _) if mm > 1.0 => format!("{:.1} m", mm / 1000.0),
+            (_, Some(g)) if g > 0.1 => format!("{:.0} g", g),
+            _ => "--".into(),
+        };
+        win.set_preflight_filament(fil_str.into());
+        win.set_preflight_material(
+            if xray.filament_type.is_empty() { "--" } else { &xray.filament_type }.into(),
+        );
+        win.set_preflight_nozzle(
+            xray.nozzle_diameter
+                .filter(|&d| d > 0.05)
+                .map(|d| format!("{d:.2} mm"))
+                .unwrap_or_else(|| "--".into())
+                .into(),
+        );
+        let temps_str = match (xray.first_layer_extr_temp, xray.first_layer_bed_temp) {
+            (Some(e), Some(b)) => format!("Ext {e:.0}°C · Bed {b:.0}°C"),
+            (Some(e), None) => format!("Ext {e:.0}°C"),
+            (None, Some(b)) => format!("Bed {b:.0}°C"),
+            (None, None) => "--".into(),
+        };
+        win.set_preflight_temps(temps_str.into());
+        win.set_preflight_can_preheat(
+            self.preflight_extr_temp.is_some() || self.preflight_bed_temp.is_some(),
+        );
+
+        let meta_for_checks = crate::state::PreflightMetadata {
+            filename: xray.filename.clone(),
+            filament_type: xray.filament_type.clone(),
+            nozzle_diameter: xray.nozzle_diameter,
+            first_layer_extr_temp: xray.first_layer_extr_temp,
+            first_layer_bed_temp: xray.first_layer_bed_temp,
+            ..Default::default()
+        };
+        let (warns, mmu_mis) = evaluate_preflight_warnings(&self.state, &meta_for_checks);
+        win.set_preflight_warnings(ModelRc::new(VecModel::from(
+            warns.into_iter().map(SharedString::from).collect::<Vec<_>>(),
+        )));
+        win.set_preflight_mmu_mismatch(mmu_mis);
+
+        if let Some(mx) = compute_footprint_mesh_xray(
+            &xray.layer0_footprint,
+            &self.state.bed_mesh,
+            self.is_dark(),
+        ) {
+            win.set_preflight_has_mesh_xray(true);
+            win.set_preflight_mesh_xray_image(mx.image);
+            win.set_preflight_mesh_xray_summary(mx.summary.into());
+        } else {
+            win.set_preflight_has_mesh_xray(false);
+            win.set_preflight_mesh_xray_summary("".into());
+        }
+        win.set_preflight_visible(true);
+    }
+
+    fn seed_slicer_watch_dir(&mut self) {
+        self.slicer_watch_known.clear();
+        let dir = self.config.slicer_watch_dir.trim();
+        if dir.is_empty() {
+            return;
+        }
+        if let Ok(entries) = std::fs::read_dir(dir) {
+            for ent in entries.flatten() {
+                let p = ent.path();
+                if p.extension()
+                    .and_then(|e| e.to_str())
+                    .map(|e| e.eq_ignore_ascii_case("gcode"))
+                    .unwrap_or(false)
+                {
+                    if let Ok(m) = ent.metadata().and_then(|md| md.modified()) {
+                        self.slicer_watch_known.insert(p, m);
+                    }
+                }
+            }
+        }
+    }
+
+    fn poll_slicer_watch_dir(&mut self, win: &AppWindow) {
+        let dir = self.config.slicer_watch_dir.trim().to_string();
+        if dir.is_empty() || win.get_preflight_visible() {
+            return;
+        }
+        let Ok(entries) = std::fs::read_dir(&dir) else {
+            return;
+        };
+        let mut newest: Option<(std::path::PathBuf, std::time::SystemTime)> = None;
+        for ent in entries.flatten() {
+            let p = ent.path();
+            if !p
+                .extension()
+                .and_then(|e| e.to_str())
+                .map(|e| e.eq_ignore_ascii_case("gcode"))
+                .unwrap_or(false)
+            {
+                continue;
+            }
+            let Ok(md) = ent.metadata() else { continue };
+            if md.len() < 128 {
+                continue;
+            }
+            let Ok(mtime) = md.modified() else { continue };
+            let is_new = match self.slicer_watch_known.get(&p) {
+                Some(&prev) => mtime > prev,
+                None => true,
+            };
+            if is_new {
+                self.slicer_watch_known.insert(p.clone(), mtime);
+                if newest.as_ref().map(|(_, t)| mtime > *t).unwrap_or(true) {
+                    newest = Some((p, mtime));
+                }
+            }
+        }
+        if let Some((path, _)) = newest {
+            self.open_local_preflight(win, path);
+        }
+    }
+
+    fn update_nozzle_scope(&mut self, win: &AppWindow) {
+        if !self.scope_stage_active {
+            return;
+        }
+        let st = &self.state;
+        let area_mm2 = std::f32::consts::PI * (st.filament_diameter.max(1.0) * 0.5).powi(2);
+        let flow = (st.live_extruder_velocity.max(0.0) * area_mm2).max(0.0);
+        let need_push = self
+            .scope_trail
+            .back()
+            .map(|&(lx, ly, _)| (lx - st.pos_x).hypot(ly - st.pos_y) > 0.35)
+            .unwrap_or(true);
+        if need_push {
+            self.scope_trail.push_back((st.pos_x, st.pos_y, flow));
+            while self.scope_trail.len() > 48 {
+                self.scope_trail.pop_front();
+            }
+        }
+
+        // Byte-windowed ~128 KB HTTP Range fetch around virtual_sdcard.file_position when printing
+        if st.print_state == "printing" && !st.filename.is_empty() && st.file_position > 0 {
+            let file_changed = self.scope_last_filename != st.filename;
+            let moved = st.file_position.abs_diff(self.scope_last_fetch_byte);
+            if file_changed || moved >= 32_768 {
+                self.scope_last_filename = st.filename.clone();
+                self.scope_last_fetch_byte = st.file_position;
+                let start = st.file_position.saturating_sub(96 * 1024);
+                let end = st.file_position.saturating_add(32 * 1024);
+                let _ = self.cmd_tx.send(MoonrakerCommand::FetchGcodeRange {
+                    filename: st.filename.clone(),
+                    start_byte: start,
+                    end_byte: end,
+                });
+            }
+        } else if st.print_state != "printing" && !self.scope_segments.is_empty() {
+            self.scope_segments.clear();
+            self.scope_last_filename.clear();
+            self.scope_last_fetch_byte = 0;
+        }
+
+        let bed_min = if st.has_axis_bounds {
+            [st.axis_min[0], st.axis_min[1]]
+        } else {
+            [0.0, 0.0]
+        };
+        let bed_max = if st.has_axis_bounds {
+            [st.axis_max[0], st.axis_max[1]]
+        } else {
+            [self.config.bed_size_x.max(100.0), self.config.bed_size_y.max(100.0)]
+        };
+        let active_col = if st.mmu.present && st.mmu.active_gate >= 0 {
+            st.mmu
+                .gates
+                .iter()
+                .find(|g| g.index == st.mmu.active_gate as usize && g.has_color)
+                .map(|g| {
+                    [
+                        (g.color_rgb[0] * 255.0) as u8,
+                        (g.color_rgb[1] * 255.0) as u8,
+                        (g.color_rgb[2] * 255.0) as u8,
+                    ]
+                })
+                .unwrap_or([56, 189, 248])
+        } else {
+            [56, 189, 248]
+        };
+
+        let img = render_nozzle_scope(
+            &self.scope_segments,
+            &self.scope_trail,
+            (st.pos_x, st.pos_y),
+            bed_min,
+            bed_max,
+            &st.exclude_object.objects,
+            &st.exclude_object.excluded_objects,
+            active_col,
+            self.is_dark(),
+            260,
+            260,
+        );
+        win.set_nozzle_scope_image(img);
+        win.set_has_nozzle_scope(true);
+    }
+
+    fn update_heat_soak_radar(&mut self, win: &AppWindow) {
+        let st = &self.state;
+        let is_printing = matches!(st.print_state.as_str(), "printing" | "paused");
+        if !st.connection.is_connected() || is_printing || st.bed_target < 60.0 {
+            self.soak_samples.clear();
+            self.soak_notified = false;
+            win.set_soak_visible(false);
+            return;
+        }
+        let now = std::time::Instant::now();
+        // Prefer chamber sensor if present, else bed temp for thermal equilibrium tracking
+        let chamber_temp = st
+            .extra_sensors
+            .iter()
+            .find(|s| s.name.to_lowercase().contains("chamber"))
+            .map(|s| s.temperature)
+            .unwrap_or(st.bed_temp);
+        self.soak_samples
+            .push_back((now, chamber_temp, st.bed_power.clamp(0.0, 1.0)));
+        while let Some(&(t0, _, _)) = self.soak_samples.front() {
+            if now.duration_since(t0).as_secs() > 180 {
+                self.soak_samples.pop_front();
+            } else {
+                break;
+            }
+        }
+        let status = compute_heat_soak_status(&self.soak_samples, st.bed_temp, st.bed_target);
+        win.set_soak_visible(true);
+        win.set_soak_label(status.label.into());
+        win.set_soak_ready(status.ready);
+        win.set_soak_notify_armed(self.soak_notify_armed);
+        if status.ready && self.soak_notify_armed && !self.soak_notified {
+            self.soak_notified = true;
+            send_notification(
+                "LayerOne — Thermal Equilibrium",
+                &format!(
+                    "Bed ({:.0}°C) & chamber stabilized — ready to print.",
+                    st.bed_temp
+                ),
+                "dialog-information",
+                false,
+            );
+        }
     }
 
     fn switch_profile_clean(&mut self, win: &AppWindow, id_s: String, force: bool) {
@@ -800,6 +1105,7 @@ impl Controller {
             .into(),
         );
         win.set_z_offset_str(format!("{:+.3} mm", st.z_offset).into());
+        win.set_z_offset_val(st.z_offset);
         win.set_z_offset_active(st.z_offset.abs() > 0.0005);
         win.set_can_reprint(
             !st.filename.is_empty()
@@ -2466,6 +2772,21 @@ impl Controller {
                         }
                     }
                 }
+                MoonrakerEvent::GcodeRangeLoaded {
+                    filename,
+                    start_byte,
+                    bytes,
+                } => {
+                    if filename == self.state.filename {
+                        let split = self
+                            .state
+                            .file_position
+                            .saturating_sub(start_byte) as usize;
+                        self.scope_segments =
+                            parse_gcode_window(&bytes, split, self.state.filament_diameter);
+                        self.update_nozzle_scope(win);
+                    }
+                }
                 MoonrakerEvent::ConfigFilesUpdated(files) => {
                     self.state.config_files = files;
                     self.sync_config_files_ui(win);
@@ -3689,6 +4010,7 @@ pub fn run(
     setup_flag: bool,
     url_override: Option<String>,
     initial_page: i32,
+    preflight_file: Option<String>,
 ) -> Result<(), slint::PlatformError> {
     let rt = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
@@ -3727,6 +4049,7 @@ pub fn run(
     win.set_notify_complete(config.notify_complete);
     win.set_notify_error(config.notify_error);
     win.set_notify_paused(config.notify_paused);
+    win.set_slicer_watch_dir(config.slicer_watch_dir.clone().into());
 
     let ctrl = Rc::new(RefCell::new(Controller {
         config,
@@ -3741,6 +4064,22 @@ pub fn run(
         cam_status: CameraStatus::Idle,
         cam_live: false,
         last_cam_rgb: Arc::new(std::sync::Mutex::new(None)),
+        cam_capture_fullres: Arc::new(AtomicBool::new(false)),
+        last_cam_fullres: Arc::new(std::sync::Mutex::new(None)),
+        scope_stage_active: false,
+        scope_trail: VecDeque::with_capacity(48),
+        scope_segments: Vec::new(),
+        scope_last_fetch_byte: 0,
+        scope_last_filename: String::new(),
+        preflight_local_path: None,
+        pending_watch_dir: Arc::new(std::sync::Mutex::new(None)),
+        pending_local_preflight: Arc::new(std::sync::Mutex::new(None)),
+        slicer_watch_known: std::collections::HashMap::new(),
+        z_pending_delta: 0.0,
+        z_pending_ticks: 0,
+        soak_samples: VecDeque::with_capacity(190),
+        soak_notify_armed: false,
+        soak_notified: false,
         editing_profile_id: None,
         files_search: String::new(),
         files_sort_mode: 0,
@@ -4572,7 +4911,14 @@ pub fn run(
                 return;
             }
             let fname = ctrl.preflight_filename.clone();
-            if !fname.is_empty() {
+            if let Some(local_path) = ctrl.preflight_local_path.take() {
+                let _ = ctrl.cmd_tx.send(MoonrakerCommand::UploadGcode {
+                    local_path,
+                    start_print: true,
+                });
+                ctrl.toast(&win, format!("Uploading & starting {fname}…"));
+                win.set_active_page(0);
+            } else if !fname.is_empty() {
                 let _ = ctrl.cmd_tx.send(MoonrakerCommand::StartPrint(fname));
                 win.set_active_page(0);
             }
@@ -6575,11 +6921,183 @@ pub fn run(
         let w = win.as_weak();
         win.on_stage_changed(move |show_gantry| {
             let mut ctrl = c.borrow_mut();
+            ctrl.scope_stage_active = show_gantry;
             if show_gantry {
                 ctrl.stop_camera();
+                if let Some(win) = w.upgrade() {
+                    ctrl.update_nozzle_scope(&win);
+                }
             } else if let Some(win) = w.upgrade() {
                 ctrl.start_camera(&win);
             }
+        });
+    }
+    {
+        let c = Rc::clone(&ctrl);
+        let w = win.as_weak();
+        win.on_pin_cam_ref(move || {
+            let Some(win) = w.upgrade() else { return };
+            let mut ctrl = c.borrow_mut();
+            let pinned = ctrl
+                .last_cam_rgb
+                .lock()
+                .ok()
+                .and_then(|g| g.clone());
+            if let Some(buf) = pinned {
+                win.set_cam_ref_image(Image::from_rgb8(buf));
+                win.set_cam_has_ref(true);
+                if win.get_cam_wiper_mode() == 0 {
+                    win.set_cam_wiper_mode(1);
+                }
+                ctrl.toast(&win, "Pinned baseline frame — drag Wipe or toggle Ghost");
+            }
+        });
+    }
+    {
+        let w = win.as_weak();
+        win.on_clear_cam_ref(move || {
+            if let Some(win) = w.upgrade() {
+                win.set_cam_has_ref(false);
+                win.set_cam_ref_image(Image::default());
+                win.set_cam_wiper_mode(0);
+            }
+        });
+    }
+    {
+        let c = Rc::clone(&ctrl);
+        win.on_toggle_cam_loupe(move |on| {
+            c.borrow().cam_capture_fullres.store(on, Ordering::Relaxed);
+        });
+    }
+    {
+        let c = Rc::clone(&ctrl);
+        let w = win.as_weak();
+        win.on_update_cam_loupe(move |nx, ny| {
+            let Some(win) = w.upgrade() else { return };
+            let ctrl = c.borrow();
+            let full_opt = ctrl.last_cam_fullres.lock().ok().and_then(|g| g.clone());
+            if let Some(fr) = full_opt {
+                if let Some(crop) = crop_optical_loupe(&fr, nx, ny, 140) {
+                    win.set_cam_loupe_image(Image::from_rgb8(crop));
+                    return;
+                }
+            }
+            // Fallback to preview buffer before first full-res frame arrives
+            let prev_opt = ctrl.last_cam_rgb.lock().ok().and_then(|g| g.clone());
+            if let Some(pb) = prev_opt {
+                let fr = FullResFrame {
+                    width: pb.width(),
+                    height: pb.height(),
+                    rgb: pb.as_bytes().to_vec(),
+                };
+                if let Some(crop) = crop_optical_loupe(&fr, nx, ny, 140) {
+                    win.set_cam_loupe_image(Image::from_rgb8(crop));
+                }
+            }
+        });
+    }
+    {
+        let c = Rc::clone(&ctrl);
+        let w = win.as_weak();
+        win.on_scope_click_jog(move |nx, ny| {
+            let Some(win) = w.upgrade() else { return };
+            let mut ctrl = c.borrow_mut();
+            let st = &ctrl.state;
+            let homed_xy = st.homed_axes.contains('x') && st.homed_axes.contains('y');
+            if !st.connection.is_connected() || st.print_state == "printing" || !homed_xy {
+                return;
+            }
+            let (min_x, max_x, min_y, max_y) = if st.has_axis_bounds {
+                (st.axis_min[0], st.axis_max[0], st.axis_min[1], st.axis_max[1])
+            } else {
+                (0.0, ctrl.config.bed_size_x.max(100.0), 0.0, ctrl.config.bed_size_y.max(100.0))
+            };
+            let tx = (min_x + nx.clamp(0.0, 1.0) * (max_x - min_x)).clamp(min_x, max_x);
+            let ty = (min_y + ny.clamp(0.0, 1.0) * (max_y - min_y)).clamp(min_y, max_y);
+            let cmd = format!("G90\nG0 X{tx:.1} Y{ty:.1} F9000");
+            let _ = ctrl.cmd_tx.send(MoonrakerCommand::SendGcode(cmd));
+            ctrl.toast(&win, format!("Jogging to X{tx:.1} Y{ty:.1}"));
+        });
+    }
+    {
+        let c = Rc::clone(&ctrl);
+        let w = win.as_weak();
+        win.on_nudge_z_micrometer(move |delta| {
+            let Some(win) = w.upgrade() else { return };
+            let mut ctrl = c.borrow_mut();
+            if !ctrl.state.connection.is_connected() {
+                return;
+            }
+            ctrl.z_pending_delta = (ctrl.z_pending_delta + delta).clamp(-2.0, 2.0);
+            ctrl.z_pending_ticks = 3; // ~250-300ms debounce coalesce window
+            win.set_z_pending_delta(ctrl.z_pending_delta);
+            win.set_z_pending_str(format!("{:+.3} pending", ctrl.z_pending_delta).into());
+        });
+    }
+    {
+        let c = Rc::clone(&ctrl);
+        let w = win.as_weak();
+        win.on_toggle_soak_notify(move || {
+            let Some(win) = w.upgrade() else { return };
+            let mut ctrl = c.borrow_mut();
+            let armed = !ctrl.soak_notify_armed;
+            ctrl.soak_notify_armed = armed;
+            ctrl.soak_notified = false;
+            win.set_soak_notify_armed(armed);
+            ctrl.toast(
+                &win,
+                if armed {
+                    "Heat-Soak alert armed — desktop notification when equilibrium holds"
+                } else {
+                    "Heat-Soak alert disarmed"
+                },
+            );
+        });
+    }
+    {
+        let pending_dir = Arc::clone(&ctrl.borrow().pending_watch_dir);
+        win.on_browse_slicer_watch_dir(move || {
+            let slot = Arc::clone(&pending_dir);
+            std::thread::spawn(move || {
+                let picked = rfd::FileDialog::new()
+                    .set_title("Select Slicer Export Folder to Watch")
+                    .pick_folder();
+                if let Some(dir) = picked {
+                    if let Ok(mut guard) = slot.lock() {
+                        *guard = Some(dir.to_string_lossy().to_string());
+                    }
+                }
+            });
+        });
+    }
+    {
+        let c = Rc::clone(&ctrl);
+        let w = win.as_weak();
+        win.on_clear_slicer_watch_dir(move || {
+            let Some(win) = w.upgrade() else { return };
+            let mut ctrl = c.borrow_mut();
+            ctrl.config.slicer_watch_dir.clear();
+            ctrl.slicer_watch_known.clear();
+            ctrl.config.save();
+            win.set_slicer_watch_dir("".into());
+            ctrl.toast(&win, "Slicer Watch-Bridge disabled");
+        });
+    }
+    {
+        let pending_pf = Arc::clone(&ctrl.borrow().pending_local_preflight);
+        win.on_inspect_local_gcode(move || {
+            let slot = Arc::clone(&pending_pf);
+            std::thread::spawn(move || {
+                let picked = rfd::FileDialog::new()
+                    .add_filter("G-Code", &["gcode", "gco", "g"])
+                    .set_title("Inspect Local .gcode (Footprint-on-Mesh X-Ray)")
+                    .pick_file();
+                if let Some(path) = picked {
+                    if let Ok(mut guard) = slot.lock() {
+                        *guard = Some(path);
+                    }
+                }
+            });
         });
     }
     {
@@ -7205,6 +7723,15 @@ pub fn run(
         });
     }
 
+    // Seed opt-in Slicer Watch-Bridge & handle optional --preflight <file.gcode> CLI arg
+    {
+        let mut c = ctrl.borrow_mut();
+        c.seed_slicer_watch_dir();
+        if let Some(pf_path) = preflight_file {
+            c.open_local_preflight(&win, std::path::PathBuf::from(pf_path));
+        }
+    }
+
     // 100ms Slint UI pump draining Moonraker & Camera channels smoothly
     let timer = Timer::default();
     let ctrl_tick = Rc::clone(&ctrl);
@@ -7214,11 +7741,43 @@ pub fn run(
         let mut ctrl = ctrl_tick.borrow_mut();
         ctrl.drain_events(&win);
 
+        // Drain off-thread rfd folder/file picks safely on the UI thread
+        if let Some(dir_str) = ctrl.pending_watch_dir.try_lock().ok().and_then(|mut g| g.take()) {
+            ctrl.config.slicer_watch_dir = dir_str.clone();
+            ctrl.config.save();
+            ctrl.seed_slicer_watch_dir();
+            win.set_slicer_watch_dir(dir_str.into());
+            ctrl.toast(&win, "Slicer Watch-Bridge enabled");
+        }
+        if let Some(path) = ctrl.pending_local_preflight.try_lock().ok().and_then(|mut g| g.take()) {
+            ctrl.open_local_preflight(&win, path);
+        }
+
+        // 250ms Vernier Z-Micrometer debounce coalescer
+        if ctrl.z_pending_ticks > 0 {
+            ctrl.z_pending_ticks -= 1;
+            if ctrl.z_pending_ticks == 0 && ctrl.z_pending_delta.abs() >= 0.0005 {
+                let d = ctrl.z_pending_delta;
+                ctrl.z_pending_delta = 0.0;
+                win.set_z_pending_delta(0.0);
+                win.set_z_pending_str("".into());
+                let cmd = format!("SET_GCODE_OFFSET Z_ADJUST={d:+.3} MOVE=1");
+                let _ = ctrl.cmd_tx.send(MoonrakerCommand::SendGcode(cmd));
+            }
+        }
+
         ctrl.sample_counter = ctrl.sample_counter.wrapping_add(1);
+        if ctrl.sample_counter % 2 == 0 && ctrl.scope_stage_active {
+            ctrl.update_nozzle_scope(&win);
+        }
         if ctrl.sample_counter % 10 == 0 && ctrl.state.connection.is_connected() {
             ctrl.state.push_temp_sample();
+            ctrl.update_heat_soak_radar(&win);
             ctrl.chart_dirty = true;
             ctrl.ui_dirty = true;
+        }
+        if ctrl.sample_counter % 20 == 0 {
+            ctrl.poll_slicer_watch_dir(&win);
         }
 
         if ctrl.toast_ttl > 0 {
@@ -9318,5 +9877,101 @@ mod ux_audit_tests {
             Some("extruder".into())
         );
         assert_eq!(extract_warning_section("Generic warning with no section"), None);
+    }
+
+    #[test]
+    fn heat_soak_radar_detects_ramping_vs_equilibrium() {
+        let now = std::time::Instant::now();
+        let mut samples = VecDeque::new();
+        // Rapidly heating (+4°C/min) -> not at equilibrium
+        samples.push_back((now - Duration::from_secs(60), 40.0, 0.95));
+        samples.push_back((now, 44.0, 0.85));
+        // Bed still ramping -> HEATING
+        let st_heat = compute_heat_soak_status(&samples, 80.0, 105.0);
+        assert!(!st_heat.ready);
+        assert!(st_heat.label.contains("HEATING"));
+
+        // Bed at target, chamber still rapidly heating (+4°C/min) -> SOAKING
+        let st_ramp = compute_heat_soak_status(&samples, 104.8, 105.0);
+        assert!(!st_ramp.ready);
+        assert!(st_ramp.label.contains("SOAKING"));
+
+        // Stable for 120s (|dT/dt| < 0.15°C/min, steady bed PWM) -> EQUILIBRIUM ✓
+        samples.clear();
+        for s in (0..=120).step_by(10) {
+            samples.push_back((
+                now - Duration::from_secs(120 - s),
+                54.8 + (s as f32 * 0.0005),
+                0.31,
+            ));
+        }
+        let st_eq = compute_heat_soak_status(&samples, 105.0, 105.0);
+        assert!(st_eq.ready);
+        assert!(st_eq.label.contains("EQUILIBRIUM"));
+    }
+}
+
+struct HeatSoakStatus {
+    label: String,
+    ready: bool,
+}
+
+/// Computes thermal equilibrium status from rolling `(timestamp, temp, bed_pwm)` samples.
+fn compute_heat_soak_status(
+    samples: &VecDeque<(std::time::Instant, f32, f32)>,
+    bed_temp: f32,
+    bed_target: f32,
+) -> HeatSoakStatus {
+    if (bed_target - bed_temp) > 2.5 {
+        let pct = ((bed_temp / bed_target.max(1.0)) * 100.0).clamp(0.0, 99.0);
+        return HeatSoakStatus {
+            label: format!("HEATING {pct:.0}%"),
+            ready: false,
+        };
+    }
+    let Some(&(t0, temp0, _)) = samples.front() else {
+        return HeatSoakStatus {
+            label: "SOAKING 0%".into(),
+            ready: false,
+        };
+    };
+    let Some(&(t1, temp1, _)) = samples.back() else {
+        return HeatSoakStatus {
+            label: "SOAKING 0%".into(),
+            ready: false,
+        };
+    };
+    let elapsed_s = t1.saturating_duration_since(t0).as_secs_f32();
+    let dt_per_min = if elapsed_s >= 10.0 {
+        ((temp1 - temp0) / elapsed_s) * 60.0
+    } else {
+        1.0
+    };
+
+    // Bed PWM stability (standard deviation across recent samples)
+    let n = samples.len().max(1) as f32;
+    let mean_pwm = samples.iter().map(|s| s.2).sum::<f32>() / n;
+    let pwm_var = samples
+        .iter()
+        .map(|s| (s.2 - mean_pwm).powi(2))
+        .sum::<f32>()
+        / n;
+    let pwm_std = pwm_var.sqrt();
+
+    let stable_drift = dt_per_min.abs() <= 0.20;
+    let stable_pwm = pwm_std <= 0.04;
+    if elapsed_s >= 90.0 && stable_drift && stable_pwm {
+        HeatSoakStatus {
+            label: "EQUILIBRIUM ✓".into(),
+            ready: true,
+        }
+    } else {
+        let time_frac = (elapsed_s / 120.0).clamp(0.0, 0.7);
+        let drift_frac = (1.0 - (dt_per_min.abs() / 1.5).clamp(0.0, 1.0)) * 0.3;
+        let pct = ((time_frac + drift_frac) * 100.0).clamp(5.0, 99.0);
+        HeatSoakStatus {
+            label: format!("SOAKING {pct:.0}% · {:+.1}°/m", dt_per_min),
+            ready: false,
+        }
     }
 }

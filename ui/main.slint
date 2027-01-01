@@ -6,7 +6,7 @@ import {
     TtgMapItem, ExcludeObjectItem, ScrewTiltItem, ProbeSampleItem, CalStatusItem, AxisLabelItem, OutputPinItem,
     ExtraFanItem, ControlledThermalItem, CanbusStatItem, AnnouncementItem, McuHealthItem, HistoryJobItem, HistoryChartBar, UpdateItem, FilamentSensorItem, QueuedJobItem
 } from "theme.slint";
-import { SurfaceCard, SegmentedTrack, SegBtn, ModernButton, ModernInput, StatusPill } from "components.slint";
+import { SurfaceCard, SegmentedTrack, SegBtn, ModernButton, ModernInput, StatusPill, ZMicrometerDrum } from "components.slint";
 import { SetupScreen } from "setup.slint";
 import { CockpitView } from "cockpit.slint";
 import { CalibrationPageView } from "calibration.slint";
@@ -265,6 +265,24 @@ export component AppWindow inherits Window {
     in property <string> cam-fps-str: "";
     in property <string> cam-status: "Connecting…";
     in property <image> cam-image;
+    in property <bool> cam-has-ref: false;
+    in property <image> cam-ref-image;
+    in-out property <int> cam-wiper-mode: 0;
+    in-out property <float> cam-wiper-frac: 0.5;
+    in-out property <bool> cam-loupe-active: false;
+    in property <image> cam-loupe-image;
+    property <length> fs-loupe-px: 0px;
+    property <length> fs-loupe-py: 0px;
+    in property <bool> has-nozzle-scope: false;
+    in property <image> nozzle-scope-image;
+    in property <bool> soak-visible: false;
+    in property <string> soak-label: "";
+    in property <bool> soak-ready: false;
+    in property <bool> soak-notify-armed: false;
+    in-out property <bool> z-micrometer-visible: false;
+    in property <float> z-offset-val: 0.0;
+    in property <float> z-pending-delta: 0.0;
+    in property <string> z-pending-str: "";
     in property <float> norm-x: 0.5;
     in property <float> norm-y: 0.5;
     in property <float> norm-z: 0.0;
@@ -329,6 +347,11 @@ export component AppWindow inherits Window {
     in property <[string]> preflight-warnings: [];
     in property <bool> preflight-mmu-mismatch: false;
     in property <bool> preflight-can-preheat: false;
+    in property <bool> preflight-is-local: false;
+    in property <bool> preflight-has-mesh-xray: false;
+    in property <image> preflight-mesh-xray-image;
+    in property <string> preflight-mesh-xray-summary: "";
+    in property <string> slicer-watch-dir: "";
     in property <bool> z-offset-active: false;
     in property <bool> can-reprint: false;
 
@@ -432,6 +455,16 @@ export component AppWindow inherits Window {
     callback preflight-preheat();
     callback reprint-last-job();
     callback open-config-warning(string);
+    callback pin-cam-ref();
+    callback clear-cam-ref();
+    callback toggle-cam-loupe(bool);
+    callback update-cam-loupe(float, float);
+    callback scope-click-jog(float, float);
+    callback toggle-soak-notify();
+    callback nudge-z-micrometer(float);
+    callback browse-slicer-watch-dir();
+    callback clear-slicer-watch-dir();
+    callback inspect-local-gcode();
     callback macro-param-edited(int, string);
     callback execute-macro-with-params();
     callback reconnect();
@@ -608,6 +641,10 @@ export component AppWindow inherits Window {
                 }
                 if root.preflight-visible {
                     root.preflight-visible = false;
+                    return accept;
+                }
+                if root.z-micrometer-visible {
+                    root.z-micrometer-visible = false;
                     return accept;
                 }
                 if root.macro-modal-visible {
@@ -900,6 +937,18 @@ export component AppWindow inherits Window {
                 cam-fps-str: root.cam-fps-str;
                 cam-status: root.cam-status;
                 cam-image: root.cam-image;
+                cam-has-ref: root.cam-has-ref;
+                cam-ref-image: root.cam-ref-image;
+                cam-wiper-mode <=> root.cam-wiper-mode;
+                cam-wiper-frac <=> root.cam-wiper-frac;
+                cam-loupe-active <=> root.cam-loupe-active;
+                cam-loupe-image: root.cam-loupe-image;
+                has-nozzle-scope: root.has-nozzle-scope;
+                nozzle-scope-image: root.nozzle-scope-image;
+                soak-visible: root.soak-visible;
+                soak-label: root.soak-label;
+                soak-ready: root.soak-ready;
+                soak-notify-armed: root.soak-notify-armed;
                 norm-x: root.norm-x;
                 norm-y: root.norm-y;
                 norm-z: root.norm-z;
@@ -962,6 +1011,13 @@ export component AppWindow inherits Window {
                 save-klippy-log => { root.save-klippy-log(); }
                 open-shutdown-cfg(p) => { root.open-shutdown-cfg(p); }
                 reprint-last-job => { root.reprint-last-job(); }
+                open-z-micrometer => { root.z-micrometer-visible = true; overlay-keys.focus(); }
+                pin-cam-ref => { root.pin-cam-ref(); }
+                clear-cam-ref => { root.clear-cam-ref(); }
+                toggle-cam-loupe(on) => { root.toggle-cam-loupe(on); }
+                update-cam-loupe(nx, ny) => { root.update-cam-loupe(nx, ny); }
+                scope-click-jog(nx, ny) => { root.scope-click-jog(nx, ny); }
+                toggle-soak-notify => { root.toggle-soak-notify(); }
             }
 
             if active-page == 1: MmuPageView {
@@ -1307,6 +1363,7 @@ export component AppWindow inherits Window {
                 notify-error <=> root.notify-error;
                 notify-paused <=> root.notify-paused;
                 config-path: root.config-path;
+                slicer-watch-dir: root.slicer-watch-dir;
                 select-profile(id) => { root.select-profile(id); }
                 edit-profile(id) => { root.edit-profile(id); }
                 delete-profile(id) => { root.delete-profile(id); }
@@ -1318,6 +1375,9 @@ export component AppWindow inherits Window {
                 toggle-notify-complete(v) => { root.toggle-notify-complete(v); }
                 toggle-notify-error(v) => { root.toggle-notify-error(v); }
                 toggle-notify-paused(v) => { root.toggle-notify-paused(v); }
+                browse-slicer-watch-dir => { root.browse-slicer-watch-dir(); }
+                clear-slicer-watch-dir => { root.clear-slicer-watch-dir(); }
+                inspect-local-gcode => { root.inspect-local-gcode(); }
                 open-setup => { root.open-setup(); }
             }
         }
@@ -1825,13 +1885,81 @@ export component AppWindow inherits Window {
         TouchArea {
             clicked => { root.cam-fullscreen = false; }
         }
-        Image {
+        fs-stage := Rectangle {
             x: 24px;
             y: 56px;
             width: parent.width - 48px;
             height: parent.height - 120px;
-            source: root.cam-image;
-            image-fit: contain;
+            background: transparent;
+            clip: true;
+
+            Image {
+                width: parent.width;
+                height: parent.height;
+                source: root.cam-image;
+                image-fit: contain;
+            }
+            if root.cam-has-ref && root.cam-wiper-mode == 1: Rectangle {
+                x: 0; y: 0;
+                width: parent.width * clamp(root.cam-wiper-frac, 0.05, 0.95);
+                height: parent.height;
+                clip: true;
+                Image {
+                    x: 0; y: 0;
+                    width: fs-stage.width;
+                    height: fs-stage.height;
+                    source: root.cam-ref-image;
+                    image-fit: contain;
+                }
+            }
+            if root.cam-has-ref && root.cam-wiper-mode == 1: Rectangle {
+                x: parent.width * clamp(root.cam-wiper-frac, 0.05, 0.95) - 1px;
+                y: 0; width: 2px; height: parent.height;
+                background: Theme.accent;
+                drop-shadow-blur: 8px;
+                drop-shadow-color: Theme.accent;
+            }
+            if root.cam-has-ref && root.cam-wiper-mode == 2: Image {
+                width: parent.width;
+                height: parent.height;
+                source: root.cam-ref-image;
+                image-fit: contain;
+                opacity: 0.45;
+            }
+            fs-cam-ta := TouchArea {
+                width: parent.width;
+                height: parent.height;
+                mouse-cursor: root.cam-wiper-mode == 1 ? ew-resize : root.cam-loupe-active ? crosshair : default;
+                moved => {
+                    if root.cam-wiper-mode == 1 && self.pressed {
+                        root.cam-wiper-frac = clamp(self.mouse-x / max(1px, parent.width), 0.05, 0.95);
+                    }
+                    if root.cam-loupe-active {
+                        root.fs-loupe-px = self.mouse-x;
+                        root.fs-loupe-py = self.mouse-y;
+                        root.update-cam-loupe(
+                            clamp(self.mouse-x / max(1px, parent.width), 0.0, 1.0),
+                            clamp(self.mouse-y / max(1px, parent.height), 0.0, 1.0),
+                        );
+                    }
+                }
+                pointer-event(ev) => {
+                    if ev.kind == PointerEventKind.down && root.cam-wiper-mode == 1 {
+                        root.cam-wiper-frac = clamp(self.mouse-x / max(1px, parent.width), 0.05, 0.95);
+                    }
+                }
+            }
+            if root.cam-loupe-active && fs-cam-ta.has-hover: Rectangle {
+                x: clamp(root.fs-loupe-px - 80px, 12px, parent.width - 172px);
+                y: clamp(root.fs-loupe-py - 80px, 12px, parent.height - 172px);
+                width: 160px; height: 160px; border-radius: 80px;
+                border-width: 2px; border-color: Theme.accent;
+                background: #06080d; clip: true;
+                drop-shadow-blur: 18px; drop-shadow-color: #000000dd;
+                Image { width: parent.width; height: parent.height; source: root.cam-loupe-image; image-fit: cover; }
+                Rectangle { x: 74px; y: 79.5px; width: 12px; height: 1px; background: Theme.accent.with-alpha(0.75); }
+                Rectangle { x: 79.5px; y: 74px; width: 1px; height: 12px; background: Theme.accent.with-alpha(0.75); }
+            }
         }
         // Top Bar (Camera Switcher, Snap, Close)
         HorizontalLayout {
@@ -1866,6 +1994,35 @@ export component AppWindow inherits Window {
                 variant: "secondary";
                 pad-x: 10px; pad-y: 0px; font-sz: 11px;
                 clicked => { root.save-camera-snapshot(); }
+            }
+            ModernButton {
+                horizontal-stretch: 0; height: 30px;
+                label: root.cam-has-ref ? "Re-Pin Ref" : "Pin Ref";
+                variant: root.cam-has-ref ? "tinted" : "secondary";
+                tint: Theme.accent;
+                pad-x: 10px; pad-y: 0px; font-sz: 11px;
+                clicked => { root.pin-cam-ref(); }
+            }
+            if root.cam-has-ref: SegmentedTrack {
+                horizontal-stretch: 0; height: 30px;
+                background: #090c12dd;
+                HorizontalLayout {
+                    padding: 2px; spacing: 2px;
+                    SegBtn { label: "Live"; active: root.cam-wiper-mode == 0; pad-x: 8px; pad-y: 2px; font-sz: 10.5px; clicked => { root.cam-wiper-mode = 0; } }
+                    SegBtn { label: "Wipe"; active: root.cam-wiper-mode == 1; pad-x: 8px; pad-y: 2px; font-sz: 10.5px; clicked => { root.cam-wiper-mode = 1; } }
+                    SegBtn { label: "Ghost"; active: root.cam-wiper-mode == 2; pad-x: 8px; pad-y: 2px; font-sz: 10.5px; clicked => { root.cam-wiper-mode = 2; } }
+                }
+            }
+            ModernButton {
+                horizontal-stretch: 0; height: 30px;
+                label: "2.5× Loupe";
+                variant: root.cam-loupe-active ? "tinted" : "secondary";
+                tint: Theme.accent;
+                pad-x: 10px; pad-y: 0px; font-sz: 11px;
+                clicked => {
+                    root.cam-loupe-active = !root.cam-loupe-active;
+                    root.toggle-cam-loupe(root.cam-loupe-active);
+                }
             }
             Rectangle { horizontal-stretch: 1; }
             ModernButton {
@@ -2281,6 +2438,49 @@ export component AppWindow inherits Window {
                     }
                 }
 
+                // Footprint-on-Mesh Local Z-Variance X-Ray
+                if root.preflight-has-mesh-xray: Rectangle {
+                    border-radius: 10px;
+                    background: Theme.well;
+                    border-width: 1px;
+                    border-color: Theme.border;
+                    HorizontalLayout {
+                        padding: 10px;
+                        spacing: 12px;
+                        Rectangle {
+                            horizontal-stretch: 0;
+                            width: 76px; height: 76px; border-radius: 7px;
+                            background: Theme.card; border-width: 1px; border-color: Theme.border-strong;
+                            clip: true;
+                            Image {
+                                width: parent.width; height: parent.height;
+                                source: root.preflight-mesh-xray-image;
+                                image-fit: contain;
+                            }
+                        }
+                        VerticalLayout {
+                            horizontal-stretch: 1;
+                            alignment: center;
+                            spacing: 4px;
+                            Text {
+                                text: "FOOTPRINT-ON-MESH Z-VARIANCE X-RAY";
+                                font-size: 9.5px; font-weight: 700; letter-spacing: 0.5px;
+                                color: Theme.text-muted;
+                            }
+                            Text {
+                                text: root.preflight-mesh-xray-summary;
+                                font-size: 12px; font-weight: 700; font-family: "monospace";
+                                color: Theme.positive;
+                                wrap: word-wrap;
+                            }
+                            Text {
+                                text: "White outline shows Layer-0 part footprint projected onto active Klipper bed mesh.";
+                                font-size: 10px; color: Theme.text-dim; wrap: word-wrap;
+                            }
+                        }
+                    }
+                }
+
                 if root.preflight-warnings.length > 0: Rectangle {
                     border-radius: 10px;
                     background: Theme.warning.with-alpha(0.13);
@@ -2335,7 +2535,9 @@ export component AppWindow inherits Window {
                     }
                     ModernButton {
                         horizontal-stretch: 0;
-                        label: root.preflight-warnings.length > 0 ? "Start Anyway" : "Start Print";
+                        label: root.preflight-is-local
+                            ? (root.preflight-warnings.length > 0 ? "Upload & Start Anyway" : "Upload & Print")
+                            : (root.preflight-warnings.length > 0 ? "Start Anyway" : "Start Print");
                         variant: "primary";
                         tint: root.preflight-warnings.length > 0 ? Theme.warning : Theme.accent;
                         pad-x: 18px; pad-y: 8px;
@@ -2343,6 +2545,62 @@ export component AppWindow inherits Window {
                             root.preflight-visible = false;
                             root.confirm-preflight-print();
                         }
+                    }
+                }
+            }
+        }
+    }
+
+    // Tactile Vernier Z-Offset Micrometer Popover Modal
+    if z-micrometer-visible: Rectangle {
+        width: parent.width;
+        height: parent.height;
+        background: #00000077;
+        TouchArea {
+            clicked => { root.z-micrometer-visible = false; }
+        }
+        SurfaceCard {
+            width: 440px;
+            height: zm-col.preferred-height;
+            x: (parent.width - self.width) / 2;
+            y: (parent.height - self.height) / 2;
+            TouchArea {}
+
+            zm-col := VerticalLayout {
+                padding: 18px;
+                spacing: 12px;
+                HorizontalLayout {
+                    spacing: 8px;
+                    Text { text: "Vernier Z-Offset Micrometer"; font-size: 15.5px; font-weight: 700; color: Theme.text; vertical-alignment: center; }
+                    Rectangle { horizontal-stretch: 1; }
+                    ModernButton {
+                        horizontal-stretch: 0; height: 26px;
+                        label: "✕ Close"; variant: "secondary"; pad-x: 10px; pad-y: 0px; font-sz: 11px;
+                        clicked => { root.z-micrometer-visible = false; }
+                    }
+                }
+                ZMicrometerDrum {
+                    z-offset: root.z-offset-val;
+                    pending-delta: root.z-pending-delta;
+                    z-offset-str: root.z-offset-str;
+                    pending-str: root.z-pending-str;
+                    enabled: root.connected;
+                    nudge(d) => { root.nudge-z-micrometer(d); }
+                }
+                HorizontalLayout {
+                    spacing: 8px;
+                    Text {
+                        text: "Rapid ticks coalesce every 250ms into one clean Z_ADJUST command.";
+                        font-size: 10.5px; color: Theme.text-muted; vertical-alignment: center; horizontal-stretch: 1; wrap: word-wrap;
+                    }
+                    ModernButton {
+                        horizontal-stretch: 0;
+                        label: "Apply Offset";
+                        variant: "tinted";
+                        tint: Theme.positive;
+                        enabled: root.connected && root.z-offset-active;
+                        pad-x: 12px; pad-y: 6px; font-sz: 11.5px;
+                        clicked => { root.save-z-offset(); }
                     }
                 }
             }

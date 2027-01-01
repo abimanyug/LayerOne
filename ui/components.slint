@@ -1232,3 +1232,211 @@ export component MmuSpoolCard inherits Rectangle {
         }
     }
 }
+
+// =========================================================================
+// BESPOKE SLINT INSTRUMENT 5: MACHINIST'S VERNIER Z-MICROMETER & SQUISH VIEW
+// =========================================================================
+export component ZMicrometerDrum inherits Rectangle {
+    in property <float> z-offset: 0.0;
+    in property <float> pending-delta: 0.0;
+    in property <string> z-offset-str: "+0.000 mm";
+    in property <string> pending-str: "";
+    in property <bool> enabled: true;
+    in-out property <bool> coarse: false;
+    callback nudge(float);
+
+    property <float> effective-z: root.z-offset + root.pending-delta;
+    // Visual squish factor: negative offset = closer to bed (flatter bead), positive = higher (rounder bead)
+    property <float> norm-gap: clamp(0.5 + root.effective-z * 2.8, 0.08, 0.92);
+    property <length> drag-accum: 0px;
+    property <length> drag-last-x: 0px;
+    property <bool> dragging: false;
+
+    height: 112px;
+    border-radius: 12px;
+    background: Theme.well;
+    border-width: 1px;
+    border-color: root.pending-str != "" ? Theme.warning.with-alpha(0.60) : Theme.border-strong;
+
+    VerticalLayout {
+        padding: 10px;
+        spacing: 8px;
+
+        // Top row: Live Nozzle-and-Bead Squish Visualizer + Readouts + Fine/Coarse toggle
+        HorizontalLayout {
+            spacing: 10px;
+
+            // Live Nozzle-over-Bed Squish Cross-Section
+            Rectangle {
+                horizontal-stretch: 0;
+                width: 64px;
+                height: 44px;
+                border-radius: 8px;
+                background: Theme.card;
+                border-width: 1px;
+                border-color: Theme.border;
+                clip: true;
+
+                // Heated bed surface line at bottom
+                Rectangle {
+                    x: 4px; y: 37px; width: 56px; height: 3px; border-radius: 1.5px;
+                    background: Theme.bed.with-alpha(0.75);
+                }
+                // Extruded filament bead: flattens wider when closer, rounds narrower when higher
+                Rectangle {
+                    property <length> bead-h: 3px + 7px * root.norm-gap;
+                    property <length> bead-w: 36px - 14px * root.norm-gap;
+                    x: (parent.width - self.width) / 2;
+                    y: 37px - self.height;
+                    width: bead-w;
+                    height: bead-h;
+                    border-radius: bead-h / 2;
+                    background: root.effective-z < -0.002 ? Theme.warning : root.effective-z > 0.002 ? Theme.accent : Theme.positive;
+                    animate y, height, width { duration: 120ms; easing: ease-out; }
+                }
+                // Brass nozzle cone silhouette moving physically up/down
+                Path {
+                    x: 18px;
+                    y: 4px + 10px * (1.0 - root.norm-gap);
+                    width: 28px;
+                    height: 18px;
+                    viewbox-x: 0; viewbox-y: 0; viewbox-width: 28; viewbox-height: 18;
+                    fill: #d99b38;
+                    stroke: #f5cb75;
+                    stroke-width: 1px;
+                    MoveTo { x: 4; y: 0; }
+                    LineTo { x: 24; y: 0; }
+                    LineTo { x: 24; y: 7; }
+                    LineTo { x: 16; y: 17; }
+                    LineTo { x: 12; y: 17; }
+                    LineTo { x: 4; y: 7; }
+                    Close {}
+                    animate y { duration: 120ms; easing: ease-out; }
+                }
+            }
+
+            VerticalLayout {
+                horizontal-stretch: 1;
+                alignment: center;
+                spacing: 2px;
+                HorizontalLayout {
+                    spacing: 6px;
+                    Text {
+                        text: root.z-offset-str;
+                        font-size: 14px;
+                        font-weight: 800;
+                        font-family: "monospace";
+                        color: root.pending-str != "" ? Theme.warning : Theme.text;
+                        vertical-alignment: center;
+                    }
+                    if root.pending-str != "": StatusPill {
+                        horizontal-stretch: 0;
+                        height: 19px;
+                        label: root.pending-str;
+                        tint: Theme.warning;
+                        y: (parent.height - self.height) / 2;
+                    }
+                    Rectangle { horizontal-stretch: 1; }
+                }
+                Text {
+                    text: root.effective-z < -0.002 ? "↓ Closer (more squish)"
+                        : root.effective-z > 0.002 ? "↑ Higher (less squish)"
+                        : "Neutral · Drag drum or scroll wheel";
+                    font-size: 10.5px;
+                    color: Theme.text-muted;
+                }
+            }
+
+            SegmentedTrack {
+                horizontal-stretch: 0;
+                height: 26px;
+                y: (parent.height - self.height) / 2;
+                HorizontalLayout {
+                    padding: 2px; spacing: 2px;
+                    SegBtn { label: "0.005"; active: !root.coarse; pad-x: 7px; pad-y: 2px; font-sz: 10px; clicked => { root.coarse = false; } }
+                    SegBtn { label: "0.025"; active: root.coarse; pad-x: 7px; pad-y: 2px; font-sz: 10px; clicked => { root.coarse = true; } }
+                }
+            }
+        }
+
+        // Bottom row: Knurled Vernier Graduated Micrometer Drum (drag or scroll)
+        Rectangle {
+            height: 38px;
+            border-radius: 8px;
+            background: @linear-gradient(90deg, Theme.well 0%, Theme.card-elevated 22%, Theme.card-elevated 78%, Theme.well 100%);
+            border-width: 1px;
+            border-color: drum-ta.has-hover ? Theme.accent.with-alpha(0.55) : Theme.border-strong;
+            clip: true;
+
+            // Repeating vernier graduation ticks translated smoothly by offset
+            property <float> tick-phase: Math.mod(root.effective-z * 200.0, 1.0);
+            for i in [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24]: Rectangle {
+                property <bool> major: Math.mod(i, 5) == 0;
+                x: (parent.width / 2) + (i - 12 - tick-phase) * 14px;
+                y: major ? 5px : 11px;
+                width: major ? 2px : 1px;
+                height: major ? 20px : 12px;
+                border-radius: 1px;
+                background: major ? Theme.text.with-alpha(0.70) : Theme.text-muted.with-alpha(0.42);
+            }
+
+            // Directional legends on left/right edges
+            Text { x: 8px; y: 22px; text: "◀ ↓ Closer"; font-size: 9px; font-weight: 700; color: Theme.warning.with-alpha(0.85); }
+            Text { x: parent.width - self.width - 8px; y: 22px; text: "Higher ↑ ▶"; font-size: 9px; font-weight: 700; color: Theme.accent.with-alpha(0.85); }
+
+            // Fixed glowing center hairline indicator
+            Rectangle {
+                x: (parent.width - 2px) / 2;
+                y: 2px;
+                width: 2px;
+                height: parent.height - 4px;
+                border-radius: 1px;
+                background: Theme.accent;
+                drop-shadow-blur: 6px;
+                drop-shadow-color: Theme.accent;
+            }
+
+            drum-ta := TouchArea {
+                enabled: root.enabled;
+                mouse-cursor: root.enabled ? ew-resize : default;
+                pointer-event(ev) => {
+                    if !root.enabled { return; }
+                    if ev.kind == PointerEventKind.down && ev.button == PointerEventButton.left {
+                        root.dragging = true;
+                        root.drag-last-x = self.mouse-x;
+                        root.drag-accum = 0px;
+                    } else if ev.kind == PointerEventKind.up || ev.kind == PointerEventKind.cancel {
+                        root.dragging = false;
+                        root.drag-accum = 0px;
+                    }
+                }
+                moved => {
+                    if !root.enabled || !root.dragging { return; }
+                    let dx = self.mouse-x - root.drag-last-x;
+                    root.drag-last-x = self.mouse-x;
+                    root.drag-accum += dx;
+                    let step = root.coarse ? 0.025 : 0.005;
+                    if root.drag-accum >= 12px {
+                        root.drag-accum -= 12px;
+                        root.nudge(step);
+                    } else if root.drag-accum <= -12px {
+                        root.drag-accum += 12px;
+                        root.nudge(-step);
+                    }
+                }
+                scroll-event(ev) => {
+                    if !root.enabled { return reject; }
+                    let step = root.coarse ? 0.025 : 0.005;
+                    if ev.delta-y > 0px || ev.delta-x > 0px {
+                        root.nudge(step);
+                        return accept;
+                    } else if ev.delta-y < 0px || ev.delta-x < 0px {
+                        root.nudge(-step);
+                        return accept;
+                    }
+                    return reject;
+                }
+            }
+        }
+    }
+}

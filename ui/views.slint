@@ -1234,6 +1234,7 @@ export component SettingsPageView inherits ScrollView {
     in-out property <bool> notify-error: true;
     in-out property <bool> notify-paused: true;
     in property <string> config-path: "";
+    in property <string> slicer-watch-dir: "";
 
     callback select-profile(string);
     callback edit-profile(string);
@@ -1246,6 +1247,9 @@ export component SettingsPageView inherits ScrollView {
     callback toggle-notify-complete(bool);
     callback toggle-notify-error(bool);
     callback toggle-notify-paused(bool);
+    callback browse-slicer-watch-dir();
+    callback clear-slicer-watch-dir();
+    callback inspect-local-gcode();
     callback open-setup();
 
     VerticalLayout {
@@ -1443,6 +1447,70 @@ export component SettingsPageView inherits ScrollView {
                     alignment: space-between;
                     Text { text: "Notify on print pause or Happy Hare MMU jam"; font-size: 13px; color: Theme.text; vertical-alignment: center; }
                     ToggleSwitch { checked <=> root.notify-paused; toggled(v) => { root.toggle-notify-paused(v); } }
+                }
+            }
+        }
+
+        // Opt-In Desktop Slicer Watch-Bridge (OrcaSlicer / PrusaSlicer export folder)
+        SurfaceCard {
+            VerticalLayout {
+                padding: 16px;
+                spacing: 10px;
+                HorizontalLayout {
+                    spacing: 10px;
+                    SectionTitle { text: "DESKTOP SLICER WATCH-BRIDGE (OPT-IN)"; vertical-alignment: center; }
+                    if root.slicer-watch-dir != "": StatusPill {
+                        horizontal-stretch: 0; height: 20px;
+                        label: "WATCHING"; tint: Theme.positive; show-dot: true;
+                        y: (parent.height - self.height) / 2;
+                    }
+                    Rectangle { horizontal-stretch: 1; }
+                    ModernButton {
+                        horizontal-stretch: 0;
+                        label: "Inspect Local .gcode…";
+                        variant: "tinted";
+                        tint: Theme.accent;
+                        pad-x: 11px; pad-y: 4px; font-sz: 11px;
+                        clicked => { root.inspect-local-gcode(); }
+                    }
+                }
+                Text {
+                    text: "Optionally watch your slicer export folder. Newly saved .gcode files trigger a non-intrusive Footprint-on-Mesh Pre-Flight X-Ray before uploading.";
+                    font-size: 11.5px;
+                    color: Theme.text-muted;
+                    wrap: word-wrap;
+                }
+                HorizontalLayout {
+                    spacing: 8px;
+                    Well {
+                        horizontal-stretch: 1;
+                        height: 32px;
+                        HorizontalLayout {
+                            padding-left: 10px; padding-right: 10px;
+                            Text {
+                                text: root.slicer-watch-dir != "" ? root.slicer-watch-dir : "Disabled — click Choose Folder to enable";
+                                font-size: 11.5px;
+                                font-family: "monospace";
+                                color: root.slicer-watch-dir != "" ? Theme.text : Theme.text-dim;
+                                vertical-alignment: center;
+                                overflow: elide;
+                            }
+                        }
+                    }
+                    ModernButton {
+                        horizontal-stretch: 0;
+                        label: "Choose Folder…";
+                        variant: "secondary";
+                        pad-x: 12px; pad-y: 6px; font-sz: 11.5px;
+                        clicked => { root.browse-slicer-watch-dir(); }
+                    }
+                    if root.slicer-watch-dir != "": ModernButton {
+                        horizontal-stretch: 0;
+                        label: "Disable";
+                        variant: "danger";
+                        pad-x: 10px; pad-y: 6px; font-sz: 11.5px;
+                        clicked => { root.clear-slicer-watch-dir(); }
+                    }
                 }
             }
         }

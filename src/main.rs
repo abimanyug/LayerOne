@@ -9,6 +9,7 @@ mod heightmap;
 mod moonraker;
 mod platform;
 mod state;
+mod toolpath;
 
 use clap::Parser;
 
@@ -30,6 +31,10 @@ struct Cli {
     /// Open directly on a specific tab (cockpit, mmu, calibration, tuning, files, machine, settings)
     #[arg(long)]
     page: Option<String>,
+
+    /// Inspect a local .gcode file in Pre-Flight X-Ray before uploading
+    #[arg(long)]
+    preflight: Option<String>,
 }
 
 fn parse_page_arg(p: Option<&str>) -> i32 {
@@ -51,7 +56,11 @@ fn main() -> Result<(), slint::PlatformError> {
         .map(|s| s.trim().to_string())
         .filter(|s| !s.is_empty());
     let initial_page = parse_page_arg(cli.page.as_deref());
-    app::run(cli.setup, url, initial_page)
+    let preflight_file = cli
+        .preflight
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty());
+    app::run(cli.setup, url, initial_page, preflight_file)
 }
 
 #[cfg(test)]

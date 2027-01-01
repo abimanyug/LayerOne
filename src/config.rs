@@ -150,6 +150,8 @@ pub struct AppConfig {
     pub color_scheme: ColorScheme,
     pub bed_size_x: f32,
     pub bed_size_y: f32,
+    #[serde(default)]
+    pub slicer_watch_dir: String,
 }
 
 fn default_true() -> bool {
@@ -171,6 +173,7 @@ impl Default for AppConfig {
             color_scheme: ColorScheme::Plasma,
             bed_size_x: 300.0,
             bed_size_y: 300.0,
+            slicer_watch_dir: String::new(),
         }
     }
 }

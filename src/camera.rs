@@ -25,15 +25,63 @@ pub struct CameraTransform {
     pub rotation: u16, // 0, 90, 180, 270
 }
 
+/// Full-resolution RGB8 frame retained before downscaling for crisp 2.5× Optical Loupe cropping.
+#[derive(Clone)]
+pub struct FullResFrame {
+    pub width: u32,
+    pub height: u32,
+    pub rgb: Vec<u8>,
+}
+
+/// Crops a 2.5× optical loupe directly from the native-resolution RGB8 frame (pre-downscale).
+pub fn crop_optical_loupe(
+    frame: &FullResFrame,
+    norm_x: f32,
+    norm_y: f32,
+    out_size: u32,
+) -> Option<SharedPixelBuffer<Rgb8Pixel>> {
+    if frame.width < 16 || frame.height < 16 || frame.rgb.len() < (frame.width * frame.height * 3) as usize {
+        return None;
+    }
+    let out = out_size.clamp(64, 240);
+    // 2.5x magnification relative to display: crop ~40% of min(w,h) * 0.45 => crisp zoomed window
+    let crop_dim = ((frame.width.min(frame.height) as f32) / 3.2).clamp(32.0, frame.width.min(frame.height) as f32);
+    let half = crop_dim * 0.5;
+    let cx = (norm_x.clamp(0.0, 1.0) * frame.width as f32).clamp(half, (frame.width as f32 - half).max(half));
+    let cy = (norm_y.clamp(0.0, 1.0) * frame.height as f32).clamp(half, (frame.height as f32 - half).max(half));
+    let x0 = (cx - half).max(0.0);
+    let y0 = (cy - half).max(0.0);
+
+    let mut raw = vec![0u8; (out * out * 3) as usize];
+    let fw = frame.width as usize;
+    let fh = frame.height as usize;
+    let scale = crop_dim / out as f32;
+
+    for oy in 0..out as usize {
+        let sy = ((y0 + oy as f32 * scale) as usize).min(fh - 1);
+        for ox in 0..out as usize {
+            let sx = ((x0 + ox as f32 * scale) as usize).min(fw - 1);
+            let s_idx = (sy * fw + sx) * 3;
+            let d_idx = (oy * out as usize + ox) * 3;
+            raw[d_idx..d_idx + 3].copy_from_slice(&frame.rgb[s_idx..s_idx + 3]);
+        }
+    }
+    Some(SharedPixelBuffer::<Rgb8Pixel>::clone_from_slice(&raw, out, out))
+}
+
 pub fn spawn_camera_stream<F, S>(
     stream_url: String,
     snapshot_url: String,
     transform: CameraTransform,
+    capture_fullres: Arc<AtomicBool>,
     on_frame: F,
     on_status: S,
 ) -> tokio::task::JoinHandle<()>
 where
-    F: Fn(SharedPixelBuffer<Rgb8Pixel>, u32, &'static str) + Send + Sync + 'static,
+    F: Fn(SharedPixelBuffer<Rgb8Pixel>, Option<Arc<FullResFrame>>, u32, &'static str)
+        + Send
+        + Sync
+        + 'static,
     S: Fn(CameraStatus) + Send + Sync + 'static,
 {
     let on_frame = Arc::new(on_frame);
@@ -55,6 +103,7 @@ where
         let is_streaming_dec = Arc::clone(&is_streaming);
         let on_frame_dec = Arc::clone(&on_frame);
         let on_status_dec = Arc::clone(&on_status);
+        let capture_fullres_dec = Arc::clone(&capture_fullres);
 
         let decoder_task = tokio::spawn(async move {
             let mut frames_in_sec: u32 = 0;
@@ -69,10 +118,13 @@ where
                     if last_push.elapsed() < Duration::from_millis(33) {
                         continue;
                     }
-                    match tokio::task::spawn_blocking(move || decode_rgb8_buffer(&bytes, transform))
-                        .await
+                    let want_full = capture_fullres_dec.load(Ordering::Relaxed);
+                    match tokio::task::spawn_blocking(move || {
+                        decode_rgb8_buffer(&bytes, transform, want_full)
+                    })
+                    .await
                     {
-                        Ok(Some(buf)) => {
+                        Ok(Some((buf, full))) => {
                             decode_errs = 0;
                             last_push = Instant::now();
                             frames_in_sec += 1;
@@ -87,7 +139,7 @@ where
                             if !is_streaming_dec.swap(true, Ordering::AcqRel) {
                                 on_status_dec(CameraStatus::Streaming);
                             }
-                            on_frame_dec(buf, current_fps.load(Ordering::Relaxed), mode);
+                            on_frame_dec(buf, full, current_fps.load(Ordering::Relaxed), mode);
                         }
                         _ => {
                             decode_errs = decode_errs.saturating_add(1);
@@ -349,11 +401,38 @@ fn find_marker(buf: &[u8], b0: u8, b1: u8, from: usize) -> Option<usize> {
 
 /// Fast JPEG -> RGB8 decode directly into Slint's SharedPixelBuffer (zero UI-thread copy).
 /// Applies Moonraker webcam flip/rotation and downscales oversized frames (>720px wide).
+/// When `want_fullres` is true (Optical Loupe active), also retains the transformed full-res RGB buffer.
 pub fn decode_rgb8_buffer(
     bytes: &[u8],
     transform: CameraTransform,
-) -> Option<SharedPixelBuffer<Rgb8Pixel>> {
+    want_fullres: bool,
+) -> Option<(SharedPixelBuffer<Rgb8Pixel>, Option<Arc<FullResFrame>>)> {
     let mut img = image::load_from_memory(bytes).ok()?;
+    let full_res = if want_fullres {
+        let mut full = img.clone();
+        if transform.flip_h {
+            full = full.fliph();
+        }
+        if transform.flip_v {
+            full = full.flipv();
+        }
+        full = match transform.rotation % 360 {
+            90 => full.rotate90(),
+            180 => full.rotate180(),
+            270 => full.rotate270(),
+            _ => full,
+        };
+        let frgb = full.to_rgb8();
+        let (fw, fh) = frgb.dimensions();
+        Some(Arc::new(FullResFrame {
+            width: fw,
+            height: fh,
+            rgb: frgb.into_raw(),
+        }))
+    } else {
+        None
+    };
+
     if img.width() > 720 {
         let new_h = ((img.height() as u64 * 720) / img.width().max(1) as u64).max(1) as u32;
         img = img.resize_exact(720, new_h, image::imageops::FilterType::Triangle);
@@ -373,8 +452,9 @@ pub fn decode_rgb8_buffer(
     let rgb = img.to_rgb8();
     let (width, height) = rgb.dimensions();
     let raw = rgb.into_raw();
-    Some(SharedPixelBuffer::<Rgb8Pixel>::clone_from_slice(
-        &raw, width, height,
+    Some((
+        SharedPixelBuffer::<Rgb8Pixel>::clone_from_slice(&raw, width, height),
+        full_res,
     ))
 }
 

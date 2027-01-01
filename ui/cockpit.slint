@@ -104,9 +104,26 @@ export component CockpitView inherits Rectangle {
     in property <string> cam-fps-str: "";
     in property <string> cam-status: "Connecting…";
     in property <image> cam-image;
+    in property <bool> cam-has-ref: false;
+    in property <image> cam-ref-image;
+    in-out property <int> cam-wiper-mode: 0; // 0 = Off, 1 = Split Wiper, 2 = 45% Onion-Skin Ghost
+    in-out property <float> cam-wiper-frac: 0.5;
+    in-out property <bool> cam-loupe-active: false;
+    in property <image> cam-loupe-image;
+    property <bool> cam-loupe-hover: false;
+    property <length> cam-loupe-px: 0px;
+    property <length> cam-loupe-py: 0px;
+    in property <bool> has-nozzle-scope: false;
+    in property <image> nozzle-scope-image;
     in property <float> norm-x: 0.5;
     in property <float> norm-y: 0.5;
     in property <float> norm-z: 0.0;
+
+    // Thermal Equilibrium & Heat-Soak Radar (Alert-Only)
+    in property <bool> soak-visible: false;
+    in property <string> soak-label: "";
+    in property <bool> soak-ready: false;
+    in property <bool> soak-notify-armed: false;
 
     // Temperatures
     in property <float> ext-temp: 0.0;
@@ -181,6 +198,13 @@ export component CockpitView inherits Rectangle {
     callback save-klippy-log();
     callback open-shutdown-cfg(string);
     callback reprint-last-job();
+    callback open-z-micrometer();
+    callback pin-cam-ref();
+    callback clear-cam-ref();
+    callback toggle-cam-loupe(bool);
+    callback update-cam-loupe(float, float);
+    callback scope-click-jog(float, float);
+    callback toggle-soak-notify();
 
     background: transparent;
 
@@ -737,11 +761,34 @@ export component CockpitView inherits Rectangle {
                                 }
                             }
 
-                            // Row 3: Z-Offset Babystepping
+                            // Row 3: Z-Offset Babystepping (click readout or Vernier button for Tactile Micrometer)
                             HorizontalLayout {
                                 spacing: 5px;
                                 Text { text: "Z-Offset"; font-size: 11px; color: Theme.text-muted; vertical-alignment: center; }
-                                Text { width: 68px; text: z-offset-str; font-size: 11.5px; font-family: "monospace"; font-weight: 700; color: root.z-offset-active ? Theme.warning : Theme.text; vertical-alignment: center; }
+                                Rectangle {
+                                    horizontal-stretch: 0;
+                                    width: 74px;
+                                    height: 24px;
+                                    border-radius: 6px;
+                                    y: (parent.height - self.height) / 2;
+                                    background: z-drum-ta.has-hover ? Theme.hover : Theme.well;
+                                    border-width: 1px;
+                                    border-color: root.z-offset-active ? Theme.warning.with-alpha(0.50) : Theme.border;
+                                    Text {
+                                        text: z-offset-str;
+                                        font-size: 11px;
+                                        font-family: "monospace";
+                                        font-weight: 700;
+                                        color: root.z-offset-active ? Theme.warning : Theme.text;
+                                        horizontal-alignment: center;
+                                        vertical-alignment: center;
+                                    }
+                                    z-drum-ta := TouchArea {
+                                        enabled: root.connected;
+                                        mouse-cursor: root.connected ? pointer : default;
+                                        clicked => { root.open-z-micrometer(); }
+                                    }
+                                }
                                 Rectangle { horizontal-stretch: 1; }
                                 SegmentedTrack {
                                     height: 27px;
@@ -1176,12 +1223,153 @@ export component CockpitView inherits Rectangle {
                     height: clamp(root.height * 0.40, 220px, 315px);
                     clip: true;
 
-                    // Full-bleed video or 2D Bed Gantry
-                    if !show-gantry && cam-live: Image {
+                    // Full-bleed video + Warp Wiper / Onion-Skin Ghost / 2.5× Optical Loupe
+                    if !show-gantry && cam-live: cam-stage := Rectangle {
                         width: parent.width;
                         height: parent.height;
-                        source: root.cam-image;
-                        image-fit: root.cam-fill ? cover : contain;
+                        background: transparent;
+
+                        Image {
+                            width: parent.width;
+                            height: parent.height;
+                            source: root.cam-image;
+                            image-fit: root.cam-fill ? cover : contain;
+                        }
+
+                        // Warp Wiper Mode 1: Draggable Split-Curtain over 1-frame RAM Baseline
+                        if root.cam-has-ref && root.cam-wiper-mode == 1: Rectangle {
+                            x: 0; y: 0;
+                            width: parent.width * clamp(root.cam-wiper-frac, 0.05, 0.95);
+                            height: parent.height;
+                            clip: true;
+                            Image {
+                                x: 0; y: 0;
+                                width: cam-stage.width;
+                                height: cam-stage.height;
+                                source: root.cam-ref-image;
+                                image-fit: root.cam-fill ? cover : contain;
+                            }
+                        }
+                        if root.cam-has-ref && root.cam-wiper-mode == 1: Rectangle {
+                            x: parent.width * clamp(root.cam-wiper-frac, 0.05, 0.95) - 1px;
+                            y: 0;
+                            width: 2px;
+                            height: parent.height;
+                            background: Theme.accent;
+                            drop-shadow-blur: 6px;
+                            drop-shadow-color: Theme.accent;
+                        }
+
+                        // Warp Wiper Mode 2: 45% Onion-Skin Ghost Overlay
+                        if root.cam-has-ref && root.cam-wiper-mode == 2: Image {
+                            width: parent.width;
+                            height: parent.height;
+                            source: root.cam-ref-image;
+                            image-fit: root.cam-fill ? cover : contain;
+                            opacity: 0.45;
+                        }
+
+                        // Interactive Surface for Wiper Drag & 2.5× Optical Loupe Cursor Tracking
+                        cam-inter-ta := TouchArea {
+                            width: parent.width;
+                            height: parent.height;
+                            mouse-cursor: root.cam-wiper-mode == 1 ? ew-resize : root.cam-loupe-active ? crosshair : default;
+                            moved => {
+                                if root.cam-wiper-mode == 1 && self.pressed {
+                                    root.cam-wiper-frac = clamp(self.mouse-x / max(1px, parent.width), 0.05, 0.95);
+                                }
+                                if root.cam-loupe-active {
+                                    root.cam-loupe-hover = true;
+                                    root.cam-loupe-px = self.mouse-x;
+                                    root.cam-loupe-py = self.mouse-y;
+                                    root.update-cam-loupe(
+                                        clamp(self.mouse-x / max(1px, parent.width), 0.0, 1.0),
+                                        clamp(self.mouse-y / max(1px, parent.height), 0.0, 1.0),
+                                    );
+                                }
+                            }
+                            pointer-event(ev) => {
+                                if ev.kind == PointerEventKind.down && root.cam-wiper-mode == 1 {
+                                    root.cam-wiper-frac = clamp(self.mouse-x / max(1px, parent.width), 0.05, 0.95);
+                                }
+                                if ev.kind == PointerEventKind.up && !self.has-hover {
+                                    root.cam-loupe-hover = false;
+                                }
+                            }
+                        }
+
+                        // 2.5× Pre-Downscale Optical Loupe Lens
+                        if root.cam-loupe-active && cam-inter-ta.has-hover: Rectangle {
+                            x: clamp(root.cam-loupe-px - 62px, 8px, parent.width - 132px);
+                            y: clamp(root.cam-loupe-py - 62px, 38px, parent.height - 156px);
+                            width: 124px;
+                            height: 124px;
+                            border-radius: 62px;
+                            border-width: 2px;
+                            border-color: Theme.accent;
+                            background: #06080d;
+                            clip: true;
+                            drop-shadow-blur: 14px;
+                            drop-shadow-color: #000000cc;
+                            Image {
+                                width: parent.width;
+                                height: parent.height;
+                                source: root.cam-loupe-image;
+                                image-fit: cover;
+                            }
+                            // Subtle optical crosshair
+                            Rectangle { x: 56px; y: 61.5px; width: 12px; height: 1px; background: Theme.accent.with-alpha(0.75); }
+                            Rectangle { x: 61.5px; y: 56px; width: 1px; height: 12px; background: Theme.accent.with-alpha(0.75); }
+                        }
+
+                        // Bottom-left compact Optical Tools HUD (Pin Ref · Wipe · Ghost · 2.5× Loupe)
+                        HorizontalLayout {
+                            x: 10px;
+                            y: parent.height - 32px;
+                            width: parent.width - 20px;
+                            height: 24px;
+                            spacing: 5px;
+                            ModernButton {
+                                horizontal-stretch: 0; height: 24px;
+                                label: root.cam-has-ref ? "Re-Pin Ref" : "Pin Ref";
+                                variant: root.cam-has-ref ? "tinted" : "secondary";
+                                tint: Theme.accent;
+                                pad-x: 8px; pad-y: 0px; font-sz: 9.5px;
+                                clicked => { root.pin-cam-ref(); }
+                            }
+                            if root.cam-has-ref: SegmentedTrack {
+                                horizontal-stretch: 0; height: 24px;
+                                background: Theme.dark-mode ? #090c12cc : #ffffffdd;
+                                HorizontalLayout {
+                                    padding: 2px; spacing: 2px;
+                                    SegBtn { label: "Live"; active: root.cam-wiper-mode == 0; pad-x: 6px; pad-y: 1px; font-sz: 9.5px; clicked => { root.cam-wiper-mode = 0; } }
+                                    SegBtn { label: "Wipe"; active: root.cam-wiper-mode == 1; pad-x: 6px; pad-y: 1px; font-sz: 9.5px; clicked => { root.cam-wiper-mode = 1; } }
+                                    SegBtn { label: "Ghost"; active: root.cam-wiper-mode == 2; pad-x: 6px; pad-y: 1px; font-sz: 9.5px; clicked => { root.cam-wiper-mode = 2; } }
+                                }
+                            }
+                            ModernButton {
+                                horizontal-stretch: 0; height: 24px;
+                                label: "2.5× Loupe";
+                                variant: root.cam-loupe-active ? "tinted" : "secondary";
+                                tint: Theme.accent;
+                                pad-x: 8px; pad-y: 0px; font-sz: 9.5px;
+                                clicked => {
+                                    root.cam-loupe-active = !root.cam-loupe-active;
+                                    root.toggle-cam-loupe(root.cam-loupe-active);
+                                }
+                            }
+                            Rectangle { horizontal-stretch: 1; }
+                            if root.cam-has-ref: ModernButton {
+                                horizontal-stretch: 0; height: 24px;
+                                label: "Clear Ref";
+                                variant: "secondary";
+                                pad-x: 7px; pad-y: 0px; font-sz: 9.5px;
+                                clicked => {
+                                    root.cam-wiper-mode = 0;
+                                    root.clear-cam-ref();
+                                }
+                            }
+                        }
                     }
 
                     if !show-gantry && !cam-live: VerticalLayout {
@@ -1196,14 +1384,16 @@ export component CockpitView inherits Rectangle {
                         }
                     }
 
+                    // Byte-Windowed Nozzle Phosphor Scope & Flow X-Ray (Bed stage)
                     if show-gantry: Rectangle {
                         width: parent.width;
                         height: parent.height;
                         background: Theme.well;
 
-                        property <length> side: 176px;
+                        property <length> side: clamp(parent.height - 64px, 148px, 232px);
                         property <length> bx: (parent.width - side - 24px) / 2;
-                        property <length> by: (parent.height - side) / 2 + 8px;
+                        property <length> by: (parent.height - side) / 2 + 12px;
+                        property <bool> can-click-jog: root.connected && !root.is-printing && root.homed-x && root.homed-y;
 
                         Rectangle {
                             x: bx; y: by; width: side; height: side;
@@ -1211,38 +1401,73 @@ export component CockpitView inherits Rectangle {
                             background: Theme.card;
                             border-width: 1px;
                             border-color: Theme.border-strong;
+                            clip: true;
 
-                            for i in [1, 2, 3, 4, 5]: Rectangle {
-                                x: 0; y: parent.height * (i / 6.0);
-                                width: parent.width; height: 1px;
-                                background: Theme.text.with-alpha(0.05);
-                            }
-                            for i in [1, 2, 3, 4, 5]: Rectangle {
-                                x: parent.width * (i / 6.0); y: 0;
-                                width: 1px; height: parent.height;
-                                background: Theme.text.with-alpha(0.05);
+                            if root.has-nozzle-scope: Image {
+                                width: parent.width;
+                                height: parent.height;
+                                source: root.nozzle-scope-image;
+                                image-fit: contain;
                             }
 
-                            Rectangle {
-                                x: 0; y: parent.height * (1.0 - root.norm-y);
-                                width: parent.width; height: 1px;
-                                background: Theme.accent.with-alpha(0.35);
-                            }
-                            Rectangle {
-                                x: parent.width * root.norm-x; y: 0;
-                                width: 1px; height: parent.height;
-                                background: Theme.accent.with-alpha(0.35);
-                            }
-                            Rectangle {
-                                x: parent.width * root.norm-x - 9px;
-                                y: parent.height * (1.0 - root.norm-y) - 9px;
-                                width: 18px; height: 18px; border-radius: 9px;
-                                background: Theme.accent.with-alpha(0.28);
+                            if !root.has-nozzle-scope: Rectangle {
+                                width: parent.width;
+                                height: parent.height;
+                                background: transparent;
+                                for i in [1, 2, 3, 4, 5]: Rectangle {
+                                    x: 0; y: parent.height * (i / 6.0);
+                                    width: parent.width; height: 1px;
+                                    background: Theme.text.with-alpha(0.05);
+                                }
+                                for i in [1, 2, 3, 4, 5]: Rectangle {
+                                    x: parent.width * (i / 6.0); y: 0;
+                                    width: 1px; height: parent.height;
+                                    background: Theme.text.with-alpha(0.05);
+                                }
                                 Rectangle {
-                                    x: 5px; y: 5px; width: 8px; height: 8px; border-radius: 4px;
-                                    background: Theme.accent;
+                                    x: 0; y: parent.height * (1.0 - root.norm-y);
+                                    width: parent.width; height: 1px;
+                                    background: Theme.accent.with-alpha(0.35);
+                                }
+                                Rectangle {
+                                    x: parent.width * root.norm-x; y: 0;
+                                    width: 1px; height: parent.height;
+                                    background: Theme.accent.with-alpha(0.35);
+                                }
+                                Rectangle {
+                                    x: parent.width * root.norm-x - 9px;
+                                    y: parent.height * (1.0 - root.norm-y) - 9px;
+                                    width: 18px; height: 18px; border-radius: 9px;
+                                    background: Theme.accent.with-alpha(0.28);
+                                    Rectangle {
+                                        x: 5px; y: 5px; width: 8px; height: 8px; border-radius: 4px;
+                                        background: Theme.accent;
+                                    }
                                 }
                             }
+
+                            TouchArea {
+                                enabled: can-click-jog;
+                                mouse-cursor: can-click-jog ? crosshair : default;
+                                clicked => {
+                                    let nx = clamp(self.mouse-x / max(1px, parent.width), 0.0, 1.0);
+                                    let ny = clamp(1.0 - (self.mouse-y / max(1px, parent.height)), 0.0, 1.0);
+                                    root.scope-click-jog(nx, ny);
+                                }
+                            }
+                        }
+
+                        // Subtle Flow X-Ray / Click-to-Jog hint along bottom
+                        Text {
+                            x: 10px;
+                            y: parent.height - 17px;
+                            width: parent.width - 20px;
+                            text: root.is-printing ? "Live Layer Flow X-Ray · Cyan→Amber→Red (mm³/s)"
+                                : can-click-jog ? "Nozzle Scope · Click bed to jog XY"
+                                : "Nozzle Scope · Home XY to enable click-to-jog";
+                            font-size: 9.5px;
+                            color: Theme.text-dim;
+                            horizontal-alignment: center;
                         }
 
                         Rectangle {
@@ -1389,8 +1614,19 @@ export component CockpitView inherits Rectangle {
                         spacing: 9px;
 
                         HorizontalLayout {
-                            alignment: space-between;
+                            spacing: 8px;
                             SectionTitle { text: "THERMAL CLUSTER"; vertical-alignment: center; }
+                            if root.soak-visible: ModernButton {
+                                horizontal-stretch: 0;
+                                height: 22px;
+                                label: root.soak-label + (root.soak-notify-armed ? " 🔔" : "");
+                                variant: "tinted";
+                                tint: root.soak-ready ? Theme.positive : Theme.warning;
+                                pad-x: 8px; pad-y: 0px; font-sz: 9.5px;
+                                y: (parent.height - self.height) / 2;
+                                clicked => { root.toggle-soak-notify(); }
+                            }
+                            Rectangle { horizontal-stretch: 1; }
                             // Quick Material Presets tucked cleanly into header row!
                             HorizontalLayout {
                                 spacing: 5px;
