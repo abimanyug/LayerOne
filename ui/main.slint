@@ -82,8 +82,22 @@ export component AppWindow inherits Window {
     in property <bool> z-tilt-applied: false;
     in property <bool> has-qgl: false;
     in property <bool> qgl-applied: false;
+    in property <bool> has-screws-tilt: false;
+    in property <bool> screws-tilt-error: false;
+    in property <bool> has-bed-screws: false;
+    in property <bool> bed-screws-active: false;
+    in property <string> bed-screws-info: "";
+    in property <bool> has-axis-twist: false;
+    in property <bool> has-firmware-retraction: false;
+    in property <bool> has-resonance-tester: false;
     in property <bool> has-shaketune: false;
     in property <bool> has-sb-leds: false;
+    in property <bool> load-cell-calibrated: true;
+    in property <float> ext-max-temp: 300.0;
+    in property <float> bed-max-temp: 130.0;
+    in property <float> cfg-max-velocity: 500.0;
+    in property <float> cfg-max-accel: 15000.0;
+    in-out property <float> minimum-cruise-ratio: 0.5;
     in property <[string]> available-services: ["klipper", "moonraker", "crowsnest"];
     in property <string> z-offset-str: "+0.000 mm";
     in-out property <float> fan-pct: 0.0;
@@ -400,9 +414,11 @@ export component AppWindow inherits Window {
     callback set-power(string, bool);
     callback set-output-pin(string, float);
     callback set-extra-fan(string, float);
-    callback set-limits(float, float, float);
+    callback set-velocity-limit(string, float);
     callback set-pa(float);
     callback set-retraction(float, float);
+    callback pid-calibrate(string, float);
+    callback mesh-action(string, string);
     callback set-filament-sensor(string, bool);
     callback macro-search-changed(string);
     callback files-search-changed(string);
@@ -699,7 +715,10 @@ export component AppWindow inherits Window {
                 z-tilt-applied: root.z-tilt-applied;
                 has-qgl: root.has-qgl;
                 qgl-applied: root.qgl-applied;
+                has-screws-tilt: root.has-screws-tilt;
                 has-shaketune: root.has-shaketune;
+                ext-max-temp: root.ext-max-temp;
+                bed-max-temp: root.bed-max-temp;
                 is-printing: root.is-printing;
                 print-active: root.print-active;
                 mmu-can-send: root.mmu-can-send;
@@ -877,7 +896,15 @@ export component AppWindow inherits Window {
                 z-tilt-applied: root.z-tilt-applied;
                 has-qgl: root.has-qgl;
                 qgl-applied: root.qgl-applied;
+                has-screws-tilt: root.has-screws-tilt;
+                screws-tilt-error: root.screws-tilt-error;
+                has-bed-screws: root.has-bed-screws;
+                bed-screws-active: root.bed-screws-active;
+                bed-screws-info: root.bed-screws-info;
+                has-axis-twist: root.has-axis-twist;
+                has-resonance-tester: root.has-resonance-tester;
                 has-shaketune: root.has-shaketune;
+                load-cell-calibrated: root.load-cell-calibrated;
                 is-printing: root.print-active;
                 probe-present: root.probe-present;
                 probe-label: root.probe-label;
@@ -925,6 +952,7 @@ export component AppWindow inherits Window {
                 request-save-config => { root.request-save-config(); }
                 clear-probe-accuracy => { root.clear-probe-accuracy(); }
                 probe-cal-action(a) => { root.probe-cal-action(a); }
+                mesh-action(act, name) => { root.mesh-action(act, name); }
                 hm-set-mode(v) => { root.hm-set-mode(v); }
                 hm-preset-camera(p) => { root.hm-preset-camera(p); }
                 hm-toggle-wireframe => { root.hm-toggle-wireframe(); }
@@ -955,8 +983,12 @@ export component AppWindow inherits Window {
                 has-sb-leds: root.has-sb-leds;
                 max-velocity <=> root.max-velocity;
                 max-accel <=> root.max-accel;
+                cfg-max-velocity: root.cfg-max-velocity;
+                cfg-max-accel: root.cfg-max-accel;
+                minimum-cruise-ratio <=> root.minimum-cruise-ratio;
                 scv <=> root.scv;
                 pressure-advance <=> root.pressure-advance;
+                has-firmware-retraction: root.has-firmware-retraction;
                 retract-length <=> root.retract-length;
                 retract-speed <=> root.retract-speed;
                 extrude(l) => { root.extrude(l); }
@@ -967,9 +999,10 @@ export component AppWindow inherits Window {
                 set-power(d, on) => { root.set-power(d, on); }
                 set-output-pin(k, v) => { root.set-output-pin(k, v); }
                 set-extra-fan(k, v) => { root.set-extra-fan(k, v); }
-                set-limits(v, a, s) => { root.set-limits(v, a, s); }
+                set-velocity-limit(k, v) => { root.set-velocity-limit(k, v); }
                 set-pa(pa) => { root.set-pa(pa); }
                 set-retraction(l, s) => { root.set-retraction(l, s); }
+                pid-calibrate(h, t) => { root.pid-calibrate(h, t); }
                 set-filament-sensor(n, on) => { root.set-filament-sensor(n, on); }
                 macro-search-changed(q) => { root.macro-search-changed(q); }
             }

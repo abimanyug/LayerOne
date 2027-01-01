@@ -580,8 +580,34 @@ impl Controller {
         win.set_z_tilt_applied(st.z_tilt_applied);
         win.set_has_qgl(st.has_qgl);
         win.set_qgl_applied(st.qgl_applied);
+        win.set_has_screws_tilt(st.has_screws_tilt);
+        win.set_screws_tilt_error(st.screws_tilt_error);
+        win.set_has_bed_screws(st.has_bed_screws);
+        win.set_bed_screws_active(st.bed_screws_active);
+        let bs_info = if st.bed_screws_active {
+            if !st.bed_screws_current.is_empty() {
+                format!(
+                    "Current screw: {} ({}) — adjust with paper test, then Accept or Adjusted.",
+                    st.bed_screws_current, st.bed_screws_state
+                )
+            } else {
+                format!("Bed screws adjustment active ({}).", st.bed_screws_state)
+            }
+        } else {
+            String::new()
+        };
+        win.set_bed_screws_info(bs_info.into());
+        win.set_has_axis_twist(st.has_axis_twist);
+        win.set_has_firmware_retraction(st.has_firmware_retraction);
+        win.set_has_resonance_tester(st.has_resonance_tester);
         win.set_has_shaketune(st.has_shaketune);
         win.set_has_sb_leds(st.has_sb_leds);
+        win.set_load_cell_calibrated(st.load_cell_calibrated);
+        win.set_ext_max_temp(st.extruder_max_temp.max(200.0));
+        win.set_bed_max_temp(st.bed_max_temp.max(80.0));
+        win.set_cfg_max_velocity(st.cfg_max_velocity.max(st.max_velocity).max(300.0));
+        win.set_cfg_max_accel(st.cfg_max_accel.max(st.max_accel).max(5000.0));
+        win.set_minimum_cruise_ratio(st.minimum_cruise_ratio);
         win.set_homed_str(
             if st.homed_axes.is_empty() {
                 "UNHOMED".into()
@@ -605,13 +631,23 @@ impl Controller {
         win.set_live_accel_str(format!("{:.0} mm/s²", st.max_accel).into());
         win.set_live_scv_str(format!("{:.1} mm/s", st.square_corner_velocity).into());
         win.set_live_pa_str(format!("{:.3}", st.pressure_advance).into());
-        let vol_flow = (st.live_extruder_velocity.max(0.0) * 2.40528).max(0.0);
+        let area_mm2 = std::f32::consts::PI * (st.filament_diameter * 0.5).powi(2);
+        let vol_flow = (st.live_extruder_velocity.max(0.0) * area_mm2).max(0.0);
         win.set_live_flow_str(format!("{vol_flow:.1} mm³/s").into());
 
-        // Normalized gantry coordinates
-        win.set_norm_x((st.pos_x / self.config.bed_size_x.max(1.0)).clamp(0.0, 1.0));
-        win.set_norm_y((st.pos_y / self.config.bed_size_y.max(1.0)).clamp(0.0, 1.0));
-        win.set_norm_z((st.pos_z / 250.0).clamp(0.0, 1.0));
+        // Normalized gantry coordinates (using real Klipper axis_minimum/axis_maximum when available)
+        if st.has_axis_bounds {
+            let rx = (st.axis_max[0] - st.axis_min[0]).max(1.0);
+            let ry = (st.axis_max[1] - st.axis_min[1]).max(1.0);
+            let rz = (st.axis_max[2] - st.axis_min[2]).max(1.0);
+            win.set_norm_x(((st.pos_x - st.axis_min[0]) / rx).clamp(0.0, 1.0));
+            win.set_norm_y(((st.pos_y - st.axis_min[1]) / ry).clamp(0.0, 1.0));
+            win.set_norm_z(((st.pos_z - st.axis_min[2]) / rz).clamp(0.0, 1.0));
+        } else {
+            win.set_norm_x((st.pos_x / self.config.bed_size_x.max(1.0)).clamp(0.0, 1.0));
+            win.set_norm_y((st.pos_y / self.config.bed_size_y.max(1.0)).clamp(0.0, 1.0));
+            win.set_norm_z((st.pos_z / 250.0).clamp(0.0, 1.0));
+        }
 
         // Temperatures
         win.set_ext_temp(st.extruder_temp);
@@ -632,10 +668,20 @@ impl Controller {
             .extra_sensors
             .iter()
             .take(5)
-            .map(|s| ExtraSensorItem {
-                name: s.name.to_uppercase().into(),
-                temp: format!("{:.1}°", s.temperature).into(),
-                temp_val: s.temperature,
+            .map(|s| {
+                let has_target = s.key.starts_with("heater_generic ")
+                    || s.key.starts_with("temperature_fan ");
+                let temp_str = if has_target && s.target > 0.0 {
+                    format!("{:.1}° / {:.0}°", s.temperature, s.target)
+                } else {
+                    format!("{:.1}°", s.temperature)
+                };
+                ExtraSensorItem {
+                    name: s.name.to_uppercase().into(),
+                    temp: temp_str.into(),
+                    temp_val: s.temperature,
+                    has_target,
+                }
             })
             .collect();
         set_model_if_changed(win.get_extra_sensors(), extras, |m| {
@@ -1353,11 +1399,15 @@ impl Controller {
 
             let mut min_z = f32::INFINITY;
             let mut max_z = f32::NEG_INFINITY;
+            let mut sum = 0.0f64;
+            let mut cnt = 0usize;
             for row in active_mat {
                 for &z in row {
                     if z.is_finite() {
                         min_z = min_z.min(z);
                         max_z = max_z.max(z);
+                        sum += z as f64;
+                        cnt += 1;
                     }
                 }
             }
@@ -1365,6 +1415,24 @@ impl Controller {
                 min_z = -0.1;
                 max_z = 0.1;
             }
+            let active_var = (max_z - min_z).max(0.0);
+            let active_mean = if cnt > 0 { (sum / cnt as f64) as f32 } else { 0.0 };
+            let active_std = if cnt > 1 {
+                let var_sum: f64 = active_mat
+                    .iter()
+                    .flat_map(|r| r.iter())
+                    .filter(|z| z.is_finite())
+                    .map(|&z| ((z - active_mean) as f64).powi(2))
+                    .sum();
+                (var_sum / cnt as f64).sqrt() as f32
+            } else {
+                0.0
+            };
+            win.set_mesh_min(format!("{:+.3}", min_z).into());
+            win.set_mesh_max(format!("{:+.3}", max_z).into());
+            win.set_mesh_variance(format!("{:.3} mm", active_var).into());
+            win.set_mesh_mean_str(format!("{:+.3} mm", active_mean).into());
+            win.set_mesh_stddev_str(format!("σ {:.3} mm", active_std).into());
             let mid_z = (min_z + max_z) * 0.5;
             win.set_mesh_scale_top(format!("{:+.3}", max_z).into());
             win.set_mesh_scale_hi_mid(format!("{:+.3}", (max_z + mid_z) * 0.5).into());
@@ -2218,12 +2286,15 @@ impl Controller {
             if let Some(v) = ps.get("filament_used").and_then(|v| v.as_f64()) {
                 self.state.filament_used_mm = v;
             }
+            if let Some(m) = ps.get("message") {
+                self.state.print_stats_message = m.as_str().unwrap_or("").to_string();
+            }
             if let Some(info) = ps.get("info") {
-                if let Some(cl) = info.get("current_layer").and_then(|v| v.as_u64()) {
-                    self.state.current_layer = cl as u32;
+                if let Some(cl) = info.get("current_layer") {
+                    self.state.current_layer = cl.as_u64().unwrap_or(0) as u32;
                 }
-                if let Some(tl) = info.get("total_layer").and_then(|v| v.as_u64()) {
-                    self.state.total_layers = tl as u32;
+                if let Some(tl) = info.get("total_layer") {
+                    self.state.total_layers = tl.as_u64().unwrap_or(0) as u32;
                 }
             }
         }
@@ -2238,8 +2309,8 @@ impl Controller {
         }
 
         if let Some(ds) = status.get("display_status") {
-            if let Some(m) = ds.get("message").and_then(|v| v.as_str()) {
-                self.state.display_message = m.to_string();
+            if let Some(m) = ds.get("message") {
+                self.state.display_message = m.as_str().unwrap_or("").to_string();
             }
             if let Some(p) = ds.get("progress").and_then(|v| v.as_f64()) {
                 self.state.display_progress = p as f32;
@@ -2277,6 +2348,7 @@ impl Controller {
         }
 
         if let Some(fr) = status.get("firmware_retraction") {
+            self.state.has_firmware_retraction = true;
             if let Some(l) = fr.get("retract_length").and_then(|v| v.as_f64()) {
                 self.state.retract_length = l as f32;
             }
@@ -2289,10 +2361,44 @@ impl Controller {
             if let Some(lq) = pr.get("last_query").and_then(|v| v.as_bool()) {
                 self.state.probe_triggered = lq;
             }
-            if let Some(lz) = pr.get("last_z_result").and_then(|v| v.as_f64()) {
+            // Prefer modern probe.last_probe_position[2] over deprecated last_z_result
+            let z_opt = pr
+                .get("last_probe_position")
+                .and_then(|v| v.as_array())
+                .and_then(|a| a.get(2))
+                .and_then(|v| v.as_f64())
+                .or_else(|| pr.get("last_z_result").and_then(|v| v.as_f64()));
+            if let Some(lz) = z_opt {
                 if lz.abs() > 0.00001 || self.state.probe_last_z.is_some() {
                     self.state.probe_last_z = Some(lz as f32);
                 }
+            }
+        }
+        if let Some(pa) = status.get("probe_accuracy") {
+            if let Some(samples) = pa.get("samples").and_then(|v| v.as_array()) {
+                let zs: Vec<f32> = samples
+                    .iter()
+                    .filter_map(|s| s.as_array().and_then(|a| a.get(2)).and_then(|v| v.as_f64()))
+                    .map(|z| z as f32)
+                    .collect();
+                if !zs.is_empty() {
+                    let min_z = zs.iter().copied().fold(f32::INFINITY, f32::min);
+                    let max_z = zs.iter().copied().fold(f32::NEG_INFINITY, f32::max);
+                    let avg = zs.iter().sum::<f32>() / zs.len() as f32;
+                    let var = zs.iter().map(|z| (z - avg).powi(2)).sum::<f32>() / zs.len() as f32;
+                    self.state.probe_accuracy.samples = zs;
+                    self.state.probe_accuracy.min = min_z;
+                    self.state.probe_accuracy.max = max_z;
+                    self.state.probe_accuracy.range = max_z - min_z;
+                    self.state.probe_accuracy.avg = avg;
+                    self.state.probe_accuracy.std_dev = var.sqrt();
+                    self.state.probe_accuracy.has_result = true;
+                }
+            }
+        }
+        if let Some(lc) = status.get("load_cell_probe") {
+            if let Some(cal) = lc.get("is_calibrated").and_then(|v| v.as_bool()) {
+                self.state.load_cell_calibrated = cal;
             }
         }
         if self.state.probe.has_temp_probe && !self.state.probe.temp_probe_name.is_empty() {
@@ -2354,7 +2460,21 @@ impl Controller {
             if let Some(pending) = cf.get("save_config_pending").and_then(|v| v.as_bool()) {
                 self.state.save_config_pending = pending;
             }
+            if let Some(warns) = cf.get("warnings").and_then(|v| v.as_array()) {
+                self.state.config_warnings = warns
+                    .iter()
+                    .filter_map(|w| w.get("message").and_then(|v| v.as_str()).map(|s| s.to_string()))
+                    .collect();
+            }
             if let Some(settings) = cf.get("settings").and_then(|v| v.as_object()) {
+                if let Some(printer_cfg) = settings.get("printer") {
+                    if let Some(v) = printer_cfg.get("max_velocity").and_then(|v| v.as_f64()) {
+                        self.state.cfg_max_velocity = v as f32;
+                    }
+                    if let Some(v) = printer_cfg.get("max_accel").and_then(|v| v.as_f64()) {
+                        self.state.cfg_max_accel = v as f32;
+                    }
+                }
                 // Detect Z-offset save target (probe:z_virtual_endstop -> Z_OFFSET_APPLY_PROBE)
                 let kin = settings
                     .get("printer")
@@ -2374,13 +2494,18 @@ impl Controller {
                     let compact: String = ep.chars().filter(|c| !c.is_whitespace()).collect();
                     self.state.z_offset_uses_probe = compact.contains("probe:z_virtual_endstop");
                 }
-                // Heater min/max temp & extruder max_extrude_only_distance
+                // Heater min/max temp, filament_diameter & extruder max_extrude_only_distance
                 if let Some(ext_cfg) = settings.get("extruder") {
                     if let Some(v) = ext_cfg.get("min_temp").and_then(|v| v.as_f64()) {
                         self.state.extruder_min_temp = v as f32;
                     }
                     if let Some(v) = ext_cfg.get("max_temp").and_then(|v| v.as_f64()) {
                         self.state.extruder_max_temp = v as f32;
+                    }
+                    if let Some(v) = ext_cfg.get("filament_diameter").and_then(|v| v.as_f64()) {
+                        if v > 0.5 {
+                            self.state.filament_diameter = v as f32;
+                        }
                     }
                     if let Some(v) = ext_cfg
                         .get("max_extrude_only_distance")
@@ -2395,6 +2520,13 @@ impl Controller {
                     }
                     if let Some(v) = bed_cfg.get("max_temp").and_then(|v| v.as_f64()) {
                         self.state.bed_max_temp = v as f32;
+                    }
+                }
+                for key in ["load_cell_probe", "smart_effector", "dockable_probe"] {
+                    if let Some(pcfg) = settings.get(key) {
+                        if let Some(zo) = pcfg.get("z_offset").and_then(|v| v.as_f64()) {
+                            self.state.cal_status.probe_z_offset = Some(zo as f32);
+                        }
                     }
                 }
                 // Detect Nozzle / Voron Tap + saved calibration statuses from configfile.settings
@@ -2555,6 +2687,7 @@ impl Controller {
         }
 
         if let Some(sta) = status.get("screws_tilt_adjust") {
+            self.state.has_screws_tilt = true;
             if let Some(err) = sta.get("error").and_then(|v| v.as_bool()) {
                 self.state.screws_tilt_error = err;
             }
@@ -2563,6 +2696,24 @@ impl Controller {
                     self.state.screws_tilt = entries;
                 }
             }
+        }
+        if let Some(bs) = status.get("bed_screws") {
+            self.state.has_bed_screws = true;
+            if let Some(act) = bs.get("is_active").and_then(|v| v.as_bool()) {
+                self.state.bed_screws_active = act;
+            }
+            if let Some(st_s) = bs.get("state").and_then(|v| v.as_str()) {
+                self.state.bed_screws_state = st_s.to_string();
+            }
+            if let Some(cur) = bs.get("current_screw") {
+                self.state.bed_screws_current = cur.as_str().unwrap_or("").to_string();
+            }
+        }
+        if status.get("axis_twist_compensation").is_some() {
+            self.state.has_axis_twist = true;
+        }
+        if status.get("resonance_tester").is_some() {
+            self.state.has_resonance_tester = true;
         }
 
         if let Some(mm) = status.get("mmu_machine") {
@@ -2642,7 +2793,11 @@ impl Controller {
                             enabled: enabled.unwrap_or(true),
                         });
                     }
-                } else if let Some(raw_name) = k.strip_prefix("output_pin ") {
+                } else if let Some(raw_name) = k
+                    .strip_prefix("output_pin ")
+                    .or_else(|| k.strip_prefix("pwm_tool "))
+                    .or_else(|| k.strip_prefix("pwm_cycle_time "))
+                {
                     if raw_name.starts_with('_') {
                         continue;
                     }
@@ -2744,6 +2899,9 @@ impl Controller {
             if let Some(ma) = th.get("max_accel").and_then(|v| v.as_f64()) {
                 self.state.max_accel = ma as f32;
             }
+            if let Some(mcr) = th.get("minimum_cruise_ratio").and_then(|v| v.as_f64()) {
+                self.state.minimum_cruise_ratio = mcr as f32;
+            }
             if let Some(scv) = th.get("square_corner_velocity").and_then(|v| v.as_f64()) {
                 self.state.square_corner_velocity = scv as f32;
             }
@@ -2803,12 +2961,15 @@ impl Controller {
             && new == "error"
             && self.config.notify_error
         {
-            send_notification(
-                "Print Error",
-                &format!("Printer reported an error during {}.", self.state.filename),
-                "dialog-error",
-                true,
-            );
+            let detail = if !self.state.print_stats_message.is_empty() {
+                format!(
+                    "Error during {}: {}",
+                    self.state.filename, self.state.print_stats_message
+                )
+            } else {
+                format!("Printer reported an error during {}.", self.state.filename)
+            };
+            send_notification("Print Error", &detail, "dialog-error", true);
         } else if old == "printing" && new == "paused" && self.config.notify_paused {
             send_notification(
                 "Print Paused",
@@ -3484,9 +3645,10 @@ pub fn run(
                         let _ = ctrl.cmd_tx.send(MoonrakerCommand::DeleteGcode(path));
                     }
                     ConfirmAction::ExcludeObject(name) => {
+                        let q = quote_klipper_param(&name);
                         let _ = ctrl
                             .cmd_tx
-                            .send(MoonrakerCommand::SendGcode(format!("EXCLUDE_OBJECT NAME={name}")));
+                            .send(MoonrakerCommand::SendGcode(format!("EXCLUDE_OBJECT NAME={q}")));
                         ctrl.toast(&win, format!("Excluded {name}"));
                     }
                     ConfirmAction::RemoveMesh(prof) => {
@@ -3885,8 +4047,9 @@ pub fn run(
             } else {
                 0.0
             };
+            let qkey = quote_klipper_param(&key);
             let _ = ctrl.cmd_tx.send(MoonrakerCommand::SendGcode(format!(
-                "SET_PIN PIN={key} VALUE={val:.2}"
+                "SET_PIN PIN={qkey} VALUE={val:.2}"
             )));
         });
     }
@@ -3894,17 +4057,26 @@ pub fn run(
         let c = Rc::clone(&ctrl);
         win.on_set_extra_fan(move |key, pct| {
             let val = (pct / 100.0).clamp(0.0, 1.0);
+            let qkey = quote_klipper_param(&key);
             let _ = c.borrow().cmd_tx.send(MoonrakerCommand::SendGcode(format!(
-                "SET_FAN_SPEED FAN={key} SPEED={val:.2}"
+                "SET_FAN_SPEED FAN={qkey} SPEED={val:.2}"
             )));
         });
     }
     {
         let c = Rc::clone(&ctrl);
-        win.on_set_limits(move |vel, acc, scv| {
-            let _ = c.borrow().cmd_tx.send(MoonrakerCommand::SendGcode(format!(
-                "SET_VELOCITY_LIMIT VELOCITY={vel:.0} ACCEL={acc:.0} SQUARE_CORNER_VELOCITY={scv:.1}"
-            )));
+        win.on_set_velocity_limit(move |kind, val| {
+            let cmd = match kind.as_str() {
+                "vel" => format!("SET_VELOCITY_LIMIT VELOCITY={val:.0}"),
+                "accel" => format!("SET_VELOCITY_LIMIT ACCEL={val:.0}"),
+                "cruise" => format!(
+                    "SET_VELOCITY_LIMIT MINIMUM_CRUISE_RATIO={:.2}",
+                    val.clamp(0.0, 1.0)
+                ),
+                "scv" => format!("SET_VELOCITY_LIMIT SQUARE_CORNER_VELOCITY={val:.1}"),
+                _ => return,
+            };
+            let _ = c.borrow().cmd_tx.send(MoonrakerCommand::SendGcode(cmd));
         });
     }
     {
@@ -3926,11 +4098,82 @@ pub fn run(
     {
         let c = Rc::clone(&ctrl);
         let w = win.as_weak();
+        win.on_pid_calibrate(move |heater, target| {
+            let Some(win) = w.upgrade() else { return };
+            let mut ctrl = c.borrow_mut();
+            if matches!(ctrl.state.print_state.as_str(), "printing" | "paused") {
+                ctrl.toast(&win, "PID calibration is disabled during an active print");
+                return;
+            }
+            let h = quote_klipper_param(&heater);
+            let _ = ctrl.cmd_tx.send(MoonrakerCommand::SendGcode(format!(
+                "PID_CALIBRATE HEATER={h} TARGET={target:.0}"
+            )));
+            ctrl.toast(&win, format!("Running PID calibration for {heater} at {target:.0}°C"));
+        });
+    }
+    {
+        let c = Rc::clone(&ctrl);
+        let w = win.as_weak();
+        win.on_mesh_action(move |action, name| {
+            let Some(win) = w.upgrade() else { return };
+            let mut ctrl = c.borrow_mut();
+            if matches!(ctrl.state.print_state.as_str(), "printing" | "paused") {
+                ctrl.toast(&win, "Bed mesh actions are disabled during an active print");
+                return;
+            }
+            let trimmed = name.trim();
+            let qname = quote_klipper_param(trimmed);
+            let cmd = match action.as_str() {
+                "calibrate" => {
+                    if trimmed.is_empty() {
+                        "BED_MESH_CALIBRATE".to_string()
+                    } else {
+                        format!("BED_MESH_CALIBRATE PROFILE={qname}")
+                    }
+                }
+                "scan" => {
+                    if trimmed.is_empty() {
+                        "BED_MESH_CALIBRATE METHOD=scan HORIZONTAL_MOVE_Z=2".to_string()
+                    } else {
+                        format!("BED_MESH_CALIBRATE METHOD=scan HORIZONTAL_MOVE_Z=2 PROFILE={qname}")
+                    }
+                }
+                "rapid_scan" => {
+                    if trimmed.is_empty() {
+                        "BED_MESH_CALIBRATE METHOD=rapid_scan HORIZONTAL_MOVE_Z=2".to_string()
+                    } else {
+                        format!(
+                            "BED_MESH_CALIBRATE METHOD=rapid_scan HORIZONTAL_MOVE_Z=2 PROFILE={qname}"
+                        )
+                    }
+                }
+                "load" => {
+                    let target = if trimmed.is_empty() { "default" } else { trimmed };
+                    ctrl.state.bed_mesh.user_cleared = false;
+                    format!("BED_MESH_PROFILE LOAD={}", quote_klipper_param(target))
+                }
+                "save" => {
+                    let target = if trimmed.is_empty() { "default" } else { trimmed };
+                    format!("BED_MESH_PROFILE SAVE={}", quote_klipper_param(target))
+                }
+                _ => return,
+            };
+            if action == "calibrate" || action == "scan" || action == "rapid_scan" {
+                ctrl.state.bed_mesh.user_cleared = false;
+            }
+            let _ = ctrl.cmd_tx.send(MoonrakerCommand::SendGcode(cmd));
+        });
+    }
+    {
+        let c = Rc::clone(&ctrl);
+        let w = win.as_weak();
         win.on_set_filament_sensor(move |name, on| {
             let mut ctrl = c.borrow_mut();
             let flag = if on { 1 } else { 0 };
+            let qname = quote_klipper_param(&name);
             let _ = ctrl.cmd_tx.send(MoonrakerCommand::SendGcode(format!(
-                "SET_FILAMENT_SENSOR SENSOR={name} ENABLE={flag}"
+                "SET_FILAMENT_SENSOR SENSOR={qname} ENABLE={flag}"
             )));
             if let Some(win) = w.upgrade() {
                 ctrl.toast(
@@ -4041,8 +4284,8 @@ pub fn run(
             let cy = (ctrl.state.axis_min[1] + ctrl.state.axis_max[1]) * 0.5;
             let ha = ctrl.state.homed_axes.to_lowercase();
             let homed = ha.contains('x') && ha.contains('y') && ha.contains('z');
-            let chip = ctrl.state.probe.chip_name.clone();
-            let temp_name = ctrl.state.probe.temp_probe_name.clone();
+            let chip = quote_klipper_param(&ctrl.state.probe.chip_name);
+            let temp_name = quote_klipper_param(&ctrl.state.probe.temp_probe_name);
 
             let (gcode, status_msg, set_busy) = match act.as_str() {
                 "tap_prepare" => {
@@ -4519,7 +4762,12 @@ pub fn run(
             let cmd = if ctrl.state.z_offset_uses_probe
                 || (!ctrl.state.has_axis_bounds && ctrl.state.has_z_offset_apply_probe)
             {
-                "Z_OFFSET_APPLY_PROBE"
+                if ctrl.state.probe.kind == "eddy" && ctrl.state.cal_status.tap_threshold.is_some()
+                {
+                    "Z_OFFSET_APPLY_PROBE METHOD=tap"
+                } else {
+                    "Z_OFFSET_APPLY_PROBE"
+                }
             } else {
                 "Z_OFFSET_APPLY_ENDSTOP"
             };
@@ -4745,6 +4993,10 @@ pub fn run(
                 } else {
                     250.0
                 };
+                if t > 0.0 && ctrl.state.extruder_min_temp > 0.0 && t < ctrl.state.extruder_min_temp
+                {
+                    return;
+                }
                 let clamped = if t <= 0.0 { 0.0 } else { t.clamp(0.0, max_t) };
                 let _ = ctrl.cmd_tx.send(MoonrakerCommand::SendGcode(format!(
                     "SET_HEATER_TEMPERATURE HEATER=extruder TARGET={clamped:.0}"
@@ -4762,6 +5014,9 @@ pub fn run(
                 } else {
                     100.0
                 };
+                if t > 0.0 && ctrl.state.bed_min_temp > 0.0 && t < ctrl.state.bed_min_temp {
+                    return;
+                }
                 let clamped = if t <= 0.0 { 0.0 } else { t.clamp(0.0, max_t) };
                 let _ = ctrl.cmd_tx.send(MoonrakerCommand::SendGcode(format!(
                     "SET_HEATER_TEMPERATURE HEATER=heater_bed TARGET={clamped:.0}"
@@ -5451,6 +5706,16 @@ pub fn parse_screws_tilt_line(line: &str) -> Option<ScrewTiltEntry> {
         }
     }
     None
+}
+
+/// Safely quotes a Klipper extended G-code parameter value when it contains whitespace.
+pub fn quote_klipper_param(val: &str) -> String {
+    let clean = val.trim().replace('"', "");
+    if clean.contains(char::is_whitespace) {
+        format!("\"{clean}\"")
+    } else {
+        clean
+    }
 }
 
 /// Parses a Klipper screw turn amount like `"00:05"` or `"01:15"` into total clock minutes.

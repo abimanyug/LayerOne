@@ -114,6 +114,7 @@ export component ProbeCalibrationStudio inherits SurfaceCard {
     in property <int> probe-cal-target-step: 0;
     in property <bool> probe-drift-active: false;
     in property <bool> probe-drive-done: false;
+    in property <bool> load-cell-calibrated: true;
 
     // Wizard State
     // 0=Z-Offset/Paper, 1=Accuracy Test, 2=Eddy Wizard, 3=Tap Wizard, 4=BLTouch
@@ -121,7 +122,7 @@ export component ProbeCalibrationStudio inherits SurfaceCard {
     in-out property <int> step: 0; // 0..=3
     in-out property <bool> bltouch-pin-down: false;
     in-out property <int> drift-target: 56;
-    in-out property <int> drift-step: 4;
+    in-out property <int> drift-step: 2;
 
     callback send-gcode(string);
     callback request-save-config();
@@ -559,7 +560,7 @@ export component ProbeCalibrationStudio inherits SurfaceCard {
                     if !manual-probe-active && probe-kind != "eddy" && probe-kind != "eddy_ng": ModernButton {
                         horizontal-stretch: 0;
                         height: 28px;
-                        label: "Query";
+                        label: probe-kind == "load_cell" ? "Test Tap" : "Query";
                         variant: "secondary";
                         enabled: !root.is-printing;
                         pad-x: 9px; pad-y: 0px; font-sz: 10.5px;
@@ -568,6 +569,8 @@ export component ProbeCalibrationStudio inherits SurfaceCard {
                                 root.send-gcode("BEACON_QUERY");
                             } else if root.probe-kind == "cartographer" {
                                 root.send-gcode("CARTOGRAPHER_QUERY");
+                            } else if root.probe-kind == "load_cell" {
+                                root.send-gcode("LOAD_CELL_TEST_TAP TAPS=3");
                             } else {
                                 root.send-gcode("QUERY_PROBE");
                             }
@@ -721,15 +724,17 @@ export component ProbeCalibrationStudio inherits SurfaceCard {
                                         height: 29px;
                                         HorizontalLayout {
                                             padding: 2px; spacing: 2px;
-                                            SegBtn { label: "-1.0"; enabled: !root.is-printing && root.manual-probe-active; pad-x: 6px; pad-y: 2px; font-sz: 10.5px; clicked => { root.send-gcode("TESTZ Z=-1.0"); } }
-                                            SegBtn { label: "-0.1"; enabled: !root.is-printing && root.manual-probe-active; pad-x: 6px; pad-y: 2px; font-sz: 10.5px; clicked => { root.send-gcode("TESTZ Z=-0.1"); } }
-                                            SegBtn { label: "-0.05"; enabled: !root.is-printing && root.manual-probe-active; pad-x: 6px; pad-y: 2px; font-sz: 10.5px; clicked => { root.send-gcode("TESTZ Z=-0.05"); } }
-                                            SegBtn { label: "-0.01"; enabled: !root.is-printing && root.manual-probe-active; pad-x: 6px; pad-y: 2px; font-sz: 10.5px; clicked => { root.send-gcode("TESTZ Z=-0.01"); } }
-                                            SegBtn { label: "−"; enabled: !root.is-printing && root.manual-probe-active; pad-x: 7px; pad-y: 2px; font-sz: 10.5px; clicked => { root.send-gcode("TESTZ Z=-"); } }
-                                            SegBtn { label: "+"; enabled: !root.is-printing && root.manual-probe-active; pad-x: 7px; pad-y: 2px; font-sz: 10.5px; clicked => { root.send-gcode("TESTZ Z=+"); } }
-                                            SegBtn { label: "+0.01"; enabled: !root.is-printing && root.manual-probe-active; pad-x: 6px; pad-y: 2px; font-sz: 10.5px; clicked => { root.send-gcode("TESTZ Z=+0.01"); } }
-                                            SegBtn { label: "+0.05"; enabled: !root.is-printing && root.manual-probe-active; pad-x: 6px; pad-y: 2px; font-sz: 10.5px; clicked => { root.send-gcode("TESTZ Z=+0.05"); } }
-                                            SegBtn { label: "+0.1"; enabled: !root.is-printing && root.manual-probe-active; pad-x: 6px; pad-y: 2px; font-sz: 10.5px; clicked => { root.send-gcode("TESTZ Z=+0.1"); } }
+                                            SegBtn { label: "-1.0"; enabled: !root.is-printing && root.manual-probe-active; pad-x: 5px; pad-y: 2px; font-sz: 10px; clicked => { root.send-gcode("TESTZ Z=-1.0"); } }
+                                            SegBtn { label: "-0.1"; enabled: !root.is-printing && root.manual-probe-active; pad-x: 5px; pad-y: 2px; font-sz: 10px; clicked => { root.send-gcode("TESTZ Z=-0.1"); } }
+                                            SegBtn { label: "-0.05"; enabled: !root.is-printing && root.manual-probe-active; pad-x: 5px; pad-y: 2px; font-sz: 10px; clicked => { root.send-gcode("TESTZ Z=-0.05"); } }
+                                            SegBtn { label: "-0.01"; enabled: !root.is-printing && root.manual-probe-active; pad-x: 5px; pad-y: 2px; font-sz: 10px; clicked => { root.send-gcode("TESTZ Z=-0.01"); } }
+                                            SegBtn { label: "--"; enabled: !root.is-printing && root.manual-probe-active; pad-x: 6px; pad-y: 2px; font-sz: 10px; clicked => { root.send-gcode("TESTZ Z=--"); } }
+                                            SegBtn { label: "−"; enabled: !root.is-printing && root.manual-probe-active; pad-x: 6px; pad-y: 2px; font-sz: 10px; clicked => { root.send-gcode("TESTZ Z=-"); } }
+                                            SegBtn { label: "+"; enabled: !root.is-printing && root.manual-probe-active; pad-x: 6px; pad-y: 2px; font-sz: 10px; clicked => { root.send-gcode("TESTZ Z=+"); } }
+                                            SegBtn { label: "++"; enabled: !root.is-printing && root.manual-probe-active; pad-x: 6px; pad-y: 2px; font-sz: 10px; clicked => { root.send-gcode("TESTZ Z=++"); } }
+                                            SegBtn { label: "+0.01"; enabled: !root.is-printing && root.manual-probe-active; pad-x: 5px; pad-y: 2px; font-sz: 10px; clicked => { root.send-gcode("TESTZ Z=+0.01"); } }
+                                            SegBtn { label: "+0.05"; enabled: !root.is-printing && root.manual-probe-active; pad-x: 5px; pad-y: 2px; font-sz: 10px; clicked => { root.send-gcode("TESTZ Z=+0.05"); } }
+                                            SegBtn { label: "+0.1"; enabled: !root.is-printing && root.manual-probe-active; pad-x: 5px; pad-y: 2px; font-sz: 10px; clicked => { root.send-gcode("TESTZ Z=+0.1"); } }
                                         }
                                     }
                                     Rectangle { horizontal-stretch: 1; }
@@ -1058,7 +1063,7 @@ export component ProbeCalibrationStudio inherits SurfaceCard {
                                     Rectangle { horizontal-stretch: 1; }
                                 }
                                 if !manual-probe-active && probe-has-temp-probe && probe-drift-active: Text {
-                                    text: "Heat the bed if not automated in your config. Klipper will sample every 4°C until 56°C — or use Force Next Sample / Finish Early below.";
+                                    text: "Heat the bed if not automated in your config. Klipper will sample every " + root.drift-step + "°C until " + root.drift-target + "°C — or use Force Next Sample / Finish Early below.";
                                     font-size: 11.5px; color: Theme.text-muted; wrap: word-wrap;
                                 }
                                 if !manual-probe-active && probe-has-temp-probe && probe-drift-active: HorizontalLayout {
@@ -1211,13 +1216,24 @@ export component ProbeCalibrationStudio inherits SurfaceCard {
                                 spacing: 8px;
                                 Text { text: "Step 1 · Safe Tap Preheat & Clean Nozzle"; font-size: 13.5px; font-weight: 700; color: Theme.text; }
                                 Text {
-                                    text: "Tap calibration touches the nozzle directly to the build plate. Preheat to 150°C (softens residue without oozing or damaging PEI) and wipe the tip clean.";
+                                    text: probe-kind == "load_cell"
+                                        ? "Load cell probes must be calibrated before homing. Run Diagnostic / Test Tap, preheat to 140°C (per Klipper Load Cell docs), and wipe the tip clean."
+                                        : "Tap calibration touches the nozzle directly to the build plate. Preheat to 150°C (softens residue without oozing or damaging PEI) and wipe the tip clean.";
                                     font-size: 11.5px; color: Theme.text-muted; wrap: word-wrap;
                                 }
                                 HorizontalLayout {
                                     spacing: 8px;
-                                    ModernButton { label: "Preheat Nozzle 150°C"; variant: "tinted"; tint: Theme.warning; enabled: !root.is-printing; pad-x: 12px; pad-y: 6px; clicked => { root.send-gcode("M104 S150"); } }
-                                    ModernButton { label: "Home All"; variant: "secondary"; enabled: !root.is-printing; pad-x: 12px; pad-y: 6px; clicked => { root.send-gcode("G28"); root.step = 1; } }
+                                    ModernButton {
+                                        label: probe-kind == "load_cell" ? "Preheat 140°C" : "Preheat 150°C";
+                                        variant: "tinted";
+                                        tint: Theme.warning;
+                                        enabled: !root.is-printing;
+                                        pad-x: 11px; pad-y: 6px;
+                                        clicked => { root.send-gcode(root.probe-kind == "load_cell" ? "SET_HEATER_TEMPERATURE HEATER=extruder TARGET=140" : "SET_HEATER_TEMPERATURE HEATER=extruder TARGET=150"); }
+                                    }
+                                    if probe-kind == "load_cell": ModernButton { label: "Diagnostic"; variant: "secondary"; enabled: !root.is-printing; pad-x: 10px; pad-y: 6px; clicked => { root.send-gcode("LOAD_CELL_DIAGNOSTIC"); } }
+                                    if probe-kind == "load_cell" && !load-cell-calibrated: ModernButton { label: "Calibrate Cell"; variant: "tinted"; tint: Theme.accent; enabled: !root.is-printing; pad-x: 10px; pad-y: 6px; clicked => { root.send-gcode("LOAD_CELL_CALIBRATE"); } }
+                                    ModernButton { label: "Home All"; variant: "secondary"; enabled: !root.is-printing; pad-x: 11px; pad-y: 6px; clicked => { root.send-gcode("G28"); root.step = 1; } }
                                     ModernButton { label: "Next ›"; variant: "primary"; pad-x: 12px; pad-y: 6px; clicked => { root.step = 1; } }
                                     Rectangle { horizontal-stretch: 1; }
                                 }
@@ -1302,10 +1318,11 @@ export component ProbeCalibrationStudio inherits SurfaceCard {
                         }
                         HorizontalLayout {
                             spacing: 7px;
-                            ModernButton { label: "Pin Down"; variant: "primary"; enabled: !root.is-printing; pad-x: 12px; pad-y: 6px; clicked => { root.bltouch-pin-down = true; root.send-gcode("BLTOUCH_DEBUG COMMAND=pin_down"); } }
-                            ModernButton { label: "Pin Up"; variant: "secondary"; enabled: !root.is-printing; pad-x: 12px; pad-y: 6px; clicked => { root.bltouch-pin-down = false; root.send-gcode("BLTOUCH_DEBUG COMMAND=pin_up"); } }
-                            ModernButton { label: "Self Test"; variant: "tinted"; tint: Theme.accent; enabled: !root.is-printing; pad-x: 12px; pad-y: 6px; clicked => { root.send-gcode("BLTOUCH_DEBUG COMMAND=self_test"); } }
-                            ModernButton { label: "Reset Alarm"; variant: "secondary"; enabled: !root.is-printing; pad-x: 12px; pad-y: 6px; clicked => { root.bltouch-pin-down = false; root.send-gcode("BLTOUCH_DEBUG COMMAND=reset"); } }
+                            ModernButton { label: "Pin Down"; variant: "primary"; enabled: !root.is-printing; pad-x: 11px; pad-y: 6px; clicked => { root.bltouch-pin-down = true; root.send-gcode("BLTOUCH_DEBUG COMMAND=pin_down"); } }
+                            ModernButton { label: "Pin Up"; variant: "secondary"; enabled: !root.is-printing; pad-x: 11px; pad-y: 6px; clicked => { root.bltouch-pin-down = false; root.send-gcode("BLTOUCH_DEBUG COMMAND=pin_up"); } }
+                            ModernButton { label: "Touch Mode"; variant: "secondary"; enabled: !root.is-printing; pad-x: 11px; pad-y: 6px; clicked => { root.send-gcode("BLTOUCH_DEBUG COMMAND=touch_mode"); } }
+                            ModernButton { label: "Self Test"; variant: "tinted"; tint: Theme.accent; enabled: !root.is-printing; pad-x: 11px; pad-y: 6px; clicked => { root.send-gcode("BLTOUCH_DEBUG COMMAND=self_test"); } }
+                            ModernButton { label: "Reset Alarm"; variant: "secondary"; enabled: !root.is-printing; pad-x: 11px; pad-y: 6px; clicked => { root.bltouch-pin-down = false; root.send-gcode("BLTOUCH_DEBUG COMMAND=reset"); } }
                             Rectangle { horizontal-stretch: 1; }
                         }
                     }

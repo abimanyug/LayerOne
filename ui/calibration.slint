@@ -133,12 +133,20 @@ export component CalibrationPageView inherits ScrollView {
     in property <int> probe-cal-target-step: 0;
     in property <bool> probe-drift-active: false;
     in property <bool> probe-drive-done: false;
+    in property <bool> load-cell-calibrated: true;
 
-    // Z-Tilt, QGL & Shake&Tune
+    // Z-Tilt, QGL, Resonance & Shake&Tune
     in property <bool> has-z-tilt: false;
     in property <bool> z-tilt-applied: false;
     in property <bool> has-qgl: false;
     in property <bool> qgl-applied: false;
+    in property <bool> has-screws-tilt: false;
+    in property <bool> screws-tilt-error: false;
+    in property <bool> has-bed-screws: false;
+    in property <bool> bed-screws-active: false;
+    in property <string> bed-screws-info: "";
+    in property <bool> has-axis-twist: false;
+    in property <bool> has-resonance-tester: false;
     in property <bool> has-shaketune: false;
     in property <bool> is-printing: false;
 
@@ -158,6 +166,7 @@ export component CalibrationPageView inherits ScrollView {
     callback request-save-config();
     callback clear-probe-accuracy();
     callback probe-cal-action(string);
+    callback mesh-action(string, string); // (action: calibrate|scan|rapid_scan|load|save, name)
     callback hm-set-mode(bool);           // true = 3D, false = 2D
     callback hm-preset-camera(string);    // "iso" | "front" | "side"
     callback hm-toggle-wireframe();
@@ -480,7 +489,7 @@ export component CalibrationPageView inherits ScrollView {
                                     variant: "secondary";
                                     enabled: !root.is-printing;
                                     pad-x: 12px; pad-y: 7px;
-                                    clicked => { root.send-gcode("BED_MESH_PROFILE LOAD=" + prof); }
+                                    clicked => { root.mesh-action("load", prof); }
                                 }
                             }
                         }
@@ -498,35 +507,34 @@ export component CalibrationPageView inherits ScrollView {
                             font-sz: 11px;
                         }
                         HorizontalLayout {
-                            spacing: 6px;
+                            spacing: 5px;
                             ModernButton {
                                 horizontal-stretch: 1;
                                 label: mesh-name-input != "" ? ("Calibrate: " + mesh-name-input) : "Calibrate Mesh";
                                 variant: "primary";
                                 enabled: !root.is-printing;
                                 pad-y: 7px;
-                                clicked => {
-                                    if root.mesh-name-input != "" {
-                                        root.send-gcode("BED_MESH_CALIBRATE PROFILE=" + root.mesh-name-input);
-                                    } else {
-                                        root.send-gcode("BED_MESH_CALIBRATE");
-                                    }
-                                }
+                                clicked => { root.mesh-action("calibrate", root.mesh-name-input); }
                             }
-                            if probe-supports-rapid-scan: ModernButton {
-                                horizontal-stretch: 0;
-                                label: "Rapid Scan";
+                        }
+                        if probe-supports-rapid-scan: HorizontalLayout {
+                            spacing: 5px;
+                            ModernButton {
+                                horizontal-stretch: 1;
+                                label: "Eddy Scan";
                                 variant: "tinted";
                                 tint: Theme.accent;
                                 enabled: !root.is-printing;
-                                pad-x: 9px; pad-y: 7px; font-sz: 11px;
-                                clicked => {
-                                    if root.mesh-name-input != "" {
-                                        root.send-gcode("BED_MESH_CALIBRATE METHOD=rapid_scan PROFILE=" + root.mesh-name-input);
-                                    } else {
-                                        root.send-gcode("BED_MESH_CALIBRATE METHOD=rapid_scan");
-                                    }
-                                }
+                                pad-x: 6px; pad-y: 6px; font-sz: 10.5px;
+                                clicked => { root.mesh-action("scan", root.mesh-name-input); }
+                            }
+                            ModernButton {
+                                horizontal-stretch: 1;
+                                label: "Rapid Scan";
+                                variant: "secondary";
+                                enabled: !root.is-printing;
+                                pad-x: 6px; pad-y: 6px; font-sz: 10.5px;
+                                clicked => { root.mesh-action("rapid_scan", root.mesh-name-input); }
                             }
                         }
                         HorizontalLayout {
@@ -538,9 +546,7 @@ export component CalibrationPageView inherits ScrollView {
                                 tint: Theme.positive;
                                 enabled: !root.is-printing && root.has-mesh;
                                 pad-y: 6px; font-sz: 11px;
-                                clicked => {
-                                    root.send-gcode("BED_MESH_PROFILE SAVE=" + (root.mesh-name-input != "" ? root.mesh-name-input : "default"));
-                                }
+                                clicked => { root.mesh-action("save", root.mesh-name-input != "" ? root.mesh-name-input : "default"); }
                             }
                             ModernButton {
                                 horizontal-stretch: 1;
@@ -595,7 +601,7 @@ export component CalibrationPageView inherits ScrollView {
                                             enabled: !root.is-printing;
                                             pad-y: 5px;
                                             font-sz: 11.5px;
-                                            clicked => { root.send-gcode("BED_MESH_PROFILE LOAD=" + prof); }
+                                            clicked => { root.mesh-action("load", prof); }
                                         }
                                         ModernButton {
                                             label: "×";
@@ -648,8 +654,8 @@ export component CalibrationPageView inherits ScrollView {
         HorizontalLayout {
             spacing: 14px;
 
-            // Visual Screws Tilt Helper
-            SurfaceCard {
+            // Visual Screws Tilt Helper (shown when [screws_tilt_adjust] is configured)
+            if has-screws-tilt: SurfaceCard {
                 horizontal-stretch: 1;
                 min-width: 0px;
                 preferred-width: 0px;
@@ -662,7 +668,14 @@ export component CalibrationPageView inherits ScrollView {
                         HorizontalLayout {
                             spacing: 8px;
                             SectionTitle { text: "SCREWS TILT CALCULATE"; vertical-alignment: center; }
-                            if screws-tilt.length > 0: StatusPill {
+                            if screws-tilt-error: StatusPill {
+                                horizontal-stretch: 0;
+                                height: 22px;
+                                label: "MAX DEV EXCEEDED";
+                                tint: Theme.danger;
+                                y: (parent.height - self.height) / 2;
+                            }
+                            if !screws-tilt-error && screws-tilt.length > 0: StatusPill {
                                 horizontal-stretch: 0;
                                 height: 22px;
                                 label: screws-tilt-leveled ? "✓ BED LEVEL" : "ADJUST NEEDED";
@@ -926,22 +939,81 @@ export component CalibrationPageView inherits ScrollView {
             probe-cal-target-step: root.probe-cal-target-step;
             probe-drift-active: root.probe-drift-active;
             probe-drive-done: root.probe-drive-done;
+            load-cell-calibrated: root.load-cell-calibrated;
             send-gcode(s) => { root.send-gcode(s); }
             request-save-config => { root.request-save-config(); }
             clear-accuracy => { root.clear-probe-accuracy(); }
             probe-cal-action(a) => { root.probe-cal-action(a); }
         }
 
-        // 4. Shake&Tune / Input Shaper (when installed)
-        if has-shaketune: SurfaceCard {
+        // 4. Manual Bed Screws ([bed_screws]) & Axis Twist Compensation ([axis_twist_compensation])
+        if has-bed-screws || has-axis-twist: HorizontalLayout {
+            spacing: 14px;
+
+            if has-bed-screws: SurfaceCard {
+                horizontal-stretch: 1;
+                min-width: 0px;
+                preferred-width: 0px;
+                VerticalLayout {
+                    padding: 14px;
+                    spacing: 8px;
+                    HorizontalLayout {
+                        spacing: 8px;
+                        SectionTitle { text: "MANUAL BED SCREWS"; vertical-alignment: center; }
+                        if bed-screws-active: StatusPill { horizontal-stretch: 0; height: 22px; label: "ACTIVE"; tint: Theme.warning; y: (parent.height - self.height) / 2; }
+                        Rectangle { horizontal-stretch: 1; }
+                        if !bed-screws-active: ModernButton { label: "Start Bed Screws Adjust"; variant: "tinted"; tint: Theme.accent; enabled: !root.is-printing; pad-y: 5px; clicked => { root.send-gcode("BED_SCREWS_ADJUST"); } }
+                    }
+                    if bed-screws-active: Text {
+                        text: bed-screws-info != "" ? bed-screws-info : "Adjust the current screw with paper test, then click Accept or Adjusted.";
+                        font-size: 11.5px; color: Theme.text-muted; wrap: word-wrap;
+                    }
+                    if bed-screws-active: HorizontalLayout {
+                        spacing: 6px;
+                        ModernButton { label: "Accept"; variant: "primary"; enabled: !root.is-printing; pad-x: 12px; pad-y: 5px; clicked => { root.send-gcode("ACCEPT"); } }
+                        ModernButton { label: "Adjusted"; variant: "tinted"; tint: Theme.warning; enabled: !root.is-printing; pad-x: 12px; pad-y: 5px; clicked => { root.send-gcode("ADJUSTED"); } }
+                        ModernButton { label: "Abort"; variant: "danger"; enabled: !root.is-printing; pad-x: 10px; pad-y: 5px; clicked => { root.send-gcode("ABORT"); } }
+                        Rectangle { horizontal-stretch: 1; }
+                    }
+                }
+            }
+
+            if has-axis-twist: SurfaceCard {
+                horizontal-stretch: 1;
+                min-width: 0px;
+                preferred-width: 0px;
+                VerticalLayout {
+                    padding: 14px;
+                    spacing: 8px;
+                    HorizontalLayout {
+                        spacing: 8px;
+                        SectionTitle { text: "AXIS TWIST COMPENSATION"; vertical-alignment: center; }
+                        Rectangle { horizontal-stretch: 1; }
+                        ModernButton { label: "Calibrate X Twist"; variant: "tinted"; tint: Theme.accent; enabled: !root.is-printing; pad-x: 10px; pad-y: 5px; clicked => { root.send-gcode("AXIS_TWIST_COMPENSATION_CALIBRATE AXIS=X"); } }
+                        ModernButton { label: "Calibrate Y Twist"; variant: "secondary"; enabled: !root.is-printing; pad-x: 10px; pad-y: 5px; clicked => { root.send-gcode("AXIS_TWIST_COMPENSATION_CALIBRATE AXIS=Y"); } }
+                    }
+                    Text {
+                        text: "Compensates X/Y extrusion twist across the bed using Klipper's manual paper test (Save Config after completion).";
+                        font-size: 11px; color: Theme.text-muted; wrap: word-wrap;
+                    }
+                }
+            }
+        }
+
+        // 5. Shake&Tune / Stock Klipper Input Shaper (when installed)
+        if has-shaketune || has-resonance-tester: SurfaceCard {
             HorizontalLayout {
                 padding: 14px;
                 spacing: 8px;
-                SectionTitle { text: "SHAKE&TUNE · INPUT SHAPER"; vertical-alignment: center; }
+                SectionTitle { text: has-shaketune ? "SHAKE&TUNE · INPUT SHAPER" : "KLIPPER INPUT SHAPER · RESONANCE"; vertical-alignment: center; }
                 Rectangle { horizontal-stretch: 1; }
-                ModernButton { label: "Axes Shaper"; variant: "secondary"; enabled: !root.is-printing; pad-y: 6px; clicked => { root.send-gcode("AXES_SHAPER_CALIBRATION"); } }
-                ModernButton { label: "Compare Belts"; variant: "secondary"; enabled: !root.is-printing; pad-y: 6px; clicked => { root.send-gcode("COMPARE_BELTS_RESPONSES"); } }
-                ModernButton { label: "Vibrations Profile"; variant: "secondary"; enabled: !root.is-printing; pad-y: 6px; clicked => { root.send-gcode("CREATE_VIBRATIONS_PROFILE"); } }
+                if has-shaketune: ModernButton { label: "Axes Shaper"; variant: "secondary"; enabled: !root.is-printing; pad-y: 6px; clicked => { root.send-gcode("AXES_SHAPER_CALIBRATION"); } }
+                if has-shaketune: ModernButton { label: "Compare Belts"; variant: "secondary"; enabled: !root.is-printing; pad-y: 6px; clicked => { root.send-gcode("COMPARE_BELTS_RESPONSES"); } }
+                if has-shaketune: ModernButton { label: "Vibrations Profile"; variant: "secondary"; enabled: !root.is-printing; pad-y: 6px; clicked => { root.send-gcode("CREATE_VIBRATIONS_PROFILE"); } }
+                if !has-shaketune && has-resonance-tester: ModernButton { label: "Measure Noise"; variant: "secondary"; enabled: !root.is-printing; pad-y: 6px; clicked => { root.send-gcode("MEASURE_AXES_NOISE"); } }
+                if !has-shaketune && has-resonance-tester: ModernButton { label: "Shaper Calibrate"; variant: "primary"; enabled: !root.is-printing; pad-y: 6px; clicked => { root.send-gcode("SHAPER_CALIBRATE"); } }
+                if !has-shaketune && has-resonance-tester: ModernButton { label: "Test X"; variant: "secondary"; enabled: !root.is-printing; pad-y: 6px; clicked => { root.send-gcode("TEST_RESONANCES AXIS=X"); } }
+                if !has-shaketune && has-resonance-tester: ModernButton { label: "Test Y"; variant: "secondary"; enabled: !root.is-printing; pad-y: 6px; clicked => { root.send-gcode("TEST_RESONANCES AXIS=Y"); } }
             }
         }
     }

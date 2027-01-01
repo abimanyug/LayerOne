@@ -736,8 +736,20 @@ pub struct PrinterState {
     pub z_tilt_applied: bool,
     pub has_qgl: bool,
     pub qgl_applied: bool,
+    pub has_screws_tilt: bool,
+    pub has_bed_screws: bool,
+    pub bed_screws_active: bool,
+    pub bed_screws_state: String,
+    pub bed_screws_current: String,
+    pub has_axis_twist: bool,
+    pub has_firmware_retraction: bool,
+    pub has_resonance_tester: bool,
     pub has_sb_leds: bool,
     pub has_shaketune: bool,
+    pub filament_diameter: f32,
+    pub print_stats_message: String,
+    pub config_warnings: Vec<String>,
+    pub load_cell_calibrated: bool,
     pub pin_configs: std::collections::HashMap<String, (bool, f32)>, // lower name -> (is_pwm, scale)
     pub screw_names: std::collections::HashMap<String, String>,      // screw1 -> friendly name
     pub rename_existing_macros: std::collections::HashSet<String>,   // lowercase macro names
@@ -747,6 +759,9 @@ pub struct PrinterState {
     pub z_offset: f32,
     pub max_velocity: f32,
     pub max_accel: f32,
+    pub cfg_max_velocity: f32,
+    pub cfg_max_accel: f32,
+    pub minimum_cruise_ratio: f32,
     pub square_corner_velocity: f32,
     pub live_velocity: f32,
     pub live_extruder_velocity: f32,
@@ -864,8 +879,20 @@ impl Default for PrinterState {
             z_tilt_applied: false,
             has_qgl: false,
             qgl_applied: false,
+            has_screws_tilt: false,
+            has_bed_screws: false,
+            bed_screws_active: false,
+            bed_screws_state: String::new(),
+            bed_screws_current: String::new(),
+            has_axis_twist: false,
+            has_firmware_retraction: false,
+            has_resonance_tester: false,
             has_sb_leds: false,
             has_shaketune: false,
+            filament_diameter: 1.75,
+            print_stats_message: String::new(),
+            config_warnings: Vec::new(),
+            load_cell_calibrated: true,
             pin_configs: std::collections::HashMap::new(),
             screw_names: std::collections::HashMap::new(),
             rename_existing_macros: std::collections::HashSet::new(),
@@ -875,6 +902,9 @@ impl Default for PrinterState {
             z_offset: 0.0,
             max_velocity: 300.0,
             max_accel: 3000.0,
+            cfg_max_velocity: 500.0,
+            cfg_max_accel: 15000.0,
+            minimum_cruise_ratio: 0.5,
             square_corner_velocity: 5.0,
             live_velocity: 0.0,
             live_extruder_velocity: 0.0,
@@ -959,8 +989,30 @@ impl PrinterState {
         self.z_tilt_applied = false;
         self.has_qgl = false;
         self.qgl_applied = false;
+        self.has_screws_tilt = false;
+        self.has_bed_screws = false;
+        self.bed_screws_active = false;
+        self.bed_screws_state.clear();
+        self.bed_screws_current.clear();
+        self.has_axis_twist = false;
+        self.has_firmware_retraction = false;
+        self.has_resonance_tester = false;
         self.has_sb_leds = false;
         self.has_shaketune = false;
+        self.filament_diameter = 1.75;
+        self.print_stats_message.clear();
+        self.config_warnings.clear();
+        self.load_cell_calibrated = true;
+        self.max_velocity = 300.0;
+        self.max_accel = 3000.0;
+        self.cfg_max_velocity = 500.0;
+        self.cfg_max_accel = 15000.0;
+        self.minimum_cruise_ratio = 0.5;
+        self.square_corner_velocity = 5.0;
+        self.pressure_advance = 0.0;
+        self.retract_length = 0.6;
+        self.retract_speed = 40.0;
+        self.max_extrude_only_distance = 50.0;
         self.can_extrude = false;
         self.homed_axes.clear();
         self.steppers_enabled = false;

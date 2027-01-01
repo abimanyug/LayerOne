@@ -433,4 +433,11 @@ mod tests {
         assert!(mmu.sensors.iter().any(|(n, s)| n == "mmu_gate" && *s == Some(true)));
         assert!(mmu.sensors.iter().any(|(n, s)| n == "mmu_pre_gate" && s.is_none()));
     }
+
+    #[test]
+    fn quotes_klipper_params_with_spaces_only() {
+        assert_eq!(app::quote_klipper_param("default"), "default");
+        assert_eq!(app::quote_klipper_param("PLA 60C"), "\"PLA 60C\"");
+        assert_eq!(app::quote_klipper_param("bad\"name"), "badname");
+    }
 }

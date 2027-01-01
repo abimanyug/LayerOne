@@ -624,8 +624,12 @@ export component MacrosPageView inherits ScrollView {
     in-out property <float> flow-pct: 100.0;
     in-out property <float> max-velocity: 300.0;
     in-out property <float> max-accel: 3000.0;
+    in property <float> cfg-max-velocity: 500.0;
+    in property <float> cfg-max-accel: 15000.0;
+    in-out property <float> minimum-cruise-ratio: 0.5;
     in-out property <float> scv: 5.0;
     in-out property <float> pressure-advance: 0.04;
+    in property <bool> has-firmware-retraction: false;
     in-out property <float> retract-length: 0.6;
     in-out property <float> retract-speed: 40.0;
 
@@ -637,9 +641,10 @@ export component MacrosPageView inherits ScrollView {
     callback set-power(string, bool);
     callback set-output-pin(string, float);
     callback set-extra-fan(string, float);
-    callback set-limits(float, float, float);
+    callback set-velocity-limit(string, float); // ("vel"|"accel"|"cruise"|"scv", val)
     callback set-pa(float);
     callback set-retraction(float, float);
+    callback pid-calibrate(string, float); // ("extruder"|"heater_bed", target)
     callback set-filament-sensor(string, bool);
     callback macro-search-changed(string);
 
@@ -743,9 +748,9 @@ export component MacrosPageView inherits ScrollView {
                                 }
                                 ModernSlider {
                                     value <=> root.max-velocity;
-                                    minimum: 50; maximum: 800; step: 10;
+                                    minimum: 50; maximum: max(300, root.cfg-max-velocity); step: 10;
                                     tint: Theme.accent;
-                                    released(v) => { root.set-limits(v, root.max-accel, root.scv); }
+                                    released(v) => { root.set-velocity-limit("vel", v); }
                                 }
                             }
                             VerticalLayout {
@@ -757,9 +762,23 @@ export component MacrosPageView inherits ScrollView {
                                 }
                                 ModernSlider {
                                     value <=> root.max-accel;
-                                    minimum: 500; maximum: 15000; step: 250;
+                                    minimum: 500; maximum: max(5000, root.cfg-max-accel); step: 250;
                                     tint: Theme.accent;
-                                    released(v) => { root.set-limits(root.max-velocity, v, root.scv); }
+                                    released(v) => { root.set-velocity-limit("accel", v); }
+                                }
+                            }
+                            VerticalLayout {
+                                horizontal-stretch: 1; spacing: 3px;
+                                HorizontalLayout {
+                                    alignment: space-between;
+                                    Text { text: "Cruise Ratio"; font-size: 11px; color: Theme.text-muted; }
+                                    Text { text: (Math.round(minimum-cruise-ratio * 100) / 100.0); font-size: 11.5px; font-weight: 700; color: Theme.accent; }
+                                }
+                                ModernSlider {
+                                    value <=> root.minimum-cruise-ratio;
+                                    minimum: 0.0; maximum: 1.0; step: 0.05;
+                                    tint: Theme.accent;
+                                    released(v) => { root.set-velocity-limit("cruise", v); }
                                 }
                             }
                             VerticalLayout {
@@ -767,13 +786,13 @@ export component MacrosPageView inherits ScrollView {
                                 HorizontalLayout {
                                     alignment: space-between;
                                     Text { text: "SCV"; font-size: 11px; color: Theme.text-muted; }
-                                    Text { text: Math.round(scv) + " mm/s"; font-size: 11.5px; font-weight: 700; color: Theme.accent; }
+                                    Text { text: (Math.round(scv * 10) / 10.0) + " mm/s"; font-size: 11.5px; font-weight: 700; color: Theme.accent; }
                                 }
                                 ModernSlider {
                                     value <=> root.scv;
-                                    minimum: 1; maximum: 20; step: 1;
+                                    minimum: 1.0; maximum: 25.0; step: 0.5;
                                     tint: Theme.accent;
-                                    released(v) => { root.set-limits(root.max-velocity, root.max-accel, v); }
+                                    released(v) => { root.set-velocity-limit("scv", v); }
                                 }
                             }
                         }
@@ -789,12 +808,12 @@ export component MacrosPageView inherits ScrollView {
                                 }
                                 ModernSlider {
                                     value <=> root.pressure-advance;
-                                    minimum: 0.0; maximum: 0.20; step: 0.005;
+                                    minimum: 0.0; maximum: 1.0; step: 0.005;
                                     tint: Theme.extruder;
                                     released(v) => { root.set-pa(v); }
                                 }
                             }
-                            VerticalLayout {
+                            if has-firmware-retraction: VerticalLayout {
                                 horizontal-stretch: 1; spacing: 3px;
                                 HorizontalLayout {
                                     alignment: space-between;
@@ -803,12 +822,12 @@ export component MacrosPageView inherits ScrollView {
                                 }
                                 ModernSlider {
                                     value <=> root.retract-length;
-                                    minimum: 0.0; maximum: 4.0; step: 0.1;
+                                    minimum: 0.0; maximum: 6.0; step: 0.1;
                                     tint: Theme.positive;
                                     released(v) => { root.set-retraction(v, root.retract-speed); }
                                 }
                             }
-                            VerticalLayout {
+                            if has-firmware-retraction: VerticalLayout {
                                 horizontal-stretch: 1; spacing: 3px;
                                 HorizontalLayout {
                                     alignment: space-between;
@@ -822,6 +841,26 @@ export component MacrosPageView inherits ScrollView {
                                     released(v) => { root.set-retraction(root.retract-length, v); }
                                 }
                             }
+                        }
+                    }
+                }
+
+                // PID Auto-Tuning (Klipper PID_CALIBRATE)
+                SurfaceCard {
+                    VerticalLayout {
+                        padding: 14px;
+                        spacing: 9px;
+                        HorizontalLayout {
+                            alignment: space-between;
+                            SectionTitle { text: "PID AUTO-TUNING"; vertical-alignment: center; }
+                            Text { text: "Save Config after tuning completes"; font-size: 10.5px; color: Theme.text-dim; vertical-alignment: center; }
+                        }
+                        HorizontalLayout {
+                            spacing: 7px;
+                            ModernButton { horizontal-stretch: 1; label: "Extruder 210°C"; variant: "tinted"; tint: Theme.extruder; enabled: !root.is-printing; pad-x: 8px; pad-y: 5px; font-sz: 11px; clicked => { root.pid-calibrate("extruder", 210); } }
+                            ModernButton { horizontal-stretch: 1; label: "Extruder 250°C"; variant: "tinted"; tint: Theme.extruder; enabled: !root.is-printing; pad-x: 8px; pad-y: 5px; font-sz: 11px; clicked => { root.pid-calibrate("extruder", 250); } }
+                            ModernButton { horizontal-stretch: 1; label: "Bed 60°C"; variant: "tinted"; tint: Theme.bed; enabled: !root.is-printing; pad-x: 8px; pad-y: 5px; font-sz: 11px; clicked => { root.pid-calibrate("heater_bed", 60); } }
+                            ModernButton { horizontal-stretch: 1; label: "Bed 100°C"; variant: "tinted"; tint: Theme.bed; enabled: !root.is-printing; pad-x: 8px; pad-y: 5px; font-sz: 11px; clicked => { root.pid-calibrate("heater_bed", 100); } }
                         }
                     }
                 }

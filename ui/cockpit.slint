@@ -45,7 +45,10 @@ export component CockpitView inherits Rectangle {
     in property <bool> z-tilt-applied: false;
     in property <bool> has-qgl: false;
     in property <bool> qgl-applied: false;
+    in property <bool> has-screws-tilt: false;
     in property <bool> has-shaketune: false;
+    in property <float> ext-max-temp: 300.0;
+    in property <float> bed-max-temp: 130.0;
     in property <bool> is-printing: false;
     in property <bool> print-active: false;
     property <bool> motion-locked: !root.connected || root.print-active;
@@ -643,7 +646,7 @@ export component CockpitView inherits Rectangle {
                                     pad-y: 6px;
                                     clicked => { root.send-gcode("QUAD_GANTRY_LEVEL"); }
                                 }
-                                ModernButton {
+                                if has-screws-tilt: ModernButton {
                                     horizontal-stretch: 1;
                                     label: "Screws Tilt";
                                     variant: "tinted";
@@ -1204,7 +1207,7 @@ export component CockpitView inherits Rectangle {
                                 label: "EXTRUDER";
                                 temp: root.ext-temp;
                                 target: root.ext-target;
-                                max-temp: 300.0;
+                                max-temp: root.ext-max-temp;
                                 temp-str: root.ext-temp-str;
                                 target-str: root.ext-target-str;
                                 power: root.ext-power;
@@ -1218,7 +1221,7 @@ export component CockpitView inherits Rectangle {
                                 label: "HEATED BED";
                                 temp: root.bed-temp;
                                 target: root.bed-target;
-                                max-temp: 130.0;
+                                max-temp: root.bed-max-temp;
                                 temp-str: root.bed-temp-str;
                                 target-str: root.bed-target-str;
                                 power: root.bed-power;
@@ -1251,7 +1254,8 @@ export component CockpitView inherits Rectangle {
                                         Rectangle {
                                             width: 6px; height: 6px; border-radius: 3px;
                                             y: (parent.height - self.height) / 2;
-                                            background: s.temp-val > 72.0 ? Theme.danger
+                                            background: s.has-target ? Theme.accent
+                                                : s.temp-val > 72.0 ? Theme.danger
                                                 : s.temp-val > 55.0 ? Theme.warning
                                                 : Theme.positive;
                                         }

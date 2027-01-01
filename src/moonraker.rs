@@ -1312,7 +1312,6 @@ async fn handle_ws_json<S>(
                     "display_status",
                     "extruder",
                     "heater_bed",
-                    "heaters",
                     "fan",
                     "toolhead",
                     "motion_report",
@@ -1326,11 +1325,17 @@ async fn handle_ws_json<S>(
                     "z_tilt_ng",
                     "quad_gantry_level",
                     "screws_tilt_adjust",
+                    "bed_screws",
+                    "axis_twist_compensation",
                     "bed_mesh",
                     "probe",
+                    "probe_accuracy",
+                    "load_cell_probe",
                     "manual_probe",
                     "exclude_object",
                     "firmware_retraction",
+                    "input_shaper",
+                    "resonance_tester",
                     "mmu",
                     "mmu_encoder",
                     "mmu_machine",
@@ -1343,14 +1348,13 @@ async fn handle_ws_json<S>(
                         || o.starts_with("temperature_fan ")
                         || o.starts_with("heater_generic ")
                         || o.starts_with("output_pin ")
+                        || o.starts_with("pwm_tool ")
+                        || o.starts_with("pwm_cycle_time ")
                         || o.starts_with("fan_generic ")
                         || o.starts_with("heater_fan ")
                         || o.starts_with("controller_fan ")
                         || o.starts_with("filament_switch_sensor ")
                         || o.starts_with("filament_motion_sensor ")
-                        || o.starts_with("neopixel ")
-                        || o.starts_with("led ")
-                        || o.starts_with("dotstar ")
                         || o.starts_with("mmu_encoder ")
                         || o.starts_with("mmu_buffer ")
                         || o.starts_with("mmu_extruder ")
@@ -2564,6 +2568,15 @@ mod tests {
         assert!(info.supports_rapid_scan);
         assert!(info.supports_tap);
         assert_eq!(info.tap_cmd, "PROBE_EDDY_CURRENT_TAP_CALIBRATE");
+    }
+
+    #[test]
+    fn detect_load_cell_probe_sets_kind_and_tap() {
+        let objs = vec![json!("load_cell_probe"), json!("manual_probe")];
+        let info = detect_probe_info(&objs);
+        assert!(info.present);
+        assert_eq!(info.kind, "load_cell");
+        assert!(info.supports_tap);
     }
 }
 
