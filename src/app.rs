@@ -984,7 +984,11 @@ impl Controller {
                     }
                 }
             };
-            win.set_connection_banner(msg.into());
+            let flat_msg: String = msg
+                .split_whitespace()
+                .collect::<Vec<_>>()
+                .join(" ");
+            win.set_connection_banner(flat_msg.into());
         }
 
         // Job strip
@@ -10000,7 +10004,7 @@ fn compute_heat_soak_status(
     bed_temp: f32,
     bed_target: f32,
 ) -> HeatSoakStatus {
-    if (bed_target - bed_temp) > 2.5 {
+    if (bed_target - bed_temp) > 1.0 {
         let pct = ((bed_temp / bed_target.max(1.0)) * 100.0).clamp(0.0, 99.0);
         return HeatSoakStatus {
             label: format!("HEATING {pct:.0}%"),

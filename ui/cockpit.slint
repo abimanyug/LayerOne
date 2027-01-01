@@ -272,6 +272,7 @@ export component CockpitView inherits Rectangle {
         if show-connection-banner: Rectangle {
             height: 38px;
             border-radius: 10px;
+            clip: true;
             property <color> bar-tint: root.connected ? Theme.warning : Theme.danger;
             background: bar-tint.with-alpha(0.11);
             border-width: 1px;
@@ -1220,7 +1221,8 @@ export component CockpitView inherits Rectangle {
 
                 // Edge-to-edge Camera Monitor with responsive framing & Floating HUD
                 SurfaceCard {
-                    height: clamp(root.height * 0.40, 220px, 315px);
+                    property <bool> has-alert-banner: root.show-connection-banner || root.mmu-paused || root.mmu-locked;
+                    height: clamp(root.height * 0.40 - (has-alert-banner ? 38px : 0px), 210px, has-alert-banner ? 275px : 315px);
                     clip: true;
 
                     // Full-bleed video + Warp Wiper / Onion-Skin Ghost / 2.5× Optical Loupe
