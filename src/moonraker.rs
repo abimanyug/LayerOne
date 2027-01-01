@@ -2,7 +2,7 @@
 
 use crate::state::{
     ConfigFile, ConnectionState, ConsoleKind, GcodeFile, HistoryJob, HistoryTotals, HostStats,
-    PowerDevice, ProbeInfo, QueuedJob, UpdateComponent,
+    PowerDevice, ProbeInfo, QueuedJob, UpdateComponent, WebcamInfo,
 };
 use chrono::TimeZone;
 use futures_util::{SinkExt, StreamExt};
@@ -81,7 +81,10 @@ pub enum MoonrakerEvent {
         ext_target: Vec<f32>,
         bed: Vec<f32>,
         bed_target: Vec<f32>,
+        chamber_key: String,
+        chamber: Vec<f32>,
     },
+    GcodeHelpLoaded(Vec<(String, String)>),
     ConsoleLine {
         kind: ConsoleKind,
         text: String,
@@ -111,14 +114,7 @@ pub enum MoonrakerEvent {
         layer_height: Option<f32>,
         thumbnail: Option<Vec<u8>>,
     },
-    WebcamDiscovered {
-        name: String,
-        stream_url: String,
-        snapshot_url: String,
-        flip_h: bool,
-        flip_v: bool,
-        rotation: u16,
-    },
+    WebcamsDiscovered(Vec<WebcamInfo>),
     HistoryUpdated {
         jobs: Vec<HistoryJob>,
         totals: HistoryTotals,
@@ -1024,7 +1020,7 @@ async fn handle_ws_json<S>(
                     state: "ready".into(),
                     message: "Printer is ready".into(),
                 });
-                for m in ["printer.info", "printer.objects.list"] {
+                for m in ["printer.info", "printer.objects.list", "printer.gcode.help"] {
                     let id = *rpc_id;
                     *rpc_id += 1;
                     pending.insert(id, m.into());
@@ -1295,11 +1291,23 @@ async fn handle_ws_json<S>(
             *klippy_ready = state == "ready";
             let _ = evt_tx.send(MoonrakerEvent::KlippyInfo { state, message });
             if became_ready {
-                let id = *rpc_id;
-                *rpc_id += 1;
-                pending.insert(id, "printer.objects.list".into());
-                let msg = json!({"jsonrpc": "2.0", "method": "printer.objects.list", "id": id});
-                let _ = ws_write.send(WsMessage::Text(msg.to_string())).await;
+                for m in ["printer.objects.list", "printer.gcode.help"] {
+                    let id = *rpc_id;
+                    *rpc_id += 1;
+                    pending.insert(id, m.into());
+                    let msg = json!({"jsonrpc": "2.0", "method": m, "id": id});
+                    let _ = ws_write.send(WsMessage::Text(msg.to_string())).await;
+                }
+            }
+        }
+        "printer.gcode.help" => {
+            if let Some(map) = result.as_object() {
+                let mut entries: Vec<(String, String)> = map
+                    .iter()
+                    .filter_map(|(k, v)| Some((k.clone(), v.as_str()?.to_string())))
+                    .collect();
+                entries.sort_by(|a, b| a.0.cmp(&b.0));
+                let _ = evt_tx.send(MoonrakerEvent::GcodeHelpLoaded(entries));
             }
         }
         "printer.objects.list" => {
@@ -1665,7 +1673,7 @@ async fn fetch_temp_store(
     api_key: &str,
     evt_tx: &mpsc::UnboundedSender<MoonrakerEvent>,
 ) {
-    let url = format!("{base_url}/server/temperature_store?include_monitors=false");
+    let url = format!("{base_url}/server/temperature_store?include_monitors=true");
     let Some(data) = http_get_json(http, &url, api_key).await else {
         return;
     };
@@ -1692,12 +1700,33 @@ async fn fetch_temp_store(
     let ext_target = extract("extruder", "targets");
     let bed = extract("heater_bed", "temperatures");
     let bed_target = extract("heater_bed", "targets");
-    if !ext.is_empty() || !bed.is_empty() {
+    let chamber_key = res
+        .as_object()
+        .and_then(|m| {
+            m.keys()
+                .find(|k| {
+                    let kl = k.to_lowercase();
+                    (kl.starts_with("heater_generic ")
+                        || kl.starts_with("temperature_fan ")
+                        || kl.starts_with("temperature_sensor "))
+                        && (kl.contains("chamber") || kl.contains("enclosure"))
+                })
+                .cloned()
+        })
+        .unwrap_or_default();
+    let chamber = if !chamber_key.is_empty() {
+        extract(&chamber_key, "temperatures")
+    } else {
+        Vec::new()
+    };
+    if !ext.is_empty() || !bed.is_empty() || !chamber.is_empty() {
         let _ = evt_tx.send(MoonrakerEvent::TempHistory {
             ext,
             ext_target,
             bed,
             bed_target,
+            chamber_key,
+            chamber,
         });
     }
 }
@@ -2155,14 +2184,14 @@ async fn fetch_webcams(
         } else {
             String::new()
         };
-        let _ = evt_tx.send(MoonrakerEvent::WebcamDiscovered {
+        let _ = evt_tx.send(MoonrakerEvent::WebcamsDiscovered(vec![WebcamInfo {
             name: "Custom Camera".into(),
             stream_url: resolved,
             snapshot_url: snap,
             flip_h: false,
             flip_v: false,
             rotation: 0,
-        });
+        }]));
         return;
     }
 
@@ -2173,59 +2202,62 @@ async fn fetch_webcams(
             .and_then(|r| r.get("webcams"))
             .and_then(|v| v.as_array())
         {
-            if let Some(cam) = cams
+            let discovered: Vec<WebcamInfo> = cams
                 .iter()
-                .find(|c| c.get("enabled").and_then(|v| v.as_bool()).unwrap_or(true))
-                .or_else(|| cams.first())
-            {
-                let name = cam
-                    .get("name")
-                    .and_then(|v| v.as_str())
-                    .unwrap_or("Printer Camera")
-                    .to_string();
-                let stream = resolve_cam_url(
-                    base_url,
-                    cam.get("stream_url").and_then(|v| v.as_str()).unwrap_or(""),
-                );
-                let snap = resolve_cam_url(
-                    base_url,
-                    cam.get("snapshot_url")
+                .filter(|c| c.get("enabled").and_then(|v| v.as_bool()).unwrap_or(true))
+                .map(|cam| {
+                    let name = cam
+                        .get("name")
                         .and_then(|v| v.as_str())
-                        .unwrap_or(""),
-                );
-                let flip_h = cam
-                    .get("flip_horizontal")
-                    .and_then(|v| v.as_bool())
-                    .unwrap_or(false);
-                let flip_v = cam
-                    .get("flip_vertical")
-                    .and_then(|v| v.as_bool())
-                    .unwrap_or(false);
-                let rotation = cam
-                    .get("rotation")
-                    .and_then(|v| v.as_u64())
-                    .unwrap_or(0) as u16;
-                let _ = evt_tx.send(MoonrakerEvent::WebcamDiscovered {
-                    name,
-                    stream_url: stream,
-                    snapshot_url: snap,
-                    flip_h,
-                    flip_v,
-                    rotation,
-                });
+                        .unwrap_or("Printer Camera")
+                        .to_string();
+                    let stream = resolve_cam_url(
+                        base_url,
+                        cam.get("stream_url").and_then(|v| v.as_str()).unwrap_or(""),
+                    );
+                    let snap = resolve_cam_url(
+                        base_url,
+                        cam.get("snapshot_url")
+                            .and_then(|v| v.as_str())
+                            .unwrap_or(""),
+                    );
+                    let flip_h = cam
+                        .get("flip_horizontal")
+                        .and_then(|v| v.as_bool())
+                        .unwrap_or(false);
+                    let flip_v = cam
+                        .get("flip_vertical")
+                        .and_then(|v| v.as_bool())
+                        .unwrap_or(false);
+                    let rotation = cam
+                        .get("rotation")
+                        .and_then(|v| v.as_u64())
+                        .unwrap_or(0) as u16;
+                    WebcamInfo {
+                        name,
+                        stream_url: stream,
+                        snapshot_url: snap,
+                        flip_h,
+                        flip_v,
+                        rotation,
+                    }
+                })
+                .collect();
+            if !discovered.is_empty() {
+                let _ = evt_tx.send(MoonrakerEvent::WebcamsDiscovered(discovered));
                 return;
             }
         }
     }
 
-    let _ = evt_tx.send(MoonrakerEvent::WebcamDiscovered {
+    let _ = evt_tx.send(MoonrakerEvent::WebcamsDiscovered(vec![WebcamInfo {
         name: "Printer Camera".into(),
         stream_url: format!("{base_url}/webcam/?action=stream"),
         snapshot_url: format!("{base_url}/webcam/?action=snapshot"),
         flip_h: false,
         flip_v: false,
         rotation: 0,
-    });
+    }]));
 }
 
 async fn upload_gcode(

@@ -377,3 +377,70 @@ pub fn decode_rgb8_buffer(
         &raw, width, height,
     ))
 }
+
+/// Fetches a full native-resolution snapshot from `snapshot_url`, applies flip/rotation,
+/// and writes a PNG to `dest_path`. Falls back to `fallback_rgb` if `snapshot_url` fails.
+pub async fn save_native_snapshot(
+    snapshot_url: String,
+    transform: CameraTransform,
+    fallback_rgb: Option<SharedPixelBuffer<Rgb8Pixel>>,
+    dest_path: std::path::PathBuf,
+) -> Result<(), String> {
+    if !snapshot_url.is_empty() {
+        let client = reqwest::Client::builder()
+            .connect_timeout(Duration::from_secs(5))
+            .build()
+            .unwrap_or_default();
+        if let Ok(Ok(resp)) =
+            tokio::time::timeout(Duration::from_secs(8), client.get(&snapshot_url).send()).await
+        {
+            if resp.status().is_success() {
+                if let Ok(Ok(bytes)) =
+                    tokio::time::timeout(Duration::from_secs(8), resp.bytes()).await
+                {
+                    let raw = bytes.to_vec();
+                    let dest = dest_path.clone();
+                    let res = tokio::task::spawn_blocking(move || -> Result<(), String> {
+                        let mut img = image::load_from_memory(&raw)
+                            .map_err(|e| format!("Decode failed: {e}"))?;
+                        if transform.flip_h {
+                            img = img.fliph();
+                        }
+                        if transform.flip_v {
+                            img = img.flipv();
+                        }
+                        img = match transform.rotation % 360 {
+                            90 => img.rotate90(),
+                            180 => img.rotate180(),
+                            270 => img.rotate270(),
+                            _ => img,
+                        };
+                        img.save_with_format(&dest, image::ImageFormat::Png)
+                            .map_err(|e| format!("Write PNG failed: {e}"))
+                    })
+                    .await
+                    .map_err(|e| e.to_string())?;
+                    if res.is_ok() {
+                        return Ok(());
+                    }
+                }
+            }
+        }
+    }
+
+    if let Some(fb) = fallback_rgb {
+        let w = fb.width();
+        let h = fb.height();
+        let raw = fb.as_bytes().to_vec();
+        tokio::task::spawn_blocking(move || -> Result<(), String> {
+            let img = image::RgbImage::from_raw(w, h, raw)
+                .ok_or_else(|| "Invalid preview frame buffer".to_string())?;
+            img.save_with_format(&dest_path, image::ImageFormat::Png)
+                .map_err(|e| format!("Write PNG failed: {e}"))
+        })
+        .await
+        .map_err(|e| e.to_string())?
+    } else {
+        Err("No camera frame available to save".to_string())
+    }
+}

@@ -162,6 +162,8 @@ export component CalibrationPageView inherits ScrollView {
     callback send-gcode(string);
     callback run-screws-tilt();
     callback request-exclude-object(string);
+    callback exclude-map-hover(float, float);
+    callback exclude-map-click(float, float);
     callback request-remove-mesh(string);
     callback request-save-config();
     callback clear-probe-accuracy();
@@ -853,14 +855,29 @@ export component CalibrationPageView inherits ScrollView {
                     if exclude-objects.length > 0: HorizontalLayout {
                         spacing: 10px;
                         Well {
-                            width: 210px;
+                            width: 160px;
                             height: 160px;
                             clip: true;
                             Image {
                                 width: parent.width;
                                 height: parent.height;
                                 source: root.exclude-map-image;
-                                image-fit: fill;
+                                image-fit: contain;
+                            }
+                            TouchArea {
+                                mouse-cursor: pointer;
+                                pointer-event(ev) => {
+                                    if ev.kind == PointerEventKind.move && self.width > 1px && self.height > 1px {
+                                        root.exclude-map-hover(self.mouse-x / self.width, self.mouse-y / self.height);
+                                    } else if ev.kind == PointerEventKind.down && ev.button == PointerEventButton.left && self.width > 1px && self.height > 1px {
+                                        root.exclude-map-click(self.mouse-x / self.width, self.mouse-y / self.height);
+                                    }
+                                }
+                                changed has-hover => {
+                                    if !self.has-hover {
+                                        root.exclude-map-hover(-1.0, -1.0);
+                                    }
+                                }
                             }
                         }
                         ScrollView {

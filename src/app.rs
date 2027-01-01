@@ -1,12 +1,14 @@
 //! Slint application controller bridging Moonraker WebSocket/REST, Happy Hare v4 MMU,
 //! MJPEG camera, First-Boot Setup, and KDE Plasma 6 theme/tray/notifications.
 
-use crate::camera::{spawn_camera_stream, CameraStatus, CameraTransform};
+use crate::camera::{
+    save_native_snapshot, spawn_camera_stream, CameraStatus, CameraTransform,
+};
 use crate::chart::render_thermal_chart;
 use crate::config::{AppConfig, ColorScheme, PrinterProfile, ThemePreference};
 use crate::heightmap::{
-    map_2d_uv_to_bed_xy, render_colorbar, render_exclude_map, render_heightmap_interactive,
-    HeightmapOptions, HeightmapView,
+    hit_test_exclude_object, map_2d_uv_to_bed_xy, render_colorbar, render_exclude_map,
+    render_heightmap_interactive, HeightmapOptions, HeightmapView,
 };
 use crate::platform::{detect_system_theme, send_notification, SystemThemeInfo, TrayHandle};
 use crate::moonraker::{spawn_worker, MoonrakerCommand, MoonrakerEvent};
@@ -39,6 +41,7 @@ enum ConfirmAction {
     DiscardConfigAndOpen(String),
     RunMacro(String),
     SaveConfig,
+    PowerOffHot(String),
     HostReboot,
     HostShutdown,
 }
@@ -55,6 +58,7 @@ struct Controller {
     cam_task: Option<tokio::task::JoinHandle<()>>,
     cam_status: CameraStatus,
     cam_live: bool,
+    last_cam_rgb: Arc<std::sync::Mutex<Option<slint::SharedPixelBuffer<slint::Rgb8Pixel>>>>,
     editing_profile_id: Option<String>,
     files_search: String,
     files_sort_mode: i32,
@@ -73,7 +77,9 @@ struct Controller {
     macro_search: String,
     console_history: Vec<String>,
     console_hist_idx: Option<usize>,
+    console_filter: String,
     hide_temp_spam: bool,
+    exclude_hovered_name: Option<String>,
     last_gcode_store_ts: f64,
     gcode_store_hydrated: bool,
     ttg_draft: Vec<i32>,
@@ -242,6 +248,7 @@ impl Controller {
         let w_frame = win.as_weak();
         let w_status = win.as_weak();
         let ui_busy = Arc::new(AtomicBool::new(false));
+        let last_rgb = Arc::clone(&self.last_cam_rgb);
         let transform = CameraTransform {
             flip_h: self.state.webcam_flip_h,
             flip_v: self.state.webcam_flip_v,
@@ -252,6 +259,9 @@ impl Controller {
             self.state.webcam_snapshot_url.clone(),
             transform,
             move |buf, fps, mode| {
+                if let Ok(mut guard) = last_rgb.try_lock() {
+                    *guard = Some(buf.clone());
+                }
                 // Drop frame if UI thread hasn't consumed the previous one yet
                 if ui_busy.swap(true, Ordering::AcqRel) {
                     return;
@@ -691,28 +701,40 @@ impl Controller {
         if self.chart_dirty {
             let ext_vec: Vec<f32> = st.extruder_history.iter().copied().collect();
             let bed_vec: Vec<f32> = st.bed_history.iter().copied().collect();
+            let chm_vec: Vec<f32> = if st.has_chamber_sensor {
+                st.chamber_history.iter().copied().collect()
+            } else {
+                Vec::new()
+            };
             let (img, y_max) = render_thermal_chart(
                 &ext_vec,
                 st.extruder_target,
                 &bed_vec,
                 st.bed_target,
+                &chm_vec,
+                st.chamber_target,
                 dark,
             );
             win.set_chart_image(img);
+            win.set_has_chamber_curve(st.has_chamber_sensor && chm_vec.len() >= 2);
             win.set_chart_max_str(format!("{y_max:.0}°").into());
             win.set_chart_mid_str(format!("{:.0}°", y_max * 0.5).into());
             self.chart_dirty = false;
         }
 
-        // Console lines (last 60, optionally filtering Klipper temp-polling spam)
+        // Console lines (last 60, optionally filtering Klipper temp-polling spam & keyword filter)
+        let cfilter = self.console_filter.trim().to_lowercase();
         let lines: Vec<ConsoleLineItem> = st
             .console
             .iter()
             .filter(|l| {
-                if !self.hide_temp_spam {
-                    return true;
+                if self.hide_temp_spam && is_temp_spam_line(&l.text) {
+                    return false;
                 }
-                !is_temp_spam_line(&l.text)
+                if !cfilter.is_empty() && !l.text.to_lowercase().contains(&cfilter) {
+                    return false;
+                }
+                true
             })
             .rev()
             .take(60)
@@ -1014,6 +1036,23 @@ impl Controller {
             })
             .collect();
         set_model_if_changed(win.get_power_devices(), pdevs, |m| win.set_power_devices(m));
+
+        // Contextual Power On chips inside offline connection banner when Moonraker is up & Klippy is down
+        let offline_pdevs: Vec<SharedString> =
+            if st.connection.is_connected() && st.klippy_state != "ready" {
+                st.power_devices
+                    .iter()
+                    .filter(|d| d.status != "on")
+                    .take(3)
+                    .map(|d| d.device.clone().into())
+                    .collect()
+            } else {
+                Vec::new()
+            };
+        set_model_if_changed(win.get_offline_power_devices(), offline_pdevs, |m| {
+            win.set_offline_power_devices(m)
+        });
+        win.set_webcam_count(st.webcams.len().max(1) as i32);
 
         // Output Pins, Extra Fans & Live Machine Limits
         let pins: Vec<OutputPinItem> = st
@@ -1582,6 +1621,7 @@ impl Controller {
                     min_y,
                     bx,
                     by,
+                    self.exclude_hovered_name.as_deref(),
                     dark,
                 ));
             }
@@ -2035,6 +2075,8 @@ impl Controller {
                     ext_target,
                     bed,
                     bed_target,
+                    chamber_key,
+                    chamber,
                 } => {
                     if !ext.is_empty() {
                         self.state.extruder_history = VecDeque::from(ext);
@@ -2048,7 +2090,16 @@ impl Controller {
                     if !bed_target.is_empty() {
                         self.state.bed_target_history = VecDeque::from(bed_target);
                     }
+                    if !chamber_key.is_empty() && !chamber.is_empty() {
+                        self.state.chamber_sensor_key = chamber_key;
+                        self.state.has_chamber_sensor = true;
+                        self.state.chamber_temp = *chamber.last().unwrap_or(&0.0);
+                        self.state.chamber_history = VecDeque::from(chamber);
+                    }
                     self.chart_dirty = true;
+                }
+                MoonrakerEvent::GcodeHelpLoaded(entries) => {
+                    self.state.gcode_help = entries;
                 }
                 MoonrakerEvent::ConsoleLine { kind, text } => {
                     if let Some(entry) = parse_screws_tilt_line(&text) {
@@ -2255,24 +2306,25 @@ impl Controller {
                     self.state.thumbnail_bytes = thumbnail;
                     self.thumb_dirty = true;
                 }
-                MoonrakerEvent::WebcamDiscovered {
-                    name,
-                    stream_url,
-                    snapshot_url,
-                    flip_h,
-                    flip_v,
-                    rotation,
-                } => {
-                    let changed = self.state.webcam_stream_url != stream_url
-                        || self.state.webcam_flip_h != flip_h
-                        || self.state.webcam_flip_v != flip_v
-                        || self.state.webcam_rotation != rotation;
-                    self.state.webcam_name = name;
-                    self.state.webcam_stream_url = stream_url;
-                    self.state.webcam_snapshot_url = snapshot_url;
-                    self.state.webcam_flip_h = flip_h;
-                    self.state.webcam_flip_v = flip_v;
-                    self.state.webcam_rotation = rotation;
+                MoonrakerEvent::WebcamsDiscovered(cams) => {
+                    if cams.is_empty() {
+                        continue;
+                    }
+                    self.state.webcams = cams;
+                    if self.state.active_webcam_idx >= self.state.webcams.len() {
+                        self.state.active_webcam_idx = 0;
+                    }
+                    let active = &self.state.webcams[self.state.active_webcam_idx];
+                    let changed = self.state.webcam_stream_url != active.stream_url
+                        || self.state.webcam_flip_h != active.flip_h
+                        || self.state.webcam_flip_v != active.flip_v
+                        || self.state.webcam_rotation != active.rotation;
+                    self.state.webcam_name = active.name.clone();
+                    self.state.webcam_stream_url = active.stream_url.clone();
+                    self.state.webcam_snapshot_url = active.snapshot_url.clone();
+                    self.state.webcam_flip_h = active.flip_h;
+                    self.state.webcam_flip_v = active.flip_v;
+                    self.state.webcam_rotation = active.rotation;
                     if win.get_active_page() == 0
                         && !win.get_show_gantry()
                         && (self.cam_task.is_none() || changed)
@@ -2873,6 +2925,25 @@ impl Controller {
                     let pretty = prettify_name(raw_name);
                     let temp = val.get("temperature").and_then(|v| v.as_f64());
                     let target = val.get("target").and_then(|v| v.as_f64());
+                    // Track chamber / enclosure curve for thermal chart
+                    let kl = k.to_lowercase();
+                    let is_chamber = (kl.starts_with("heater_generic ")
+                        || kl.starts_with("temperature_fan ")
+                        || kl.starts_with("temperature_sensor "))
+                        && (kl.contains("chamber") || kl.contains("enclosure"));
+                    if is_chamber
+                        && (self.state.chamber_sensor_key.is_empty()
+                            || self.state.chamber_sensor_key == *k)
+                    {
+                        self.state.chamber_sensor_key = k.clone();
+                        self.state.has_chamber_sensor = true;
+                        if let Some(t) = temp {
+                            self.state.chamber_temp = t as f32;
+                        }
+                        if let Some(tg) = target {
+                            self.state.chamber_target = tg as f32;
+                        }
+                    }
                     if let Some(existing) =
                         self.state.extra_sensors.iter_mut().find(|s| s.key == *k)
                     {
@@ -3226,6 +3297,7 @@ pub fn run(
         cam_task: None,
         cam_status: CameraStatus::Idle,
         cam_live: false,
+        last_cam_rgb: Arc::new(std::sync::Mutex::new(None)),
         editing_profile_id: None,
         files_search: String::new(),
         files_sort_mode: 0,
@@ -3244,7 +3316,9 @@ pub fn run(
         macro_search: String::new(),
         console_history: Vec::new(),
         console_hist_idx: None,
+        console_filter: String::new(),
         hide_temp_spam: true,
+        exclude_hovered_name: None,
         last_gcode_store_ts: 0.0,
         gcode_store_hydrated: false,
         ttg_draft: Vec::new(),
@@ -3881,6 +3955,13 @@ pub fn run(
                             .cmd_tx
                             .send(MoonrakerCommand::SendGcode("SAVE_CONFIG".into()));
                         ctrl.toast(&win, "Saving config & restarting Klipper…");
+                    }
+                    ConfirmAction::PowerOffHot(device) => {
+                        let _ = ctrl.cmd_tx.send(MoonrakerCommand::SetPowerDevice {
+                            device: device.clone(),
+                            on: false,
+                        });
+                        ctrl.toast(&win, format!("Powering off {device}…"));
                     }
                     ConfirmAction::HostReboot => {
                         let _ = ctrl.cmd_tx.send(MoonrakerCommand::HostReboot);
@@ -5284,6 +5365,287 @@ pub fn run(
     {
         let c = Rc::clone(&ctrl);
         let w = win.as_weak();
+        win.on_cycle_webcam(move || {
+            let Some(win) = w.upgrade() else { return };
+            let mut ctrl = c.borrow_mut();
+            if ctrl.state.webcams.len() <= 1 {
+                return;
+            }
+            ctrl.state.active_webcam_idx =
+                (ctrl.state.active_webcam_idx + 1) % ctrl.state.webcams.len();
+            let active = ctrl.state.webcams[ctrl.state.active_webcam_idx].clone();
+            ctrl.state.webcam_name = active.name.clone();
+            ctrl.state.webcam_stream_url = active.stream_url;
+            ctrl.state.webcam_snapshot_url = active.snapshot_url;
+            ctrl.state.webcam_flip_h = active.flip_h;
+            ctrl.state.webcam_flip_v = active.flip_v;
+            ctrl.state.webcam_rotation = active.rotation;
+            ctrl.ui_dirty = true;
+            ctrl.start_camera(&win);
+            ctrl.toast(&win, format!("Switched camera to {}", active.name));
+        });
+    }
+    {
+        let c = Rc::clone(&ctrl);
+        let w = win.as_weak();
+        win.on_save_camera_snapshot(move || {
+            let Some(win) = w.upgrade() else { return };
+            let (snap_url, transform, fallback_rgb, cam_name) = {
+                let ctrl = c.borrow();
+                let fb = ctrl
+                    .last_cam_rgb
+                    .lock()
+                    .ok()
+                    .and_then(|g| g.clone());
+                (
+                    ctrl.state.webcam_snapshot_url.clone(),
+                    CameraTransform {
+                        flip_h: ctrl.state.webcam_flip_h,
+                        flip_v: ctrl.state.webcam_flip_v,
+                        rotation: ctrl.state.webcam_rotation,
+                    },
+                    fb,
+                    ctrl.state.webcam_name.clone(),
+                )
+            };
+            let ts = Local::now().format("%Y%m%d-%H%M%S");
+            let safe_name: String = cam_name
+                .chars()
+                .map(|ch| if ch.is_ascii_alphanumeric() { ch } else { '_' })
+                .collect();
+            let default_file = format!("layerone-{safe_name}-{ts}.png");
+            if let Some(dest) = rfd::FileDialog::new()
+                .set_title("Save Camera Snapshot")
+                .set_file_name(&default_file)
+                .add_filter("PNG Image", &["png"])
+                .save_file()
+            {
+                let w_done = w.clone();
+                c.borrow_mut().toast(&win, "Saving native-resolution snapshot…");
+                tokio::spawn(async move {
+                    let res = save_native_snapshot(snap_url, transform, fallback_rgb, dest.clone())
+                        .await;
+                    let msg = match res {
+                        Ok(()) => format!(
+                            "Saved snapshot: {}",
+                            dest.file_name()
+                                .map(|s| s.to_string_lossy().to_string())
+                                .unwrap_or_else(|| dest.display().to_string())
+                        ),
+                        Err(e) => format!("Snapshot failed: {e}"),
+                    };
+                    let _ = slint::invoke_from_event_loop(move || {
+                        if let Some(win) = w_done.upgrade() {
+                            win.set_toast_text(msg.into());
+                        }
+                    });
+                });
+            }
+        });
+    }
+    {
+        let c = Rc::clone(&ctrl);
+        let w = win.as_weak();
+        win.on_console_input_edited(move |text| {
+            let Some(win) = w.upgrade() else { return };
+            let ctrl = c.borrow();
+            let (sugs, hint) = compute_console_completions(&text, &ctrl.state.gcode_help);
+            let sug_items: Vec<SharedString> = sugs.into_iter().map(Into::into).collect();
+            win.set_console_suggestions(ModelRc::new(VecModel::from(sug_items)));
+            win.set_console_help_hint(hint.into());
+        });
+    }
+    {
+        let c = Rc::clone(&ctrl);
+        let w = win.as_weak();
+        win.on_console_tab_complete(move || {
+            let Some(win) = w.upgrade() else { return };
+            let cur = win.get_console_input().to_string();
+            let ctrl = c.borrow();
+            if let Some(completed) = apply_tab_completion(&cur, &ctrl.state.gcode_help) {
+                win.set_console_input(completed.clone().into());
+                let (sugs, hint) = compute_console_completions(&completed, &ctrl.state.gcode_help);
+                let sug_items: Vec<SharedString> = sugs.into_iter().map(Into::into).collect();
+                win.set_console_suggestions(ModelRc::new(VecModel::from(sug_items)));
+                win.set_console_help_hint(hint.into());
+            }
+        });
+    }
+    {
+        let c = Rc::clone(&ctrl);
+        let w = win.as_weak();
+        win.on_console_pick_suggestion(move |sug| {
+            let Some(win) = w.upgrade() else { return };
+            let cur = win.get_console_input().to_string();
+            let rest = cur
+                .trim_start()
+                .split_once(char::is_whitespace)
+                .map(|(_, r)| format!(" {r}"))
+                .unwrap_or_default();
+            let next = format!("{sug}{rest}");
+            win.set_console_input(next.clone().into());
+            let ctrl = c.borrow();
+            let (sugs, hint) = compute_console_completions(&next, &ctrl.state.gcode_help);
+            let sug_items: Vec<SharedString> = sugs.into_iter().map(Into::into).collect();
+            win.set_console_suggestions(ModelRc::new(VecModel::from(sug_items)));
+            win.set_console_help_hint(hint.into());
+        });
+    }
+    {
+        let c = Rc::clone(&ctrl);
+        win.on_console_filter_changed(move |q| {
+            let mut ctrl = c.borrow_mut();
+            ctrl.console_filter = q.to_string();
+            ctrl.ui_dirty = true;
+        });
+    }
+    {
+        let c = Rc::clone(&ctrl);
+        let w = win.as_weak();
+        win.on_save_console_log(move || {
+            let Some(win) = w.upgrade() else { return };
+            let ts = Local::now().format("%Y%m%d-%H%M%S");
+            let default_file = format!("layerone-console-{ts}.txt");
+            if let Some(dest) = rfd::FileDialog::new()
+                .set_title("Save Console Log")
+                .set_file_name(&default_file)
+                .add_filter("Text Log", &["txt", "log"])
+                .save_file()
+            {
+                let mut ctrl = c.borrow_mut();
+                let count = ctrl.state.console.len();
+                let mut out = String::new();
+                for line in &ctrl.state.console {
+                    out.push_str(&format!("[{}] {}\n", line.time, line.text));
+                }
+                match std::fs::write(&dest, out) {
+                    Ok(()) => ctrl.toast(&win, format!("Saved console log ({count} lines)")),
+                    Err(e) => ctrl.toast(&win, format!("Failed to save log: {e}")),
+                }
+            }
+        });
+    }
+    {
+        let c = Rc::clone(&ctrl);
+        let w = win.as_weak();
+        win.on_hover_thermal_chart(move |u| {
+            let Some(win) = w.upgrade() else { return };
+            if u < 0.0 {
+                win.set_chart_hover_str("".into());
+                return;
+            }
+            let ctrl = c.borrow();
+            let st = &ctrl.state;
+            let sample_at = |buf: &VecDeque<f32>| -> Option<f32> {
+                if buf.is_empty() {
+                    return None;
+                }
+                let idx = ((u.clamp(0.0, 1.0) * (buf.len().saturating_sub(1)) as f32).round()
+                    as usize)
+                    .min(buf.len() - 1);
+                buf.get(idx).copied()
+            };
+            let ext_v = sample_at(&st.extruder_history).unwrap_or(st.extruder_temp);
+            let bed_v = sample_at(&st.bed_history).unwrap_or(st.bed_temp);
+            let label = if st.has_chamber_sensor && !st.chamber_history.is_empty() {
+                let chm_v = sample_at(&st.chamber_history).unwrap_or(st.chamber_temp);
+                if st.chamber_target > 0.5 {
+                    format!("Ext {ext_v:.1}° · Bed {bed_v:.1}° · Chm {chm_v:.1}°/{:.0}°", st.chamber_target)
+                } else {
+                    format!("Ext {ext_v:.1}° · Bed {bed_v:.1}° · Chm {chm_v:.1}°")
+                }
+            } else {
+                format!("Ext {ext_v:.1}° · Bed {bed_v:.1}°")
+            };
+            win.set_chart_hover_str(label.into());
+        });
+    }
+    {
+        let c = Rc::clone(&ctrl);
+        let w = win.as_weak();
+        win.on_exclude_map_hover(move |u, v| {
+            let Some(win) = w.upgrade() else { return };
+            let mut ctrl = c.borrow_mut();
+            let next = if u < 0.0 || v < 0.0 {
+                None
+            } else {
+                let st = &ctrl.state;
+                let (min_x, min_y, bx, by) = if st.has_axis_bounds {
+                    (
+                        st.axis_min[0],
+                        st.axis_min[1],
+                        (st.axis_max[0] - st.axis_min[0]).max(10.0),
+                        (st.axis_max[1] - st.axis_min[1]).max(10.0),
+                    )
+                } else {
+                    (0.0, 0.0, ctrl.config.bed_size_x, ctrl.config.bed_size_y)
+                };
+                hit_test_exclude_object(&st.exclude_object, u, v, min_x, min_y, bx, by)
+            };
+            if ctrl.exclude_hovered_name != next {
+                win.set_exclude_hovered_name(next.clone().unwrap_or_default().into());
+                ctrl.exclude_hovered_name = next;
+                ctrl.exclude_dirty = true;
+                ctrl.ui_dirty = true;
+            }
+        });
+    }
+    {
+        let c = Rc::clone(&ctrl);
+        let w = win.as_weak();
+        win.on_exclude_map_click(move |u, v| {
+            let Some(win) = w.upgrade() else { return };
+            let hit = {
+                let ctrl = c.borrow();
+                let st = &ctrl.state;
+                let (min_x, min_y, bx, by) = if st.has_axis_bounds {
+                    (
+                        st.axis_min[0],
+                        st.axis_min[1],
+                        (st.axis_max[0] - st.axis_min[0]).max(10.0),
+                        (st.axis_max[1] - st.axis_min[1]).max(10.0),
+                    )
+                } else {
+                    (0.0, 0.0, ctrl.config.bed_size_x, ctrl.config.bed_size_y)
+                };
+                hit_test_exclude_object(&st.exclude_object, u, v, min_x, min_y, bx, by)
+            };
+            if let Some(name) = hit {
+                if win.get_exclude_modal_visible() {
+                    win.set_exclude_confirm_name(name.into());
+                } else {
+                    let mut ctrl = c.borrow_mut();
+                    ctrl.pending_modal = Some(ConfirmAction::ExcludeObject(name.clone()));
+                    win.set_modal_title("Exclude Object?".into());
+                    win.set_modal_body(
+                        format!(
+                            "Cancel \"{name}\" for the remainder of this print? This cannot be undone."
+                        )
+                        .into(),
+                    );
+                    win.set_modal_confirm_label("Exclude Object".into());
+                    win.set_modal_danger(true);
+                    win.set_modal_visible(true);
+                }
+            }
+        });
+    }
+    {
+        let c = Rc::clone(&ctrl);
+        let w = win.as_weak();
+        win.on_confirm_exclude_object(move |name| {
+            let Some(win) = w.upgrade() else { return };
+            let mut ctrl = c.borrow_mut();
+            let qname = quote_klipper_param(&name);
+            let _ = ctrl
+                .cmd_tx
+                .send(MoonrakerCommand::SendGcode(format!("EXCLUDE_OBJECT NAME={qname}")));
+            ctrl.toast(&win, format!("Excluding object {name}"));
+        });
+    }
+    {
+        let c = Rc::clone(&ctrl);
+        let w = win.as_weak();
         win.on_set_power(move |device, on| {
             let mut ctrl = c.borrow_mut();
             let locked = matches!(ctrl.state.print_state.as_str(), "printing" | "paused")
@@ -5297,6 +5659,24 @@ pub fn run(
                     ctrl.toast(&win, format!("{device} is locked while printing"));
                 }
                 return;
+            }
+            // Safety guard: warn before cutting power when hotend is >50°C (heat-creep clog risk)
+            if !on && ctrl.state.extruder_temp > 50.0 {
+                if let Some(win) = w.upgrade() {
+                    ctrl.pending_modal = Some(ConfirmAction::PowerOffHot(device.to_string()));
+                    win.set_modal_title(format!("Power Off \"{device}\" While Hot?").into());
+                    win.set_modal_body(
+                        format!(
+                            "Extruder is currently at {:.0}°C (>50°C). Cutting PSU/heatsink fan power while hot can cause heat-creep clogs. Continue?",
+                            ctrl.state.extruder_temp
+                        )
+                        .into(),
+                    );
+                    win.set_modal_confirm_label("Power Off".into());
+                    win.set_modal_danger(true);
+                    win.set_modal_visible(true);
+                    return;
+                }
             }
             let _ = ctrl.cmd_tx.send(MoonrakerCommand::SetPowerDevice {
                 device: device.to_string(),
@@ -5847,12 +6227,14 @@ fn parse_exclude_object_patch(eo: &mut crate::state::ExcludeObjectState, val: &V
             let mut min_y = f32::INFINITY;
             let mut max_x = f32::NEG_INFINITY;
             let mut max_y = f32::NEG_INFINITY;
+            let mut polygon = Vec::new();
             if let Some(poly) = o.get("polygon").and_then(|v| v.as_array()) {
                 for pt in poly {
                     if let Some(arr) = pt.as_array() {
                         if arr.len() >= 2 {
                             let x = arr[0].as_f64().unwrap_or(0.0) as f32;
                             let y = arr[1].as_f64().unwrap_or(0.0) as f32;
+                            polygon.push([x, y]);
                             min_x = min_x.min(x);
                             min_y = min_y.min(y);
                             max_x = max_x.max(x);
@@ -5879,6 +6261,7 @@ fn parse_exclude_object_patch(eo: &mut crate::state::ExcludeObjectState, val: &V
                 min_y: if min_y.is_finite() { min_y } else { 20.0 },
                 max_x: if max_x.is_finite() { max_x } else { 60.0 },
                 max_y: if max_y.is_finite() { max_y } else { 60.0 },
+                polygon,
             });
         }
         eo.objects = entries;
@@ -6886,5 +7269,172 @@ mod klipper_pass2_tests {
             find_z_endstop_pin(map, "generic_cartesian"),
             Some("probe:z_virtual_endstop")
         );
+    }
+
+    #[test]
+    fn console_autocomplete_first_token_and_hidden_underscore() {
+        let help = vec![
+            ("_INTERNAL".into(), "Hidden macro".into()),
+            ("BED_MESH_CALIBRATE".into(), "Perform Mesh Bed Leveling".into()),
+            ("BED_MESH_CLEAR".into(), "Clear the Mesh".into()),
+            ("SET_PRESSURE_ADVANCE".into(), "Set pressure advance".into()),
+        ];
+        // Typing "bed_m" returns both BED_MESH_* and LCP is "BED_MESH_C"
+        let (sugs, _) = compute_console_completions("bed_m", &help);
+        assert_eq!(sugs, vec!["BED_MESH_CALIBRATE", "BED_MESH_CLEAR"]);
+        assert_eq!(
+            apply_tab_completion("bed_m", &help),
+            Some("BED_MESH_C".to_string())
+        );
+        // Typing parameters preserves the active command's help hint
+        let (sugs2, hint2) =
+            compute_console_completions("SET_PRESSURE_ADVANCE ADVANCE=0.04", &help);
+        assert!(sugs2.is_empty());
+        assert!(hint2.contains("Set pressure advance"));
+        // Leading '_' hides internal macros unless '_' is typed
+        let (sugs3, _) = compute_console_completions("_int", &help);
+        assert_eq!(sugs3, vec!["_INTERNAL"]);
+    }
+
+    #[test]
+    fn exclude_object_polygon_hit_test_and_delta_negative_bounds() {
+        let mut eo = crate::state::ExcludeObjectState::default();
+        // L-shaped outer part + small inner part nested inside outer AABB
+        eo.objects.push(ExcludeObjectEntry {
+            name: "outer_L".into(),
+            min_x: -50.0,
+            min_y: -50.0,
+            max_x: 50.0,
+            max_y: 50.0,
+            polygon: vec![
+                [-50.0, -50.0],
+                [50.0, -50.0],
+                [50.0, -20.0],
+                [-20.0, -20.0],
+                [-20.0, 50.0],
+                [-50.0, 50.0],
+            ],
+        });
+        eo.objects.push(ExcludeObjectEntry {
+            name: "inner_box".into(),
+            min_x: 0.0,
+            min_y: 0.0,
+            max_x: 30.0,
+            max_y: 30.0,
+            polygon: vec![[0.0, 0.0], [30.0, 0.0], [30.0, 30.0], [0.0, 30.0]],
+        });
+        // Bed bounds [-100..100, -100..100] (Delta style): point (15, 15) => u=0.575, v=0.425
+        let hit = hit_test_exclude_object(&eo, 0.575, 0.425, -100.0, -100.0, 200.0, 200.0);
+        assert_eq!(hit.as_deref(), Some("inner_box"));
+        // Excluded objects are skipped
+        eo.excluded_objects.push("inner_box".into());
+        let hit2 = hit_test_exclude_object(&eo, 0.575, 0.425, -100.0, -100.0, 200.0, 200.0);
+        assert_eq!(hit2, None);
+    }
+}
+
+/// Computes up to 4 first-token command completions and an inline help hint from `printer.gcode.help`.
+/// Hides `_`-prefixed internal macros unless the user explicitly types `_`.
+/// Preserves the active command's help hint while typing parameters after the first space.
+fn compute_console_completions(
+    input: &str,
+    help: &[(String, String)],
+) -> (Vec<String>, String) {
+    let trimmed = input.trim_start();
+    if trimmed.is_empty() || help.is_empty() {
+        return (Vec::new(), String::new());
+    }
+    let has_space = trimmed.contains(char::is_whitespace);
+    let token = trimmed
+        .split_whitespace()
+        .next()
+        .unwrap_or("")
+        .to_uppercase();
+    if token.is_empty() {
+        return (Vec::new(), String::new());
+    }
+
+    if has_space {
+        let hint = help
+            .iter()
+            .find(|(cmd, _)| cmd.eq_ignore_ascii_case(&token))
+            .map(|(cmd, desc)| format!("{cmd}: {desc}"))
+            .unwrap_or_default();
+        return (Vec::new(), hint);
+    }
+
+    let allow_internal = token.starts_with('_');
+    let matches: Vec<&(String, String)> = help
+        .iter()
+        .filter(|(cmd, _)| {
+            if !allow_internal && cmd.starts_with('_') {
+                return false;
+            }
+            cmd.to_uppercase().starts_with(&token)
+        })
+        .collect();
+
+    if matches.is_empty() {
+        return (Vec::new(), String::new());
+    }
+
+    let exact_hint = matches
+        .iter()
+        .find(|(cmd, _)| cmd.eq_ignore_ascii_case(&token))
+        .or_else(|| if matches.len() == 1 { matches.first() } else { None })
+        .map(|(cmd, desc)| format!("{cmd}: {desc}"))
+        .unwrap_or_default();
+
+    let sugs: Vec<String> = matches
+        .iter()
+        .take(4)
+        .map(|(cmd, _)| cmd.clone())
+        .collect();
+    (sugs, exact_hint)
+}
+
+/// Applies Tab completion (longest common prefix, or full match if unique) to the first token.
+fn apply_tab_completion(input: &str, help: &[(String, String)]) -> Option<String> {
+    let trimmed = input.trim_start();
+    if trimmed.is_empty() || trimmed.contains(char::is_whitespace) || help.is_empty() {
+        return None;
+    }
+    let token = trimmed.to_uppercase();
+    let allow_internal = token.starts_with('_');
+    let matches: Vec<&str> = help
+        .iter()
+        .filter(|(cmd, _)| {
+            if !allow_internal && cmd.starts_with('_') {
+                return false;
+            }
+            cmd.to_uppercase().starts_with(&token)
+        })
+        .map(|(cmd, _)| cmd.as_str())
+        .collect();
+
+    if matches.is_empty() {
+        return None;
+    }
+    if matches.len() == 1 {
+        return Some(format!("{} ", matches[0]));
+    }
+    // Longest common prefix across all matches
+    let first = matches[0].as_bytes();
+    let mut lcp = first.len();
+    for m in &matches[1..] {
+        let mb = m.as_bytes();
+        lcp = lcp.min(mb.len());
+        for i in 0..lcp {
+            if !first[i].eq_ignore_ascii_case(&mb[i]) {
+                lcp = i;
+                break;
+            }
+        }
+    }
+    let prefix = &matches[0][..lcp];
+    if prefix.len() > trimmed.len() {
+        Some(prefix.to_string())
+    } else {
+        Some(matches[0].to_string())
     }
 }

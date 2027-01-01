@@ -257,6 +257,7 @@ export component AppWindow inherits Window {
     // Camera / Gantry
     in-out property <bool> show-gantry: false;
     in property <string> webcam-name: "PRINTER CAMERA";
+    in property <int> webcam-count: 1;
     in property <bool> cam-live: false;
     in property <string> cam-fps-str: "";
     in property <string> cam-status: "Connecting…";
@@ -264,6 +265,24 @@ export component AppWindow inherits Window {
     in property <float> norm-x: 0.5;
     in property <float> norm-y: 0.5;
     in property <float> norm-z: 0.0;
+    in-out property <float> fs-babystep: 0.01;
+
+    // Exclude Object Cockpit Modal
+    in-out property <bool> exclude-modal-visible: false;
+    in-out property <string> exclude-hovered-name: "";
+    in-out property <string> exclude-confirm-name: "";
+
+    // Offline Power Devices shortcut
+    in property <[string]> offline-power-devices: [];
+
+    // Console autocomplete & filter
+    in-out property <string> console-filter: "";
+    in property <[string]> console-suggestions: [];
+    in property <string> console-help-hint: "";
+
+    // Thermal chart chamber + hover
+    in property <bool> has-chamber-curve: false;
+    in property <string> chart-hover-str: "";
 
     // Temps
     in property <float> ext-temp: 0.0;
@@ -407,13 +426,24 @@ export component AppWindow inherits Window {
     callback gate-edit-hex-changed(string);
     callback console-history-prev();
     callback console-history-next();
+    callback console-input-edited(string);
+    callback console-tab-complete();
+    callback console-pick-suggestion(string);
+    callback console-filter-changed(string);
+    callback save-console-log();
     callback clear-console();
     callback toggle-temp-filter(bool);
     callback apply-ext-target(string);
     callback apply-bed-target(string);
     callback apply-preset(float, float);
     callback retry-camera();
+    callback cycle-webcam();
+    callback save-camera-snapshot();
     callback stage-changed(bool);
+    callback hover-thermal-chart(float);
+    callback exclude-map-hover(float, float);
+    callback exclude-map-click(float, float);
+    callback confirm-exclude-object(string);
     callback set-power(string, bool);
     callback set-output-pin(string, float);
     callback set-extra-fan(string, float);
@@ -500,6 +530,15 @@ export component AppWindow inherits Window {
             if ev.text == Key.Escape {
                 if root.modal-visible {
                     root.modal-dismiss();
+                    return accept;
+                }
+                if root.exclude-modal-visible {
+                    if root.exclude-confirm-name != "" {
+                        root.exclude-confirm-name = "";
+                    } else {
+                        root.exclude-modal-visible = false;
+                        root.exclude-hovered-name = "";
+                    }
                     return accept;
                 }
                 if root.cam-fullscreen {
@@ -693,6 +732,7 @@ export component AppWindow inherits Window {
                 connected: root.connected;
                 connection-banner: root.connection-banner;
                 show-connection-banner: root.show-connection-banner;
+                offline-power-devices: root.offline-power-devices;
                 job-title: root.job-title;
                 display-message: root.display-message;
                 has-job-thumbnail: root.has-job-thumbnail;
@@ -735,7 +775,10 @@ export component AppWindow inherits Window {
                 live-flow-str: root.live-flow-str;
                 console-lines: root.console-lines;
                 console-input <=> root.console-input;
+                console-filter <=> root.console-filter;
                 hide-temp-spam <=> root.hide-temp-spam;
+                console-suggestions: root.console-suggestions;
+                console-help-hint: root.console-help-hint;
                 exclude-object-count: root.exclude-objects.length;
                 mmu-present: root.mmu-present;
                 mmu-paused: root.mmu-paused;
@@ -755,6 +798,7 @@ export component AppWindow inherits Window {
                 mmu-gates: root.mmu-gates;
                 show-gantry <=> root.show-gantry;
                 webcam-name: root.webcam-name;
+                webcam-count: root.webcam-count;
                 cam-live: root.cam-live;
                 cam-fps-str: root.cam-fps-str;
                 cam-status: root.cam-status;
@@ -778,6 +822,8 @@ export component AppWindow inherits Window {
                 chart-image: root.chart-image;
                 chart-max-str: root.chart-max-str;
                 chart-mid-str: root.chart-mid-str;
+                has-chamber-curve: root.has-chamber-curve;
+                chart-hover-str: root.chart-hover-str;
                 console-scroll-seq: root.console-scroll-seq;
 
                 reconnect => { root.reconnect(); }
@@ -797,6 +843,11 @@ export component AppWindow inherits Window {
                 send-gcode(s) => { root.send-gcode(s); }
                 console-history-prev => { root.console-history-prev(); }
                 console-history-next => { root.console-history-next(); }
+                console-input-edited(v) => { root.console-input-edited(v); }
+                console-tab-complete => { root.console-tab-complete(); }
+                console-pick-suggestion(s) => { root.console-pick-suggestion(s); }
+                console-filter-changed(q) => { root.console-filter-changed(q); }
+                save-console-log => { root.save-console-log(); }
                 clear-console => { root.clear-console(); }
                 toggle-temp-filter(v) => { root.toggle-temp-filter(v); }
                 apply-ext-target(s) => { root.apply-ext-target(s); }
@@ -804,8 +855,13 @@ export component AppWindow inherits Window {
                 apply-preset(e, b) => { root.apply-preset(e, b); }
                 cooldown => { root.cooldown(); }
                 retry-camera => { root.retry-camera(); }
+                cycle-webcam => { root.cycle-webcam(); }
+                save-camera-snapshot => { root.save-camera-snapshot(); }
                 stage-changed(g) => { root.stage-changed(g); }
                 toggle-cam-fullscreen => { root.cam-fullscreen = !root.cam-fullscreen; }
+                open-exclude-modal => { root.exclude-confirm-name = ""; root.exclude-modal-visible = true; overlay-keys.focus(); }
+                hover-thermal-chart(u) => { root.hover-thermal-chart(u); }
+                set-power(d, on) => { root.set-power(d, on); }
             }
 
             if active-page == 1: MmuPageView {
@@ -952,6 +1008,8 @@ export component AppWindow inherits Window {
                 send-gcode(s) => { root.send-gcode(s); }
                 run-screws-tilt => { root.screws-tilt(); }
                 request-exclude-object(n) => { root.request-exclude-object(n); }
+                exclude-map-hover(u, v) => { root.exclude-map-hover(u, v); }
+                exclude-map-click(u, v) => { root.exclude-map-click(u, v); }
                 request-remove-mesh(p) => { root.request-remove-mesh(p); }
                 request-save-config => { root.request-save-config(); }
                 clear-probe-accuracy => { root.clear-probe-accuracy(); }
@@ -1582,7 +1640,7 @@ export component AppWindow inherits Window {
         }
     }
 
-    // Fullscreen Camera Overlay (Esc or Close button to dismiss)
+    // Fullscreen Camera Overlay (Esc or Close button to dismiss) + First-Layer & Safety HUD
     if cam-fullscreen: Rectangle {
         width: parent.width;
         height: parent.height;
@@ -1592,14 +1650,15 @@ export component AppWindow inherits Window {
         }
         Image {
             x: 24px;
-            y: 24px;
+            y: 56px;
             width: parent.width - 48px;
-            height: parent.height - 48px;
+            height: parent.height - 120px;
             source: root.cam-image;
             image-fit: contain;
         }
+        // Top Bar (Camera Switcher, Snap, Close)
         HorizontalLayout {
-            x: 28px; y: 20px;
+            x: 28px; y: 16px;
             width: parent.width - 56px;
             height: 30px;
             spacing: 8px;
@@ -1607,22 +1666,301 @@ export component AppWindow inherits Window {
                 border-radius: 999px;
                 background: #090c12dd;
                 border-width: 1px;
-                border-color: #ffffff28;
+                border-color: root.webcam-count > 1 ? Theme.accent.with-alpha(0.45) : #ffffff28;
                 HorizontalLayout {
                     padding-left: 12px; padding-right: 12px;
                     Text {
-                        text: root.cam-fps-str != "" ? (root.webcam-name + " · " + root.cam-fps-str) : root.webcam-name;
+                        text: root.cam-fps-str != ""
+                            ? (root.webcam-name + (root.webcam-count > 1 ? " ▾" : "") + " · " + root.cam-fps-str)
+                            : (root.webcam-name + (root.webcam-count > 1 ? " ▾" : ""));
                         font-size: 11.5px; font-weight: 700; color: #f1f5fb; vertical-alignment: center;
                     }
                 }
+                TouchArea {
+                    enabled: root.webcam-count > 1;
+                    mouse-cursor: root.webcam-count > 1 ? pointer : default;
+                    clicked => { root.cycle-webcam(); }
+                }
+            }
+            ModernButton {
+                horizontal-stretch: 0;
+                height: 30px;
+                label: "Save PNG";
+                variant: "secondary";
+                pad-x: 10px; pad-y: 0px; font-sz: 11px;
+                clicked => { root.save-camera-snapshot(); }
             }
             Rectangle { horizontal-stretch: 1; }
             ModernButton {
+                horizontal-stretch: 0;
                 height: 30px;
                 label: "✕ Close (Esc)";
                 variant: "secondary";
                 pad-x: 12px; pad-y: 0px; font-sz: 11.5px;
                 clicked => { root.cam-fullscreen = false; }
+            }
+        }
+
+        // Floating Bottom First-Layer & Safety HUD (blocking TouchArea so off-target clicks don't dismiss)
+        Rectangle {
+            x: 28px;
+            y: parent.height - 56px;
+            width: parent.width - 56px;
+            height: 42px;
+            border-radius: 12px;
+            background: #090c12ee;
+            border-width: 1px;
+            border-color: #ffffff24;
+            TouchArea {}
+
+            HorizontalLayout {
+                padding-left: 14px;
+                padding-right: 10px;
+                spacing: 10px;
+
+                Text {
+                    text: root.progress-pct + " · " + root.layer-str;
+                    font-size: 11.5px; font-weight: 700; font-family: "monospace";
+                    color: #f1f5fb; vertical-alignment: center;
+                }
+                Text { text: "|"; font-size: 11px; color: #ffffff33; vertical-alignment: center; }
+                Text {
+                    text: "E " + root.ext-temp-str + " " + root.ext-target-str;
+                    font-size: 11.5px; font-weight: 600; font-family: "monospace";
+                    color: Theme.extruder; vertical-alignment: center;
+                }
+                Text {
+                    text: "B " + root.bed-temp-str + " " + root.bed-target-str;
+                    font-size: 11.5px; font-weight: 600; font-family: "monospace";
+                    color: Theme.bed; vertical-alignment: center;
+                }
+
+                // Inline Z-Offset Babystepping (0.01 | 0.05 step toggle, printing only)
+                if root.is-printing: HorizontalLayout {
+                    spacing: 5px;
+                    Text { text: "|"; font-size: 11px; color: #ffffff33; vertical-alignment: center; }
+                    SegmentedTrack {
+                        height: 26px;
+                        y: (parent.height - self.height) / 2;
+                        HorizontalLayout {
+                            padding: 2px; spacing: 2px;
+                            SegBtn { label: "0.01"; active: root.fs-babystep < 0.025; pad-x: 6px; pad-y: 0px; font-sz: 10px; clicked => { root.fs-babystep = 0.01; } }
+                            SegBtn { label: "0.05"; active: root.fs-babystep >= 0.025; pad-x: 6px; pad-y: 0px; font-sz: 10px; clicked => { root.fs-babystep = 0.05; } }
+                        }
+                    }
+                    ModernButton {
+                        horizontal-stretch: 0; height: 26px;
+                        label: "-" + root.fs-babystep;
+                        variant: "secondary"; pad-x: 8px; pad-y: 0px; font-sz: 10.5px;
+                        y: (parent.height - self.height) / 2;
+                        clicked => { root.adjust-z-offset(-root.fs-babystep); }
+                    }
+                    Text {
+                        text: root.z-offset-str;
+                        font-size: 11px; font-weight: 700; font-family: "monospace";
+                        color: Theme.accent; vertical-alignment: center;
+                    }
+                    ModernButton {
+                        horizontal-stretch: 0; height: 26px;
+                        label: "+" + root.fs-babystep;
+                        variant: "secondary"; pad-x: 8px; pad-y: 0px; font-sz: 10.5px;
+                        y: (parent.height - self.height) / 2;
+                        clicked => { root.adjust-z-offset(root.fs-babystep); }
+                    }
+                }
+
+                Rectangle { horizontal-stretch: 1; }
+
+                if root.print-state == "PRINTING": ModernButton {
+                    horizontal-stretch: 0; height: 28px;
+                    label: "Pause"; variant: "secondary"; pad-x: 11px; pad-y: 0px; font-sz: 11px;
+                    y: (parent.height - self.height) / 2;
+                    clicked => { root.pause-print(); }
+                }
+                if root.print-state == "PAUSED": ModernButton {
+                    horizontal-stretch: 0; height: 28px;
+                    label: "Resume"; variant: "primary"; pad-x: 11px; pad-y: 0px; font-sz: 11px;
+                    y: (parent.height - self.height) / 2;
+                    clicked => { root.resume-print(); }
+                }
+
+                // Spatially separated confirmed E-STOP on far right
+                ModernButton {
+                    horizontal-stretch: 0; height: 28px;
+                    label: "E-STOP"; variant: "danger-solid"; pad-x: 12px; pad-y: 0px; font-sz: 11px;
+                    y: (parent.height - self.height) / 2;
+                    clicked => { root.request-estop(); }
+                }
+            }
+        }
+    }
+
+    // Interactive Click-to-Exclude Object Modal (Direct from Cockpit Job Ribbon)
+    if exclude-modal-visible: Rectangle {
+        width: parent.width;
+        height: parent.height;
+        background: #00000088;
+        TouchArea {
+            clicked => {
+                root.exclude-confirm-name = "";
+                root.exclude-hovered-name = "";
+                root.exclude-modal-visible = false;
+            }
+        }
+
+        SurfaceCard {
+            width: 680px;
+            height: 452px;
+            x: (parent.width - self.width) / 2;
+            y: (parent.height - self.height) / 2;
+            TouchArea {}
+
+            VerticalLayout {
+                padding: 18px;
+                spacing: 12px;
+
+                HorizontalLayout {
+                    spacing: 10px;
+                    Text { text: "Exclude Object (Click Part on Bed)"; font-size: 16px; font-weight: 700; color: Theme.text; vertical-alignment: center; }
+                    if root.exclude-hovered-name != "": StatusPill {
+                        horizontal-stretch: 0;
+                        height: 22px;
+                        label: root.exclude-hovered-name;
+                        tint: Theme.warning;
+                        y: (parent.height - self.height) / 2;
+                    }
+                    Rectangle { horizontal-stretch: 1; }
+                    ModernButton {
+                        horizontal-stretch: 0;
+                        label: "✕ Close";
+                        variant: "secondary";
+                        pad-x: 10px; pad-y: 4px; font-sz: 11px;
+                        clicked => {
+                            root.exclude-confirm-name = "";
+                            root.exclude-hovered-name = "";
+                            root.exclude-modal-visible = false;
+                        }
+                    }
+                }
+
+                // Inline 2-step irreversible confirmation bar
+                if root.exclude-confirm-name != "": Rectangle {
+                    height: 42px;
+                    border-radius: 10px;
+                    background: Theme.danger.with-alpha(0.14);
+                    border-width: 1px;
+                    border-color: Theme.danger.with-alpha(0.45);
+                    HorizontalLayout {
+                        padding-left: 12px; padding-right: 10px; spacing: 8px;
+                        Text {
+                            text: "Exclude \"" + root.exclude-confirm-name + "\"? Irreversible for this print.";
+                            font-size: 12px; font-weight: 600; color: Theme.text;
+                            vertical-alignment: center; horizontal-stretch: 1; overflow: elide;
+                        }
+                        ModernButton {
+                            horizontal-stretch: 0; height: 26px;
+                            label: "Cancel"; variant: "secondary"; pad-x: 10px; pad-y: 0px; font-sz: 11px;
+                            y: (parent.height - self.height) / 2;
+                            clicked => { root.exclude-confirm-name = ""; }
+                        }
+                        ModernButton {
+                            horizontal-stretch: 0; height: 26px;
+                            label: "Exclude Now"; variant: "danger-solid"; pad-x: 12px; pad-y: 0px; font-sz: 11px;
+                            y: (parent.height - self.height) / 2;
+                            clicked => {
+                                root.confirm-exclude-object(root.exclude-confirm-name);
+                                root.exclude-confirm-name = "";
+                            }
+                        }
+                    }
+                }
+
+                HorizontalLayout {
+                    spacing: 14px;
+                    vertical-stretch: 1;
+
+                    // Left: 340x340 Interactive 2D Bed Map + 0%-CPU Slint live nozzle dot
+                    Rectangle {
+                        width: 340px;
+                        height: 340px;
+                        border-radius: 10px;
+                        background: Theme.well;
+                        border-width: 1px;
+                        border-color: Theme.border;
+                        clip: true;
+
+                        Image {
+                            width: parent.width;
+                            height: parent.height;
+                            source: root.exclude-map-image;
+                            image-fit: fill;
+                        }
+                        // 0%-CPU live nozzle position dot overlay
+                        Rectangle {
+                            x: parent.width * root.norm-x - 7px;
+                            y: parent.height * (1.0 - root.norm-y) - 7px;
+                            width: 14px; height: 14px; border-radius: 7px;
+                            background: Theme.accent.with-alpha(0.32);
+                            Rectangle {
+                                x: 4px; y: 4px; width: 6px; height: 6px; border-radius: 3px;
+                                background: #ffffff;
+                                border-width: 1.5px;
+                                border-color: Theme.accent;
+                            }
+                        }
+                        TouchArea {
+                            mouse-cursor: pointer;
+                            pointer-event(ev) => {
+                                if ev.kind == PointerEventKind.move && self.width > 1px && self.height > 1px {
+                                    root.exclude-map-hover(self.mouse-x / self.width, self.mouse-y / self.height);
+                                } else if ev.kind == PointerEventKind.down && ev.button == PointerEventButton.left && self.width > 1px && self.height > 1px {
+                                    root.exclude-map-click(self.mouse-x / self.width, self.mouse-y / self.height);
+                                }
+                            }
+                            changed has-hover => {
+                                if !self.has-hover {
+                                    root.exclude-map-hover(-1.0, -1.0);
+                                }
+                            }
+                        }
+                    }
+
+                    // Right: Synchronized Object List
+                    ScrollView {
+                        horizontal-stretch: 1;
+                        height: 340px;
+                        VerticalLayout {
+                            spacing: 6px;
+                            alignment: start;
+                            for obj in root.exclude-objects: Rectangle {
+                                height: 34px;
+                                border-radius: 8px;
+                                background: root.exclude-hovered-name == obj.name ? Theme.warning.with-alpha(0.16) : Theme.card-elevated;
+                                border-width: root.exclude-hovered-name == obj.name ? 1px : 0px;
+                                border-color: Theme.warning.with-alpha(0.5);
+                                HorizontalLayout {
+                                    padding-left: 10px; padding-right: 8px; spacing: 8px;
+                                    Text {
+                                        text: obj.name;
+                                        font-size: 11.5px;
+                                        font-weight: obj.current ? 700 : 500;
+                                        color: obj.excluded ? Theme.text-dim : (obj.current ? Theme.accent : Theme.text);
+                                        vertical-alignment: center;
+                                        horizontal-stretch: 1;
+                                        overflow: elide;
+                                    }
+                                    if obj.excluded: StatusPill { horizontal-stretch: 0; height: 20px; label: "EXCLUDED"; tint: Theme.danger; y: (parent.height - self.height) / 2; }
+                                    if !obj.excluded: ModernButton {
+                                        horizontal-stretch: 0; height: 24px;
+                                        label: "Exclude"; variant: "danger"; pad-x: 8px; pad-y: 0px; font-sz: 10.5px;
+                                        y: (parent.height - self.height) / 2;
+                                        clicked => { root.exclude-confirm-name = obj.name; }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
             }
         }
     }

@@ -75,12 +75,23 @@ pub struct ExtraFan {
 }
 
 #[derive(Debug, Clone)]
+pub struct WebcamInfo {
+    pub name: String,
+    pub stream_url: String,
+    pub snapshot_url: String,
+    pub flip_h: bool,
+    pub flip_v: bool,
+    pub rotation: u16,
+}
+
+#[derive(Debug, Clone)]
 pub struct ExcludeObjectEntry {
     pub name: String,
     pub min_x: f32,
     pub min_y: f32,
     pub max_x: f32,
     pub max_y: f32,
+    pub polygon: Vec<[f32; 2]>,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -828,12 +839,22 @@ pub struct PrinterState {
     pub host_stats: HostStats,
 
     // Webcam
+    pub webcams: Vec<WebcamInfo>,
+    pub active_webcam_idx: usize,
     pub webcam_name: String,
     pub webcam_stream_url: String,
     pub webcam_snapshot_url: String,
     pub webcam_flip_h: bool,
     pub webcam_flip_v: bool,
     pub webcam_rotation: u16,
+
+    // Chamber curve & Console autocomplete
+    pub chamber_sensor_key: String,
+    pub chamber_temp: f32,
+    pub chamber_target: f32,
+    pub has_chamber_sensor: bool,
+    pub chamber_history: VecDeque<f32>,
+    pub gcode_help: Vec<(String, String)>,
 }
 
 impl Default for PrinterState {
@@ -969,12 +990,20 @@ impl Default for PrinterState {
             history_totals: HistoryTotals::default(),
             updates: Vec::new(),
             host_stats: HostStats::default(),
+            webcams: Vec::new(),
+            active_webcam_idx: 0,
             webcam_name: "Printer Camera".to_string(),
             webcam_stream_url: String::new(),
             webcam_snapshot_url: String::new(),
             webcam_flip_h: false,
             webcam_flip_v: false,
             webcam_rotation: 0,
+            chamber_sensor_key: String::new(),
+            chamber_temp: 0.0,
+            chamber_target: 0.0,
+            has_chamber_sensor: false,
+            chamber_history: VecDeque::new(),
+            gcode_help: Vec::new(),
         }
     }
 }
@@ -1177,6 +1206,13 @@ impl PrinterState {
             self.bed_target_history.pop_front();
         }
         self.bed_target_history.push_back(self.bed_target);
+
+        if self.has_chamber_sensor {
+            if self.chamber_history.len() >= MAX_TEMP_HISTORY {
+                self.chamber_history.pop_front();
+            }
+            self.chamber_history.push_back(self.chamber_temp);
+        }
     }
 
     pub fn push_console(&mut self, kind: ConsoleKind, text: impl Into<String>) {

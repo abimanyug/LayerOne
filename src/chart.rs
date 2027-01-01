@@ -2,12 +2,23 @@
 
 use slint::{Image, Rgba8Pixel, SharedPixelBuffer};
 
-pub fn compute_y_max(ext: &[f32], ext_target: f32, bed: &[f32], bed_target: f32) -> f32 {
+pub fn compute_y_max(
+    ext: &[f32],
+    ext_target: f32,
+    bed: &[f32],
+    bed_target: f32,
+    chamber: &[f32],
+    chamber_target: f32,
+) -> f32 {
     let max_val = ext
         .iter()
         .chain(bed.iter())
+        .chain(chamber.iter())
         .copied()
-        .fold(ext_target.max(bed_target).max(80.0), f32::max);
+        .fold(
+            ext_target.max(bed_target).max(chamber_target).max(80.0),
+            f32::max,
+        );
     (((max_val + 25.0) / 50.0).ceil() * 50.0).max(120.0)
 }
 
@@ -16,6 +27,8 @@ pub fn render_thermal_chart(
     ext_target: f32,
     bed: &[f32],
     bed_target: f32,
+    chamber: &[f32],
+    chamber_target: f32,
     dark_mode: bool,
 ) -> (Image, f32) {
     let w: u32 = 480;
@@ -28,7 +41,7 @@ pub fn render_thermal_chart(
         *px = Rgba8Pixel::new(0, 0, 0, 0);
     }
 
-    let y_max = compute_y_max(ext, ext_target, bed, bed_target);
+    let y_max = compute_y_max(ext, ext_target, bed, bed_target, chamber, chamber_target);
 
     let pad_top = 8.0_f32;
     let pad_bot = 8.0_f32;
@@ -53,7 +66,11 @@ pub fn render_thermal_chart(
     }
 
     // Dashed target lines
-    for (target, rgb) in [(bed_target, [56u8, 182, 245]), (ext_target, [248u8, 113, 86])] {
+    for (target, rgb) in [
+        (chamber_target, [52u8, 211, 153]),
+        (bed_target, [56u8, 182, 245]),
+        (ext_target, [248u8, 113, 86]),
+    ] {
         if target > 0.5 {
             let y = to_y(target).round() as i32;
             for x in 0..w as i32 {
@@ -64,7 +81,10 @@ pub fn render_thermal_chart(
         }
     }
 
-    // Draw series (Bed first, Extruder on top)
+    // Draw series (Chamber first, Bed second, Extruder on top)
+    if chamber.len() >= 2 {
+        draw_series(pixels, w, h, chamber, [52, 211, 153], &to_y, pad_top + chart_h);
+    }
     draw_series(pixels, w, h, bed, [56, 182, 245], &to_y, pad_top + chart_h);
     draw_series(pixels, w, h, ext, [248, 113, 86], &to_y, pad_top + chart_h);
 

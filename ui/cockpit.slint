@@ -12,6 +12,7 @@ export component CockpitView inherits Rectangle {
     in property <bool> connected: false;
     in property <string> connection-banner: "";
     in property <bool> show-connection-banner: false;
+    in property <[string]> offline-power-devices: [];
 
     // Job Strip
     in property <string> job-title: "Idle — Ready to Print";
@@ -65,8 +66,13 @@ export component CockpitView inherits Rectangle {
     // Console
     in property <[ConsoleLineItem]> console-lines: [];
     in-out property <string> console-input: "";
+    in-out property <string> console-filter: "";
     in-out property <bool> hide-temp-spam: true;
+    in property <[string]> console-suggestions: [];
+    in property <string> console-help-hint: "";
     in property <int> exclude-object-count: 0;
+    property <bool> console-auto-scroll: true;
+    property <length> prev-console-h: 0px;
 
     // Happy Hare v4 MMU
     in property <bool> mmu-present: false;
@@ -90,6 +96,7 @@ export component CockpitView inherits Rectangle {
     in-out property <bool> show-gantry: false;
     in-out property <bool> cam-fill: true;
     in property <string> webcam-name: "PRINTER CAMERA";
+    in property <int> webcam-count: 1;
     in property <bool> cam-live: false;
     in property <string> cam-fps-str: "";
     in property <string> cam-status: "Connecting…";
@@ -119,10 +126,16 @@ export component CockpitView inherits Rectangle {
     in property <image> chart-image;
     in property <string> chart-max-str: "150°";
     in property <string> chart-mid-str: "75°";
+    in property <bool> has-chamber-curve: false;
+    in property <string> chart-hover-str: "";
+    property <bool> chart-hovering: false;
+    property <length> chart-hover-x: 0px;
     in property <int> console-scroll-seq: 0;
 
     changed console-scroll-seq => {
-        console_scroll.content-y = min(0px, console_scroll.visible-height - console_scroll.content-height);
+        if root.console-auto-scroll {
+            console_scroll.content-y = min(0px, console_scroll.visible-height - console_scroll.content-height);
+        }
     }
 
     // Callbacks
@@ -143,6 +156,11 @@ export component CockpitView inherits Rectangle {
     callback send-gcode(string);
     callback console-history-prev();
     callback console-history-next();
+    callback console-input-edited(string);
+    callback console-tab-complete();
+    callback console-pick-suggestion(string);
+    callback console-filter-changed(string);
+    callback save-console-log();
     callback clear-console();
     callback toggle-temp-filter(bool);
     callback apply-ext-target(string);
@@ -150,8 +168,13 @@ export component CockpitView inherits Rectangle {
     callback apply-preset(float, float);
     callback cooldown();
     callback retry-camera();
+    callback cycle-webcam();
+    callback save-camera-snapshot();
     callback stage-changed(bool);
     callback toggle-cam-fullscreen();
+    callback open-exclude-modal();
+    callback hover-thermal-chart(float);
+    callback set-power(string, bool);
 
     background: transparent;
 
@@ -243,6 +266,16 @@ export component CockpitView inherits Rectangle {
                     vertical-alignment: center;
                     horizontal-stretch: 1;
                     overflow: elide;
+                }
+                for pdev in offline-power-devices: ModernButton {
+                    horizontal-stretch: 0;
+                    height: 26px;
+                    label: "⚡ " + pdev;
+                    variant: "tinted";
+                    tint: Theme.positive;
+                    pad-x: 9px; pad-y: 0px; font-sz: 11px;
+                    y: (parent.height - self.height) / 2;
+                    clicked => { root.set-power(pdev, true); }
                 }
                 ModernButton {
                     horizontal-stretch: 0;
@@ -392,7 +425,7 @@ export component CockpitView inherits Rectangle {
                             tint: Theme.warning;
                             pad-x: 10px;
                             pad-y: 5px;
-                            clicked => { root.open-page(2); }
+                            clicked => { root.open-exclude-modal(); }
                         }
 
                         if print-state == "PRINTING": HorizontalLayout {
@@ -761,13 +794,23 @@ export component CockpitView inherits Rectangle {
                             spacing: 6px;
                             SectionTitle { text: "CONSOLE"; vertical-alignment: center; }
                             Rectangle { horizontal-stretch: 1; }
+                            ModernInput {
+                                width: 126px;
+                                height: 24px;
+                                text <=> root.console-filter;
+                                placeholder: "Filter…";
+                                font-sz: 10.5px;
+                                edited(q) => { root.console-filter-changed(q); }
+                            }
                             ModernButton {
-                                label: hide-temp-spam ? "Filter: On" : "Filter: Off";
+                                horizontal-stretch: 0;
+                                label: hide-temp-spam ? "Temp: Hide" : "Temp: Show";
                                 variant: hide-temp-spam ? "tinted" : "secondary";
-                                pad-x: 9px; pad-y: 3px; font-sz: 10.5px;
+                                pad-x: 8px; pad-y: 3px; font-sz: 10.5px;
                                 clicked => { root.hide-temp-spam = !root.hide-temp-spam; root.toggle-temp-filter(root.hide-temp-spam); }
                             }
-                            ModernButton { label: "Clear"; variant: "secondary"; pad-x: 9px; pad-y: 3px; font-sz: 10.5px; clicked => { root.clear-console(); } }
+                            ModernButton { horizontal-stretch: 0; label: "Save"; variant: "secondary"; pad-x: 8px; pad-y: 3px; font-sz: 10.5px; clicked => { root.save-console-log(); } }
+                            ModernButton { horizontal-stretch: 0; label: "Clear"; variant: "secondary"; pad-x: 8px; pad-y: 3px; font-sz: 10.5px; clicked => { root.clear-console(); } }
                         }
 
                         Well {
@@ -777,10 +820,21 @@ export component CockpitView inherits Rectangle {
                                 width: parent.width;
                                 height: parent.height;
                                 changed content-height => {
-                                    self.content-y = min(0px, self.visible-height - self.content-height);
+                                    let prev-bot = min(0px, self.visible-height - root.prev-console-h);
+                                    if root.console-auto-scroll || self.content-y <= prev-bot + 24px {
+                                        root.console-auto-scroll = true;
+                                        self.content-y = min(0px, self.visible-height - self.content-height);
+                                    }
+                                    root.prev-console-h = self.content-height;
                                 }
                                 changed visible-height => {
-                                    self.content-y = min(0px, self.visible-height - self.content-height);
+                                    if root.console-auto-scroll {
+                                        self.content-y = min(0px, self.visible-height - self.content-height);
+                                    }
+                                }
+                                scrolled => {
+                                    let bot = min(0px, self.visible-height - self.content-height);
+                                    root.console-auto-scroll = (self.content-y <= bot + 24px);
                                 }
                                 VerticalLayout {
                                     padding: 9px;
@@ -788,36 +842,48 @@ export component CockpitView inherits Rectangle {
                                     alignment: start;
                                     for line in console-lines: VerticalLayout {
                                         spacing: 4px;
-                                        HorizontalLayout {
-                                            spacing: 7px;
-                                            Rectangle {
-                                                width: 2.5px;
-                                                border-radius: 1.5px;
-                                                background: line.kind == 3 ? Theme.danger
-                                                    : line.kind == 4 ? Theme.warning
-                                                    : (line.kind == 1 || line.kind == 5) ? Theme.accent
-                                                    : line.kind == 2 ? Theme.positive
-                                                    : Theme.border;
+                                        Rectangle {
+                                            background: (line.kind == 1 && lta.has-hover) ? Theme.hover : transparent;
+                                            border-radius: 4px;
+                                            HorizontalLayout {
+                                                spacing: 7px;
+                                                Rectangle {
+                                                    width: 2.5px;
+                                                    border-radius: 1.5px;
+                                                    background: line.kind == 3 ? Theme.danger
+                                                        : line.kind == 4 ? Theme.warning
+                                                        : (line.kind == 1 || line.kind == 5) ? Theme.accent
+                                                        : line.kind == 2 ? Theme.positive
+                                                        : Theme.border;
+                                                }
+                                                Text {
+                                                    text: line.time;
+                                                    font-size: 11px;
+                                                    font-family: "monospace";
+                                                    color: Theme.text-dim;
+                                                }
+                                                Text {
+                                                    text: (line.kind == 1 ? "› " : "") + line.text;
+                                                    font-size: 12px;
+                                                    font-weight: line.bold ? 700 : 400;
+                                                    font-family: "monospace";
+                                                    color: line.has-custom-color ? line.custom-color
+                                                        : (line.kind == 1 || line.kind == 5) ? Theme.accent
+                                                        : line.kind == 2 ? Theme.positive
+                                                        : line.kind == 3 ? Theme.danger
+                                                        : line.kind == 4 ? Theme.warning
+                                                        : Theme.text;
+                                                    wrap: word-wrap;
+                                                    horizontal-stretch: 1;
+                                                }
                                             }
-                                            Text {
-                                                text: line.time;
-                                                font-size: 11px;
-                                                font-family: "monospace";
-                                                color: Theme.text-dim;
-                                            }
-                                            Text {
-                                                text: (line.kind == 1 ? "› " : "") + line.text;
-                                                font-size: 12px;
-                                                font-weight: line.bold ? 700 : 400;
-                                                font-family: "monospace";
-                                                color: line.has-custom-color ? line.custom-color
-                                                    : (line.kind == 1 || line.kind == 5) ? Theme.accent
-                                                    : line.kind == 2 ? Theme.positive
-                                                    : line.kind == 3 ? Theme.danger
-                                                    : line.kind == 4 ? Theme.warning
-                                                    : Theme.text;
-                                                wrap: word-wrap;
-                                                horizontal-stretch: 1;
+                                            lta := TouchArea {
+                                                enabled: line.kind == 1;
+                                                mouse-cursor: line.kind == 1 ? pointer : default;
+                                                clicked => {
+                                                    root.console-input = line.text;
+                                                    root.console-input-edited(line.text);
+                                                }
                                             }
                                         }
                                         Rectangle {
@@ -827,6 +893,64 @@ export component CockpitView inherits Rectangle {
                                     }
                                 }
                             }
+
+                            // Floating "↓ Latest" snap-to-bottom pill when user scrolled up
+                            if !root.console-auto-scroll: Rectangle {
+                                x: parent.width - self.width - 10px;
+                                y: parent.height - self.height - 8px;
+                                width: latest-lbl.preferred-width + 18px;
+                                height: 24px;
+                                border-radius: 999px;
+                                background: Theme.accent;
+                                drop-shadow-blur: 8px;
+                                drop-shadow-color: #00000055;
+                                latest-lbl := Text {
+                                    text: "↓ Latest";
+                                    font-size: 10.5px;
+                                    font-weight: 700;
+                                    color: #ffffff;
+                                    horizontal-alignment: center;
+                                    vertical-alignment: center;
+                                }
+                                TouchArea {
+                                    mouse-cursor: pointer;
+                                    clicked => {
+                                        root.console-auto-scroll = true;
+                                        console_scroll.content-y = min(0px, console_scroll.visible-height - console_scroll.content-height);
+                                    }
+                                }
+                            }
+                        }
+
+                        // Auto-hidden 1-line Tab Autocomplete & Inline Klipper Command Help Strip
+                        if console-suggestions.length > 0 || console-help-hint != "": HorizontalLayout {
+                            spacing: 6px;
+                            height: 24px;
+                            for sug in console-suggestions: Rectangle {
+                                horizontal-stretch: 0;
+                                height: 22px;
+                                y: (parent.height - self.height) / 2;
+                                border-radius: 6px;
+                                background: sta.has-hover ? Theme.accent.with-alpha(0.24) : Theme.card-elevated;
+                                border-width: 1px;
+                                border-color: Theme.accent.with-alpha(0.35);
+                                HorizontalLayout {
+                                    padding-left: 7px; padding-right: 7px;
+                                    Text { text: sug; font-size: 10.5px; font-family: "monospace"; font-weight: 600; color: Theme.accent; vertical-alignment: center; }
+                                }
+                                sta := TouchArea {
+                                    mouse-cursor: pointer;
+                                    clicked => { root.console-pick-suggestion(sug); }
+                                }
+                            }
+                            if console-help-hint != "": Text {
+                                horizontal-stretch: 1;
+                                text: console-help-hint;
+                                font-size: 10.5px;
+                                color: Theme.text-muted;
+                                vertical-alignment: center;
+                                overflow: elide;
+                            }
                         }
 
                         HorizontalLayout {
@@ -834,6 +958,13 @@ export component CockpitView inherits Rectangle {
                             FocusScope {
                                 horizontal-stretch: 1;
                                 height: 34px;
+                                capture-key-pressed(ev) => {
+                                    if ev.text == Key.Tab && root.console-input != "" {
+                                        root.console-tab-complete();
+                                        return accept;
+                                    }
+                                    return reject;
+                                }
                                 key-pressed(ev) => {
                                     if ev.text == Key.UpArrow {
                                         root.console-history-prev();
@@ -849,12 +980,14 @@ export component CockpitView inherits Rectangle {
                                     width: parent.width;
                                     height: parent.height;
                                     text <=> root.console-input;
-                                    placeholder: "Send G-code command… (↑/↓ history)";
+                                    placeholder: "Send G-code command… (Tab autocomplete, ↑/↓ history)";
                                     monospace: true;
+                                    edited(v) => { root.console-input-edited(v); }
                                     accepted(cmd) => {
                                         if (cmd != "") {
                                             root.send-gcode(cmd);
                                             root.console-input = "";
+                                            root.console-input-edited("");
                                         }
                                     }
                                 }
@@ -868,6 +1001,7 @@ export component CockpitView inherits Rectangle {
                                     if (root.console-input != "") {
                                         root.send-gcode(root.console-input);
                                         root.console-input = "";
+                                        root.console-input-edited("");
                                     }
                                 }
                             }
@@ -1100,9 +1234,9 @@ export component CockpitView inherits Rectangle {
 
                         Rectangle {
                             border-radius: 999px;
-                            background: #090c12bb;
+                            background: (!show-gantry && webcam-count > 1 && cam-sw-ta.has-hover) ? #1a2333dd : #090c12bb;
                             border-width: 1px;
-                            border-color: #ffffff20;
+                            border-color: (!show-gantry && webcam-count > 1) ? Theme.accent.with-alpha(0.45) : #ffffff20;
                             HorizontalLayout {
                                 padding-left: 10px; padding-right: 10px; spacing: 6px;
                                 if !show-gantry && cam-live: Rectangle {
@@ -1112,7 +1246,7 @@ export component CockpitView inherits Rectangle {
                                 }
                                 Text {
                                     text: !show-gantry
-                                        ? (cam-fps-str != "" ? (webcam-name + " · " + cam-fps-str) : webcam-name)
+                                        ? (cam-fps-str != "" ? (webcam-name + (webcam-count > 1 ? " ▾" : "") + " · " + cam-fps-str) : (webcam-name + (webcam-count > 1 ? " ▾" : "")))
                                         : "BED & GANTRY";
                                     font-size: 10.5px;
                                     font-weight: 700;
@@ -1122,9 +1256,23 @@ export component CockpitView inherits Rectangle {
                                     vertical-alignment: center;
                                 }
                             }
+                            cam-sw-ta := TouchArea {
+                                enabled: !root.show-gantry && root.webcam-count > 1;
+                                mouse-cursor: (!root.show-gantry && root.webcam-count > 1) ? pointer : default;
+                                clicked => { root.cycle-webcam(); }
+                            }
                         }
 
                         Rectangle { horizontal-stretch: 1; }
+
+                        if !show-gantry && cam-live: ModernButton {
+                            horizontal-stretch: 0;
+                            height: 26px;
+                            label: "Snap";
+                            variant: "secondary";
+                            pad-x: 8px; pad-y: 0px; font-sz: 10px;
+                            clicked => { root.save-camera-snapshot(); }
+                        }
 
                         if !show-gantry: SegmentedTrack {
                             height: 26px;
@@ -1266,7 +1414,7 @@ export component CockpitView inherits Rectangle {
                             }
                         }
 
-                        // Small Compact Thermal Graph with Y-axis scale labels
+                        // Small Compact Thermal Graph with Y-axis scale labels & pure-Slint hover crosshair
                         Well {
                             vertical-stretch: 1;
                             min-height: 58px;
@@ -1276,6 +1424,34 @@ export component CockpitView inherits Rectangle {
                                 height: parent.height;
                                 source: root.chart-image;
                                 image-fit: fill;
+                            }
+                            if root.chart-hovering: Rectangle {
+                                x: root.chart-hover-x;
+                                y: 0px;
+                                width: 1px;
+                                height: parent.height;
+                                background: Theme.text.with-alpha(0.55);
+                            }
+                            TouchArea {
+                                mouse-cursor: crosshair;
+                                pointer-event(ev) => {
+                                    if ev.kind == PointerEventKind.move {
+                                        root.chart-hovering = true;
+                                        root.chart-hover-x = max(0px, min(self.width - 1px, self.mouse-x));
+                                        if self.width > 1px {
+                                            root.hover-thermal-chart(self.mouse-x / self.width);
+                                        }
+                                    } else if ev.kind == PointerEventKind.cancel {
+                                        root.chart-hovering = false;
+                                        root.hover-thermal-chart(-1.0);
+                                    }
+                                }
+                                changed has-hover => {
+                                    if !self.has-hover {
+                                        root.chart-hovering = false;
+                                        root.hover-thermal-chart(-1.0);
+                                    }
+                                }
                             }
                             Text {
                                 x: 6px; y: 3px;
@@ -1298,23 +1474,36 @@ export component CockpitView inherits Rectangle {
                                 font-family: "monospace";
                                 color: Theme.text-dim;
                             }
-                            // Compact Legend Pill (Ext / Bed)
+                            // Compact Legend Pill (shows live hover readout when pointer is over chart)
                             Rectangle {
                                 x: parent.width - self.width - 6px;
                                 y: 4px;
                                 width: leg-row.preferred-width + 12px;
                                 height: 18px;
                                 border-radius: 5px;
-                                background: Theme.dark-mode ? #0b0f16cc : #ffffffd8;
+                                background: Theme.dark-mode ? #0b0f16dd : #ffffffe6;
                                 border-width: 1px;
-                                border-color: Theme.border;
+                                border-color: root.chart-hover-str != "" ? Theme.accent.with-alpha(0.45) : Theme.border;
                                 leg-row := HorizontalLayout {
                                     padding-left: 6px; padding-right: 6px;
                                     spacing: 6px;
-                                    Rectangle { width: 6px; height: 6px; border-radius: 3px; background: Theme.extruder; y: (parent.height - self.height) / 2; }
-                                    Text { text: "Ext"; font-size: 9.5px; font-weight: 600; color: Theme.text-muted; vertical-alignment: center; }
-                                    Rectangle { width: 6px; height: 6px; border-radius: 3px; background: Theme.bed; y: (parent.height - self.height) / 2; }
-                                    Text { text: "Bed"; font-size: 9.5px; font-weight: 600; color: Theme.text-muted; vertical-alignment: center; }
+                                    if root.chart-hover-str != "": Text {
+                                        text: root.chart-hover-str;
+                                        font-size: 9.5px;
+                                        font-family: "monospace";
+                                        font-weight: 700;
+                                        color: Theme.text;
+                                        vertical-alignment: center;
+                                    }
+                                    if root.chart-hover-str == "": HorizontalLayout {
+                                        spacing: 6px;
+                                        Rectangle { width: 6px; height: 6px; border-radius: 3px; background: Theme.extruder; y: (parent.height - self.height) / 2; }
+                                        Text { text: "Ext"; font-size: 9.5px; font-weight: 600; color: Theme.text-muted; vertical-alignment: center; }
+                                        Rectangle { width: 6px; height: 6px; border-radius: 3px; background: Theme.bed; y: (parent.height - self.height) / 2; }
+                                        Text { text: "Bed"; font-size: 9.5px; font-weight: 600; color: Theme.text-muted; vertical-alignment: center; }
+                                        if root.has-chamber-curve: Rectangle { width: 6px; height: 6px; border-radius: 3px; background: Theme.positive; y: (parent.height - self.height) / 2; }
+                                        if root.has-chamber-curve: Text { text: "Chm"; font-size: 9.5px; font-weight: 600; color: Theme.text-muted; vertical-alignment: center; }
+                                    }
                                 }
                             }
                         }

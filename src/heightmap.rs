@@ -1127,17 +1127,18 @@ fn draw_ring(
 // Exclude Object 2D Bed Map
 // ---------------------------------------------------------------------------
 
-/// Renders a 2D Exclude Object bed map showing active, pending, and excluded part footprints.
+/// Renders a 2D Exclude Object bed map showing active, pending, hovered, and excluded part footprints.
 pub fn render_exclude_map(
     eo: &ExcludeObjectState,
     min_x: f32,
     min_y: f32,
     bed_x: f32,
     bed_y: f32,
+    hovered_name: Option<&str>,
     dark_mode: bool,
 ) -> Image {
-    let w: u32 = 320;
-    let h: u32 = 220;
+    let w: u32 = 340;
+    let h: u32 = 340;
     let mut buf = SharedPixelBuffer::<Rgba8Pixel>::new(w, h);
     let pixels = buf.make_mut_slice();
 
@@ -1173,11 +1174,17 @@ pub fn render_exclude_map(
     for obj in &eo.objects {
         let is_excluded = eo.excluded_objects.iter().any(|e| e == &obj.name);
         let is_current = eo.current_object.as_deref() == Some(obj.name.as_str());
+        let is_hovered = !is_excluded && hovered_name == Some(obj.name.as_str());
 
         let (fill, border) = if is_excluded {
             (
-                Rgba8Pixel::new(244, 63, 94, 80),
-                Rgba8Pixel::new(244, 63, 94, 230),
+                Rgba8Pixel::new(244, 63, 94, 70),
+                Rgba8Pixel::new(244, 63, 94, 220),
+            )
+        } else if is_hovered {
+            (
+                Rgba8Pixel::new(251, 191, 36, 130),
+                Rgba8Pixel::new(251, 191, 36, 255),
             )
         } else if is_current {
             (
@@ -1187,7 +1194,7 @@ pub fn render_exclude_map(
         } else {
             (
                 Rgba8Pixel::new(52, 211, 153, 85),
-                Rgba8Pixel::new(52, 211, 153, 210),
+                Rgba8Pixel::new(52, 211, 153, 215),
             )
         };
 
@@ -1199,16 +1206,130 @@ pub fn render_exclude_map(
         let y0 = ((1.0 - ((obj.max_y - min_y) / by).clamp(0.0, 1.0)) * (h - 1) as f32)
             .min(y1.saturating_sub(8) as f32) as u32;
 
-        for y in y0..=y1 {
-            for x in x0..=x1 {
-                let on_edge = x == x0 || x == x1 || y == y0 || y == y1;
-                let c = if on_edge { border } else { fill };
-                blend_px(pixels, w, x, y, c);
+        if obj.polygon.len() >= 3 {
+            // Fill exact polygon via point-in-polygon over its pixel bounding box
+            for y in y0..=y1 {
+                let bed_py = min_y + (1.0 - y as f32 / (h - 1) as f32) * by;
+                for x in x0..=x1 {
+                    let bed_px = min_x + (x as f32 / (w - 1) as f32) * bx;
+                    if point_in_polygon(bed_px, bed_py, &obj.polygon) {
+                        blend_px(pixels, w, x, y, fill);
+                    }
+                }
+            }
+            // Crisp polygon outline
+            let n = obj.polygon.len();
+            for i in 0..n {
+                let p0 = obj.polygon[i];
+                let p1 = obj.polygon[(i + 1) % n];
+                let px0 = ((p0[0] - min_x) / bx).clamp(0.0, 1.0) * (w - 1) as f32;
+                let py0 = (1.0 - ((p0[1] - min_y) / by).clamp(0.0, 1.0)) * (h - 1) as f32;
+                let px1 = ((p1[0] - min_x) / bx).clamp(0.0, 1.0) * (w - 1) as f32;
+                let py1 = (1.0 - ((p1[1] - min_y) / by).clamp(0.0, 1.0)) * (h - 1) as f32;
+                draw_line_2d(pixels, w, h, px0, py0, px1, py1, border);
+            }
+        } else {
+            for y in y0..=y1 {
+                for x in x0..=x1 {
+                    let on_edge = x == x0 || x == x1 || y == y0 || y == y1
+                        || (is_hovered && (x == x0 + 1 || x + 1 == x1 || y == y0 + 1 || y + 1 == y1));
+                    let c = if on_edge { border } else { fill };
+                    blend_px(pixels, w, x, y, c);
+                }
             }
         }
     }
 
     Image::from_rgba8(buf)
+}
+
+fn draw_line_2d(
+    pixels: &mut [Rgba8Pixel],
+    w: u32,
+    h: u32,
+    x0: f32,
+    y0: f32,
+    x1: f32,
+    y1: f32,
+    col: Rgba8Pixel,
+) {
+    let steps = (x1 - x0).abs().max((y1 - y0).abs()).ceil().max(1.0) as i32;
+    for s in 0..=steps {
+        let t = s as f32 / steps as f32;
+        let x = (x0 + (x1 - x0) * t).round() as i32;
+        let y = (y0 + (y1 - y0) * t).round() as i32;
+        if x >= 0 && y >= 0 && (x as u32) < w && (y as u32) < h {
+            blend_px(pixels, w, x as u32, y as u32, col);
+        }
+    }
+}
+
+/// Ray-casting point-in-polygon test in bed coordinates.
+pub fn point_in_polygon(px: f32, py: f32, poly: &[[f32; 2]]) -> bool {
+    if poly.len() < 3 {
+        return false;
+    }
+    let mut inside = false;
+    let mut j = poly.len() - 1;
+    for i in 0..poly.len() {
+        let xi = poly[i][0];
+        let yi = poly[i][1];
+        let xj = poly[j][0];
+        let yj = poly[j][1];
+        let intersect =
+            ((yi > py) != (yj > py)) && (px < (xj - xi) * (py - yi) / ((yj - yi) + 1e-12) + xi);
+        if intersect {
+            inside = !inside;
+        }
+        j = i;
+    }
+    inside
+}
+
+/// Hit-tests normalized `(u, v)` in `[0, 1]` on the Exclude Object 2D bed map.
+/// Ignores already-excluded objects, checks exact polygon first (smallest bbox area wins),
+/// then falls back to smallest-area AABB for center-only objects.
+pub fn hit_test_exclude_object(
+    eo: &ExcludeObjectState,
+    u: f32,
+    v: f32,
+    min_x: f32,
+    min_y: f32,
+    bed_x: f32,
+    bed_y: f32,
+) -> Option<String> {
+    if !(0.0..=1.0).contains(&u) || !(0.0..=1.0).contains(&v) {
+        return None;
+    }
+    let bx = bed_x.max(10.0);
+    let by = bed_y.max(10.0);
+    let px = min_x + u * bx;
+    let py = min_y + (1.0 - v) * by;
+
+    let mut best_poly: Option<(f32, &str)> = None;
+    let mut best_aabb: Option<(f32, &str)> = None;
+
+    for obj in &eo.objects {
+        if eo.excluded_objects.iter().any(|e| e == &obj.name) {
+            continue;
+        }
+        let area = ((obj.max_x - obj.min_x).max(1.0)) * ((obj.max_y - obj.min_y).max(1.0));
+        if obj.polygon.len() >= 3 {
+            if point_in_polygon(px, py, &obj.polygon) {
+                if best_poly.map(|(a, _)| area < a).unwrap_or(true) {
+                    best_poly = Some((area, obj.name.as_str()));
+                }
+            }
+        } else if px >= obj.min_x && px <= obj.max_x && py >= obj.min_y && py <= obj.max_y {
+            if best_aabb.map(|(a, _)| area < a).unwrap_or(true) {
+                best_aabb = Some((area, obj.name.as_str()));
+            }
+        }
+    }
+
+    best_poly
+        .or(best_aabb)
+        .map(|(_, name)| name.to_string())
 }
 
 /// Classic scientific RdYlBu diverging colormap (matches Mainsail ECharts heightmap):
