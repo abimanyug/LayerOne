@@ -202,7 +202,7 @@ export component CockpitView inherits Rectangle {
     callback pin-cam-ref();
     callback clear-cam-ref();
     callback toggle-cam-loupe(bool);
-    callback update-cam-loupe(float, float);
+    callback update-cam-loupe(float, float, float, bool);
     callback scope-click-jog(float, float);
     callback toggle-soak-notify();
 
@@ -1285,6 +1285,8 @@ export component CockpitView inherits Rectangle {
                                     root.update-cam-loupe(
                                         clamp(self.mouse-x / max(1px, parent.width), 0.0, 1.0),
                                         clamp(self.mouse-y / max(1px, parent.height), 0.0, 1.0),
+                                        parent.width / max(1px, parent.height),
+                                        root.cam-fill,
                                     );
                                 }
                             }

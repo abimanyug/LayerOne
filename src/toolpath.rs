@@ -6,7 +6,7 @@ use crate::state::{BedMeshState, ExcludeObjectEntry};
 use slint::{Image, Rgb8Pixel, SharedPixelBuffer};
 use std::collections::VecDeque;
 use std::fs::File;
-use std::io::{BufRead, BufReader};
+use std::io::{BufRead, BufReader, Read, Seek, SeekFrom};
 use std::path::Path;
 
 #[derive(Debug, Clone, Copy)]
@@ -121,7 +121,7 @@ pub fn parse_gcode_window(
 
         for t in toks {
             let b = t.as_bytes();
-            if b.len() < 2 {
+            if b.len() < 2 || !b[0].is_ascii_alphabetic() {
                 continue;
             }
             let val = match t[1..].parse::<f32>() {
@@ -312,15 +312,62 @@ pub fn render_nozzle_scope(
     draw_filled_circle(&mut buf, w, h, nx, ny, 2.2, active_color, 1.0);
 
     Image::from_rgb8(SharedPixelBuffer::<Rgb8Pixel>::clone_from_slice(
-        &buf, width, height,
+        &buf, w as u32, h as u32,
     ))
 }
 
+fn parse_slicer_comment_meta(comment: &str, xray: &mut LocalGcodeXray) {
+    let c = comment.trim();
+    if let Some((k, v)) = c.split_once('=') {
+        let key = k.trim();
+        let val = v.trim();
+        match key {
+            "filament_type" if xray.filament_type.is_empty() => {
+                xray.filament_type = val.to_string();
+            }
+            "nozzle_diameter" if xray.nozzle_diameter.is_none() => {
+                xray.nozzle_diameter = val
+                    .split([',', ';'])
+                    .next()
+                    .and_then(|s| s.trim().parse::<f32>().ok());
+            }
+            "first_layer_temperature" | "nozzle_temperature_initial_layer"
+                if xray.first_layer_extr_temp.is_none() =>
+            {
+                xray.first_layer_extr_temp = val
+                    .split([',', ';'])
+                    .next()
+                    .and_then(|s| s.trim().parse::<f32>().ok());
+            }
+            "first_layer_bed_temperature" | "bed_temperature_initial_layer"
+                if xray.first_layer_bed_temp.is_none() =>
+            {
+                xray.first_layer_bed_temp = val
+                    .split([',', ';'])
+                    .next()
+                    .and_then(|s| s.trim().parse::<f32>().ok());
+            }
+            "filament used [mm]" if xray.filament_total_mm.is_none() => {
+                xray.filament_total_mm = val.parse::<f64>().ok();
+            }
+            "total filament used [g]" | "filament used [g]"
+                if xray.filament_weight_g.is_none() =>
+            {
+                xray.filament_weight_g = val.parse::<f64>().ok();
+            }
+            "estimated printing time (normal mode)" if xray.estimated_time.is_none() => {
+                xray.estimated_time = parse_slicer_duration(val);
+            }
+            _ => {}
+        }
+    }
+}
+
 /// Parses a local OrcaSlicer / PrusaSlicer / Cura `.gcode` file in `<5 ms` by reading
-/// header metadata + Layer-0 XY moves only (stops immediately once Layer 1 begins).
+/// header + Layer-0 XY moves, then seeking to the trailing 64 KB footer for slicer metadata.
 pub fn parse_local_gcode_preflight(path: &Path) -> Result<LocalGcodeXray, String> {
-    let file = File::open(path).map_err(|e| format!("Open failed: {e}"))?;
-    let reader = BufReader::new(file);
+    let mut file = File::open(path).map_err(|e| format!("Open failed: {e}"))?;
+    let file_len = file.metadata().map(|m| m.len()).unwrap_or(0);
     let mut xray = LocalGcodeXray {
         filename: path
             .file_name()
@@ -342,122 +389,102 @@ pub fn parse_local_gcode_preflight(path: &Path) -> Result<LocalGcodeXray, String
     let mut raw_pts: Vec<[f32; 2]> = Vec::with_capacity(256);
     let mut lines_read: usize = 0;
 
-    for line_res in reader.lines() {
-        let Ok(raw) = line_res else { break };
-        lines_read += 1;
-        if lines_read > 60_000 {
-            break;
-        }
-        let trimmed = raw.trim();
-
-        // Parse slicer header comments (OrcaSlicer / PrusaSlicer / Bambu / Cura)
-        if let Some(comment) = trimmed.strip_prefix(';') {
-            let c = comment.trim();
-            if c.starts_with("LAYER_CHANGE") || c.starts_with("LAYER:") {
-                if in_layer0 && !raw_pts.is_empty() {
-                    layer0_done = true;
-                } else if c.contains("LAYER:0") || c.starts_with("LAYER_CHANGE") {
-                    in_layer0 = true;
-                }
-            } else if c.starts_with("LAYER:1") && !raw_pts.is_empty() {
-                layer0_done = true;
+    {
+        let reader = BufReader::new(&mut file);
+        for line_res in reader.lines() {
+            let Ok(raw) = line_res else { break };
+            lines_read += 1;
+            if lines_read > 25_000 {
+                break;
             }
-            if let Some((k, v)) = c.split_once('=') {
-                let key = k.trim();
-                let val = v.trim();
-                match key {
-                    "filament_type" if xray.filament_type.is_empty() => {
-                        xray.filament_type = val.to_string();
+            let trimmed = raw.trim();
+
+            if let Some(comment) = trimmed.strip_prefix(';') {
+                let c = comment.trim();
+                if c.starts_with("LAYER_CHANGE") || c.starts_with("LAYER:") {
+                    if in_layer0 && !raw_pts.is_empty() {
+                        layer0_done = true;
+                    } else if c.contains("LAYER:0") || c.starts_with("LAYER_CHANGE") {
+                        in_layer0 = true;
                     }
-                    "nozzle_diameter" if xray.nozzle_diameter.is_none() => {
-                        xray.nozzle_diameter = val
-                            .split([',', ';'])
-                            .next()
-                            .and_then(|s| s.trim().parse::<f32>().ok());
+                } else if c.starts_with("LAYER:1") && !raw_pts.is_empty() {
+                    layer0_done = true;
+                }
+                parse_slicer_comment_meta(c, &mut xray);
+                if layer0_done {
+                    break;
+                }
+                continue;
+            }
+
+            if layer0_done {
+                break;
+            }
+
+            let code = trimmed.split(';').next().unwrap_or("").trim();
+            if !code.starts_with("G0 ") && !code.starts_with("G1 ") {
+                continue;
+            }
+            let mut nx = cur_x;
+            let mut ny = cur_y;
+            let mut extruding = false;
+            for tok in code.split_whitespace().skip(1) {
+                let b = tok.as_bytes();
+                if b.len() < 2 || !b[0].is_ascii_alphabetic() {
+                    continue;
+                }
+                let Ok(v) = tok[1..].parse::<f32>() else {
+                    continue;
+                };
+                match b[0] {
+                    b'X' | b'x' => nx = Some(v),
+                    b'Y' | b'y' => ny = Some(v),
+                    b'Z' | b'z' => {
+                        if v > 0.45 && !raw_pts.is_empty() {
+                            layer0_done = true;
+                        }
+                        cur_z = v;
                     }
-                    "first_layer_temperature" | "nozzle_temperature_initial_layer"
-                        if xray.first_layer_extr_temp.is_none() =>
-                    {
-                        xray.first_layer_extr_temp = val
-                            .split([',', ';'])
-                            .next()
-                            .and_then(|s| s.trim().parse::<f32>().ok());
-                    }
-                    "first_layer_bed_temperature" | "bed_temperature_initial_layer"
-                        if xray.first_layer_bed_temp.is_none() =>
-                    {
-                        xray.first_layer_bed_temp = val
-                            .split([',', ';'])
-                            .next()
-                            .and_then(|s| s.trim().parse::<f32>().ok());
-                    }
-                    "filament used [mm]" if xray.filament_total_mm.is_none() => {
-                        xray.filament_total_mm = val.parse::<f64>().ok();
-                    }
-                    "total filament used [g]" | "filament used [g]"
-                        if xray.filament_weight_g.is_none() =>
-                    {
-                        xray.filament_weight_g = val.parse::<f64>().ok();
-                    }
-                    "estimated printing time (normal mode)" if xray.estimated_time.is_none() => {
-                        xray.estimated_time = parse_slicer_duration(val);
-                    }
+                    b'E' | b'e' if v > 0.0 => extruding = true,
                     _ => {}
                 }
             }
-            continue;
-        }
-
-        if layer0_done {
-            // Stop once we have Layer-0 footprint and core metadata
-            if !xray.filament_type.is_empty() && xray.first_layer_bed_temp.is_some() {
-                break;
-            }
-            continue;
-        }
-
-        let code = trimmed.split(';').next().unwrap_or("").trim();
-        if !code.starts_with("G0 ") && !code.starts_with("G1 ") {
-            continue;
-        }
-        let mut nx = cur_x;
-        let mut ny = cur_y;
-        let mut extruding = false;
-        for tok in code.split_whitespace().skip(1) {
-            let b = tok.as_bytes();
-            if b.len() < 2 {
-                continue;
-            }
-            let Ok(v) = tok[1..].parse::<f32>() else {
-                continue;
-            };
-            match b[0] {
-                b'X' | b'x' => nx = Some(v),
-                b'Y' | b'y' => ny = Some(v),
-                b'Z' | b'z' => {
-                    if v > 0.45 && !raw_pts.is_empty() {
-                        layer0_done = true;
+            if extruding && !layer0_done && cur_z <= 0.45 {
+                in_layer0 = true;
+                if let (Some(x), Some(y)) = (nx, ny) {
+                    xray.min_x = xray.min_x.min(x);
+                    xray.max_x = xray.max_x.max(x);
+                    xray.min_y = xray.min_y.min(y);
+                    xray.max_y = xray.max_y.max(y);
+                    if raw_pts.len() < 2048 {
+                        raw_pts.push([x, y]);
                     }
-                    cur_z = v;
-                }
-                b'E' | b'e' if v > 0.0 => extruding = true,
-                _ => {}
-            }
-        }
-        if extruding && !layer0_done && cur_z <= 0.45 {
-            in_layer0 = true;
-            if let (Some(x), Some(y)) = (nx, ny) {
-                xray.min_x = xray.min_x.min(x);
-                xray.max_x = xray.max_x.max(x);
-                xray.min_y = xray.min_y.min(y);
-                xray.max_y = xray.max_y.max(y);
-                if raw_pts.len() < 2048 {
-                    raw_pts.push([x, y]);
                 }
             }
+            cur_x = nx;
+            cur_y = ny;
         }
-        cur_x = nx;
-        cur_y = ny;
+    }
+
+    // OrcaSlicer / PrusaSlicer / Bambu Studio write material, nozzle, temps, and ETA in the footer
+    let need_footer = xray.filament_type.is_empty()
+        || xray.nozzle_diameter.is_none()
+        || xray.first_layer_extr_temp.is_none()
+        || xray.first_layer_bed_temp.is_none()
+        || xray.estimated_time.is_none();
+    if need_footer && file_len > 0 {
+        let seek_pos = file_len.saturating_sub(65_536);
+        if file.seek(SeekFrom::Start(seek_pos)).is_ok() {
+            let mut tail = Vec::with_capacity(65_536);
+            if file.read_to_end(&mut tail).is_ok() {
+                let tail_str = String::from_utf8_lossy(&tail);
+                for raw in tail_str.lines() {
+                    if let Some(comment) = raw.trim().strip_prefix(';') {
+                        parse_slicer_comment_meta(comment, &mut xray);
+                    }
+                }
+            }
+        }
     }
 
     if raw_pts.len() >= 3 {

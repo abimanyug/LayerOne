@@ -257,9 +257,38 @@ impl Controller {
         self.probe_drift_active = false;
         self.probe_drive_done = false;
         self.pending_modal = None;
+        self.z_pending_delta = 0.0;
+        self.z_pending_ticks = 0;
+        self.scope_segments.clear();
+        self.scope_trail.clear();
+        self.scope_last_filename.clear();
+        self.scope_last_fetch_byte = 0;
+        self.soak_samples.clear();
+        self.soak_notified = false;
+        self.preflight_local_path = None;
+        self.config_pending_find_section = None;
+        if let Ok(mut g) = self.last_cam_rgb.lock() {
+            *g = None;
+        }
+        if let Ok(mut g) = self.last_cam_fullres.lock() {
+            *g = None;
+        }
 
         win.set_modal_visible(false);
         win.set_gate_editor_visible(false);
+        win.set_z_micrometer_visible(false);
+        win.set_z_pending_delta(0.0);
+        win.set_z_pending_str("".into());
+        win.set_cam_has_ref(false);
+        win.set_cam_ref_image(Image::default());
+        win.set_cam_wiper_mode(0);
+        win.set_has_nozzle_scope(false);
+        win.set_nozzle_scope_image(Image::default());
+        win.set_soak_visible(false);
+        win.set_preflight_visible(false);
+        win.set_preflight_is_local(false);
+        win.set_preflight_has_mesh_xray(false);
+        win.set_preflight_mesh_xray_summary("".into());
         win.set_config_active_path("".into());
         win.set_config_is_image(false);
         win.set_config_preview_image(Image::default());
@@ -383,6 +412,9 @@ impl Controller {
     fn stop_camera(&mut self) {
         if let Some(h) = self.cam_task.take() {
             h.abort();
+        }
+        if let Ok(mut g) = self.last_cam_fullres.lock() {
+            *g = None;
         }
         self.cam_status = CameraStatus::Idle;
     }
@@ -2691,10 +2723,12 @@ impl Controller {
                 }
                 MoonrakerEvent::GcodeUploadedForPreflight(fname) => {
                     self.preflight_filename = fname.clone();
+                    self.preflight_local_path = None;
                     self.preflight_extr_temp = None;
                     self.preflight_bed_temp = None;
                     win.set_preflight_filename(fname.into());
                     win.set_preflight_loading(true);
+                    win.set_preflight_is_local(false);
                     win.set_preflight_has_thumb(false);
                     win.set_preflight_thumb(Image::default());
                     win.set_preflight_duration("--".into());
@@ -2702,6 +2736,8 @@ impl Controller {
                     win.set_preflight_material("--".into());
                     win.set_preflight_nozzle("--".into());
                     win.set_preflight_temps("--".into());
+                    win.set_preflight_has_mesh_xray(false);
+                    win.set_preflight_mesh_xray_summary("".into());
                     win.set_preflight_warnings(ModelRc::new(VecModel::from(Vec::<SharedString>::new())));
                     win.set_preflight_mmu_mismatch(false);
                     win.set_preflight_can_preheat(false);
@@ -4906,6 +4942,10 @@ pub fn run(
         win.on_confirm_preflight_print(move || {
             let Some(win) = w.upgrade() else { return };
             let mut ctrl = c.borrow_mut();
+            if !ctrl.state.connection.is_connected() || ctrl.state.klippy_state != "ready" {
+                ctrl.toast(&win, "Printer is not ready to start a print");
+                return;
+            }
             if matches!(ctrl.state.print_state.as_str(), "printing" | "paused") {
                 ctrl.toast(&win, "Cannot start a new print while a job is active");
                 return;
@@ -5504,10 +5544,11 @@ pub fn run(
             };
             let fmt_gate_cmd = |target_idx: i32, src: &MmuGate| -> String {
                 let fmt_val = |v: &str| {
-                    if v.is_empty() || v.contains(' ') {
-                        format!("\"{v}\"")
+                    let clean = v.trim().replace(['"', ';', '\r', '\n'], "");
+                    if clean.is_empty() || clean.contains(' ') {
+                        format!("\"{clean}\"")
                     } else {
-                        v.to_string()
+                        clean
                     }
                 };
                 let hex = if src.has_color {
@@ -6966,18 +7007,41 @@ pub fn run(
     {
         let c = Rc::clone(&ctrl);
         win.on_toggle_cam_loupe(move |on| {
-            c.borrow().cam_capture_fullres.store(on, Ordering::Relaxed);
+            let ctrl = c.borrow();
+            ctrl.cam_capture_fullres.store(on, Ordering::Relaxed);
+            if !on {
+                if let Ok(mut g) = ctrl.last_cam_fullres.lock() {
+                    *g = None;
+                }
+            }
         });
     }
     {
         let c = Rc::clone(&ctrl);
         let w = win.as_weak();
-        win.on_update_cam_loupe(move |nx, ny| {
+        win.on_update_cam_loupe(move |nx, ny, stage_aspect, is_cover| {
             let Some(win) = w.upgrade() else { return };
             let ctrl = c.borrow();
+            let map_uv = |fw: u32, fh: u32| -> (f32, f32) {
+                let fa = fw.max(1) as f32 / fh.max(1) as f32;
+                let sa = stage_aspect.max(0.1);
+                let (u, v) = if is_cover {
+                    if fa > sa {
+                        (0.5 + (nx - 0.5) * (sa / fa), ny)
+                    } else {
+                        (nx, 0.5 + (ny - 0.5) * (fa / sa))
+                    }
+                } else if fa > sa {
+                    (nx, 0.5 + (ny - 0.5) * (fa / sa))
+                } else {
+                    (0.5 + (nx - 0.5) * (sa / fa), ny)
+                };
+                (u.clamp(0.0, 1.0), v.clamp(0.0, 1.0))
+            };
             let full_opt = ctrl.last_cam_fullres.lock().ok().and_then(|g| g.clone());
             if let Some(fr) = full_opt {
-                if let Some(crop) = crop_optical_loupe(&fr, nx, ny, 140) {
+                let (u, v) = map_uv(fr.width, fr.height);
+                if let Some(crop) = crop_optical_loupe(&fr, u, v, 140) {
                     win.set_cam_loupe_image(Image::from_rgb8(crop));
                     return;
                 }
@@ -6990,7 +7054,8 @@ pub fn run(
                     height: pb.height(),
                     rgb: pb.as_bytes().to_vec(),
                 };
-                if let Some(crop) = crop_optical_loupe(&fr, nx, ny, 140) {
+                let (u, v) = map_uv(fr.width, fr.height);
+                if let Some(crop) = crop_optical_loupe(&fr, u, v, 140) {
                     win.set_cam_loupe_image(Image::from_rgb8(crop));
                 }
             }
@@ -7012,9 +7077,20 @@ pub fn run(
             } else {
                 (0.0, ctrl.config.bed_size_x.max(100.0), 0.0, ctrl.config.bed_size_y.max(100.0))
             };
-            let tx = (min_x + nx.clamp(0.0, 1.0) * (max_x - min_x)).clamp(min_x, max_x);
-            let ty = (min_y + ny.clamp(0.0, 1.0) * (max_y - min_y)).clamp(min_y, max_y);
-            let cmd = format!("G90\nG0 X{tx:.1} Y{ty:.1} F9000");
+            // Invert render_nozzle_scope's exact 260x260 pad=14px centered aspect-ratio mapping
+            let (w_px, h_px, pad) = (260.0f32, 260.0f32, 14.0f32);
+            let rx = (max_x - min_x).max(10.0);
+            let ry = (max_y - min_y).max(10.0);
+            let scale = ((w_px - pad * 2.0) / rx).min((h_px - pad * 2.0) / ry);
+            let ox = (w_px - rx * scale) * 0.5;
+            let oy = (h_px - ry * scale) * 0.5;
+            let px = nx.clamp(0.0, 1.0) * w_px;
+            let py = (1.0 - ny.clamp(0.0, 1.0)) * h_px;
+            let tx = (min_x + (px - ox) / scale).clamp(min_x, max_x);
+            let ty = (max_y - (py - oy) / scale).clamp(min_y, max_y);
+            let cmd = format!(
+                "SAVE_GCODE_STATE NAME=_layerone_scope\nG90\nG0 X{tx:.1} Y{ty:.1} F9000\nRESTORE_GCODE_STATE NAME=_layerone_scope"
+            );
             let _ = ctrl.cmd_tx.send(MoonrakerCommand::SendGcode(cmd));
             ctrl.toast(&win, format!("Jogging to X{tx:.1} Y{ty:.1}"));
         });
@@ -7756,13 +7832,15 @@ pub fn run(
         // 250ms Vernier Z-Micrometer debounce coalescer
         if ctrl.z_pending_ticks > 0 {
             ctrl.z_pending_ticks -= 1;
-            if ctrl.z_pending_ticks == 0 && ctrl.z_pending_delta.abs() >= 0.0005 {
+            if ctrl.z_pending_ticks == 0 {
                 let d = ctrl.z_pending_delta;
                 ctrl.z_pending_delta = 0.0;
                 win.set_z_pending_delta(0.0);
                 win.set_z_pending_str("".into());
-                let cmd = format!("SET_GCODE_OFFSET Z_ADJUST={d:+.3} MOVE=1");
-                let _ = ctrl.cmd_tx.send(MoonrakerCommand::SendGcode(cmd));
+                if d.abs() >= 0.0005 {
+                    let cmd = format!("SET_GCODE_OFFSET Z_ADJUST={d:+.3} MOVE=1");
+                    let _ = ctrl.cmd_tx.send(MoonrakerCommand::SendGcode(cmd));
+                }
             }
         }
 

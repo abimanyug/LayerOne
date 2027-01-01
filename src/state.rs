@@ -1112,7 +1112,13 @@ impl PrinterState {
         self.homed_axes.clear();
         self.steppers_enabled = false;
         self.save_config_pending = false;
+        self.save_config_pending_items.clear();
         self.extruder_nozzle_diameter = None;
+        self.canbus_stats.clear();
+        self.has_skew_correction = false;
+        self.skew_profile.clear();
+        self.bed_screws_names.clear();
+        self.extra_thermal_max_temps.clear();
         self.z_offset = 0.0;
         self.z_offset_uses_probe = false;
         self.has_z_offset_apply_probe = false;

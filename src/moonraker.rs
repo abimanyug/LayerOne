@@ -2479,7 +2479,11 @@ async fn fetch_gcode_range(
 ) {
     let encoded: String = filename
         .split('/')
-        .map(|seg| url::form_urlencoded::byte_serialize(seg.as_bytes()).collect::<String>())
+        .map(|seg| {
+            url::form_urlencoded::byte_serialize(seg.as_bytes())
+                .collect::<String>()
+                .replace('+', "%20")
+        })
         .collect::<Vec<_>>()
         .join("/");
     let url = format!("{base_url}/server/files/gcodes/{encoded}");
@@ -2491,7 +2495,12 @@ async fn fetch_gcode_range(
         req = req.header("X-Api-Key", api_key);
     }
     if let Ok(resp) = req.send().await {
-        if resp.status().is_success() || resp.status().as_u16() == 206 {
+        let code = resp.status().as_u16();
+        let valid_range = code == 206
+            || (code == 200
+                && start_byte == 0
+                && resp.content_length().unwrap_or(0) <= 512 * 1024);
+        if valid_range {
             if let Ok(bytes) = resp.bytes().await {
                 let _ = evt_tx.send(MoonrakerEvent::GcodeRangeLoaded {
                     filename: filename.to_string(),

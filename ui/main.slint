@@ -458,7 +458,7 @@ export component AppWindow inherits Window {
     callback pin-cam-ref();
     callback clear-cam-ref();
     callback toggle-cam-loupe(bool);
-    callback update-cam-loupe(float, float);
+    callback update-cam-loupe(float, float, float, bool);
     callback scope-click-jog(float, float);
     callback toggle-soak-notify();
     callback nudge-z-micrometer(float);
@@ -1015,7 +1015,7 @@ export component AppWindow inherits Window {
                 pin-cam-ref => { root.pin-cam-ref(); }
                 clear-cam-ref => { root.clear-cam-ref(); }
                 toggle-cam-loupe(on) => { root.toggle-cam-loupe(on); }
-                update-cam-loupe(nx, ny) => { root.update-cam-loupe(nx, ny); }
+                update-cam-loupe(nx, ny, sa, cov) => { root.update-cam-loupe(nx, ny, sa, cov); }
                 scope-click-jog(nx, ny) => { root.scope-click-jog(nx, ny); }
                 toggle-soak-notify => { root.toggle-soak-notify(); }
             }
@@ -1940,6 +1940,8 @@ export component AppWindow inherits Window {
                         root.update-cam-loupe(
                             clamp(self.mouse-x / max(1px, parent.width), 0.0, 1.0),
                             clamp(self.mouse-y / max(1px, parent.height), 0.0, 1.0),
+                            parent.width / max(1px, parent.height),
+                            false,
                         );
                     }
                 }
