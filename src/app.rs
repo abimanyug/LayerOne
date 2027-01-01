@@ -38,6 +38,7 @@ slint::include_modules!();
 #[derive(Debug, Clone)]
 enum ConfirmAction {
     EmergencyStop,
+    FirmwareRestart,
     CancelPrint,
     DeleteFile(String),
     ExcludeObject(String),
@@ -5129,6 +5130,10 @@ pub fn run(
                     ConfirmAction::EmergencyStop => {
                         let _ = ctrl.cmd_tx.send(MoonrakerCommand::EmergencyStop);
                     }
+                    ConfirmAction::FirmwareRestart => {
+                        let _ = ctrl.cmd_tx.send(MoonrakerCommand::FirmwareRestart);
+                        ctrl.toast(&win, "Restarting Klipper firmware…");
+                    }
                     ConfirmAction::CancelPrint => {
                         let _ = ctrl.cmd_tx.send(MoonrakerCommand::CancelPrint);
                     }
@@ -6337,14 +6342,22 @@ pub fn run(
         let c = Rc::clone(&ctrl);
         let w = win.as_weak();
         win.on_firmware_restart(move || {
+            let Some(win) = w.upgrade() else { return };
             let mut ctrl = c.borrow_mut();
             if matches!(ctrl.state.print_state.as_str(), "printing" | "paused") {
-                if let Some(win) = w.upgrade() {
-                    ctrl.toast(&win, "Firmware restart disabled during active print");
-                }
+                ctrl.pending_modal = Some(ConfirmAction::FirmwareRestart);
+                win.set_modal_title("Restart Klipper Firmware?".into());
+                win.set_modal_body(
+                    "A print is currently active. Restarting firmware will immediately abort the print and turn off heaters."
+                        .into(),
+                );
+                win.set_modal_confirm_label("Restart Firmware".into());
+                win.set_modal_danger(true);
+                win.set_modal_visible(true);
                 return;
             }
             let _ = ctrl.cmd_tx.send(MoonrakerCommand::FirmwareRestart);
+            ctrl.toast(&win, "Restarting Klipper firmware…");
         });
     }
     {

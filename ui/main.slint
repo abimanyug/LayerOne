@@ -792,61 +792,107 @@ export component AppWindow inherits Window {
                     y: (parent.height - self.height) / 2;
                     clicked => { root.request-save-config(); }
                 }
-                if connected && show-connection-banner: ModernButton {
-                    horizontal-stretch: 0;
-                    height: 28px;
-                    label: "Restart FW";
-                    variant: "tinted";
-                    tint: Theme.warning;
-                    enabled: !root.print-active;
-                    pad-x: 11px; pad-y: 0px;
-                    y: (parent.height - self.height) / 2;
-                    clicked => { root.firmware-restart(); }
-                }
-                // Ultra-minimal Emergency Stop icon button (vector octagon + !)
+                // Paired Hardware Control Pill: Always-visible Firmware Restart (↻) + Emergency Stop (!)
                 Rectangle {
                     horizontal-stretch: 0;
-                    width: 34px;
+                    width: 69px;
                     height: 28px;
                     border-radius: 8px;
+                    clip: true;
                     y: (parent.height - self.height) / 2;
                     opacity: root.connected ? 1.0 : 0.40;
-                    background: (root.connected && estop-ta.pressed) ? Theme.danger.darker(0.18)
-                        : (root.connected && estop-ta.has-hover) ? Theme.danger.brighter(0.12)
-                        : Theme.danger;
+                    background: Theme.card-elevated;
                     border-width: 1px;
-                    border-color: Theme.danger.brighter(0.25);
-                    animate background, opacity { duration: 100ms; }
+                    border-color: root.show-connection-banner
+                        ? Theme.warning.with-alpha(0.65)
+                        : Theme.danger.with-alpha(0.55);
 
-                    Path {
-                        width: 18px;
-                        height: 18px;
-                        x: (parent.width - self.width) / 2;
-                        y: (parent.height - self.height) / 2;
-                        viewbox-x: 0; viewbox-y: 0;
-                        viewbox-width: 24; viewbox-height: 24;
-                        stroke: #ffffff;
-                        stroke-width: 2.2px;
-                        fill: transparent;
-                        commands: "M 7.86 2 L 16.14 2 L 22 7.86 L 22 16.14 L 16.14 22 L 7.86 22 L 2 16.14 L 2 7.86 Z";
-                    }
-                    Path {
-                        width: 18px;
-                        height: 18px;
-                        x: (parent.width - self.width) / 2;
-                        y: (parent.height - self.height) / 2;
-                        viewbox-x: 0; viewbox-y: 0;
-                        viewbox-width: 24; viewbox-height: 24;
-                        stroke: #ffffff;
-                        stroke-width: 2.4px;
-                        stroke-line-cap: round;
-                        commands: "M 12 7.5 L 12 13.5 M 12 16.8 L 12 17.0";
-                    }
+                    HorizontalLayout {
+                        spacing: 0px;
 
-                    estop-ta := TouchArea {
-                        enabled: root.connected;
-                        mouse-cursor: root.connected ? pointer : default;
-                        clicked => { root.request-estop(); }
+                        // Left half: Firmware Restart (↻) — 1-click when idle, confirmed when printing
+                        Rectangle {
+                            width: 34px;
+                            height: parent.height;
+                            background: (root.connected && fw-ta.pressed)
+                                ? (root.show-connection-banner ? Theme.warning.with-alpha(0.38) : Theme.pressed)
+                                : (root.connected && fw-ta.has-hover)
+                                ? (root.show-connection-banner ? Theme.warning.with-alpha(0.28) : Theme.hover)
+                                : root.show-connection-banner ? Theme.warning.with-alpha(0.18)
+                                : Theme.card-elevated;
+                            animate background { duration: 100ms; }
+
+                            Path {
+                                width: 16px;
+                                height: 16px;
+                                x: (parent.width - self.width) / 2;
+                                y: (parent.height - self.height) / 2;
+                                viewbox-x: 0; viewbox-y: 0;
+                                viewbox-width: 24; viewbox-height: 24;
+                                stroke: root.show-connection-banner ? Theme.warning
+                                    : fw-ta.has-hover ? Theme.text
+                                    : Theme.text-muted;
+                                stroke-width: 2.3px;
+                                stroke-line-cap: round;
+                                stroke-line-join: round;
+                                fill: transparent;
+                                commands: "M 21 12 A 9 9 0 1 1 18.36 5.64 M 21 3 L 21 8 L 16 8";
+                            }
+
+                            fw-ta := TouchArea {
+                                enabled: root.connected;
+                                mouse-cursor: root.connected ? pointer : default;
+                                clicked => { root.firmware-restart(); }
+                            }
+                        }
+
+                        // Center 1px hairline divider
+                        Rectangle {
+                            width: 1px;
+                            height: parent.height;
+                            background: Theme.border-strong;
+                        }
+
+                        // Right half: Emergency Stop icon (vector octagon + !)
+                        Rectangle {
+                            width: 34px;
+                            height: parent.height;
+                            background: (root.connected && estop-ta.pressed) ? Theme.danger.darker(0.18)
+                                : (root.connected && estop-ta.has-hover) ? Theme.danger.brighter(0.12)
+                                : Theme.danger;
+                            animate background { duration: 100ms; }
+
+                            Path {
+                                width: 17px;
+                                height: 17px;
+                                x: (parent.width - self.width) / 2;
+                                y: (parent.height - self.height) / 2;
+                                viewbox-x: 0; viewbox-y: 0;
+                                viewbox-width: 24; viewbox-height: 24;
+                                stroke: #ffffff;
+                                stroke-width: 2.2px;
+                                fill: transparent;
+                                commands: "M 7.86 2 L 16.14 2 L 22 7.86 L 22 16.14 L 16.14 22 L 7.86 22 L 2 16.14 L 2 7.86 Z";
+                            }
+                            Path {
+                                width: 17px;
+                                height: 17px;
+                                x: (parent.width - self.width) / 2;
+                                y: (parent.height - self.height) / 2;
+                                viewbox-x: 0; viewbox-y: 0;
+                                viewbox-width: 24; viewbox-height: 24;
+                                stroke: #ffffff;
+                                stroke-width: 2.4px;
+                                stroke-line-cap: round;
+                                commands: "M 12 7.5 L 12 13.5 M 12 16.8 L 12 17.0";
+                            }
+
+                            estop-ta := TouchArea {
+                                enabled: root.connected;
+                                mouse-cursor: root.connected ? pointer : default;
+                                clicked => { root.request-estop(); }
+                            }
+                        }
                     }
                 }
             }
