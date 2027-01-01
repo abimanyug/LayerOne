@@ -4,7 +4,7 @@ import {
     GcodeFileItem, ConfigTreeItem, ConfigCodeLine, ConfigSectionItem, PowerDeviceItem, ProfileItem, ProfileStatusItem,
     MacroItem, MacroParamField,
     TtgMapItem, ExcludeObjectItem, ScrewTiltItem, ProbeSampleItem, CalStatusItem, AxisLabelItem, OutputPinItem,
-    ExtraFanItem, ControlledThermalItem, CanbusStatItem, HistoryJobItem, HistoryChartBar, UpdateItem, FilamentSensorItem, QueuedJobItem
+    ExtraFanItem, ControlledThermalItem, CanbusStatItem, AnnouncementItem, McuHealthItem, HistoryJobItem, HistoryChartBar, UpdateItem, FilamentSensorItem, QueuedJobItem
 } from "theme.slint";
 import { SurfaceCard, SegmentedTrack, SegBtn, ModernButton, ModernInput, StatusPill } from "components.slint";
 import { SetupScreen } from "setup.slint";
@@ -18,7 +18,7 @@ export {
     GcodeFileItem, ConfigTreeItem, ConfigCodeLine, ConfigSectionItem, PowerDeviceItem, ProfileItem, ProfileStatusItem,
     MacroItem, MacroParamField,
     TtgMapItem, ExcludeObjectItem, ScrewTiltItem, ProbeSampleItem, CalStatusItem, AxisLabelItem, OutputPinItem,
-    ExtraFanItem, ControlledThermalItem, CanbusStatItem, HistoryJobItem, HistoryChartBar, UpdateItem, FilamentSensorItem, QueuedJobItem
+    ExtraFanItem, ControlledThermalItem, CanbusStatItem, AnnouncementItem, McuHealthItem, HistoryJobItem, HistoryChartBar, UpdateItem, FilamentSensorItem, QueuedJobItem
 }
 
 export component AppWindow inherits Window {
@@ -275,8 +275,11 @@ export component AppWindow inherits Window {
     in-out property <string> exclude-hovered-name: "";
     in-out property <string> exclude-confirm-name: "";
 
-    // Offline Power Devices shortcut
+    // Offline Power Devices & Shutdown Diagnostics
     in property <[string]> offline-power-devices: [];
+    in property <string> shutdown-cfg-target: "";
+    in property <string> mesh-delta-baseline: "";
+    in property <int> mmu-active-gate: -1;
 
     // Console autocomplete & filter
     in-out property <string> console-filter: "";
@@ -379,7 +382,11 @@ export component AppWindow inherits Window {
     in property <[UpdateItem]> updates: [];
     in property <[string]> server-warnings: [];
     in property <[string]> config-warnings: [];
+    in property <[AnnouncementItem]> announcements: [];
+    in property <[McuHealthItem]> mcu-health: [];
     in property <[CanbusStatItem]> canbus-stats: [];
+    in-out property <int> history-filter-mode: 0;
+    in-out property <string> history-search: "";
     in property <string> total-jobs-str: "0";
     in property <string> total-hours-str: "0h";
     in property <string> total-filament-str: "0 m";
@@ -392,6 +399,8 @@ export component AppWindow inherits Window {
     in-out property <string> editor-api-key: "";
     in-out property <string> editor-webcam: "";
     in property <bool> editor-is-edit: false;
+    in property <int> editor-test-state: 0;
+    in property <string> editor-test-message: "";
     in-out property <int> theme-mode: 0;
     in-out property <int> color-scheme: 0;
     in-out property <bool> notify-complete: true;
@@ -480,6 +489,17 @@ export component AppWindow inherits Window {
     callback hover-thermal-chart(float);
     callback exclude-map-hover(float, float);
     callback exclude-map-click(float, float);
+    callback clear-gate-edit();
+    callback swap-gate-with(int);
+    callback mesh-toggle-delta(string);
+    callback open-latest-shaketune();
+    callback dismiss-announcement(string);
+    callback history-filter-changed(int);
+    callback history-search-changed(string);
+    callback export-history-csv();
+    callback save-klippy-log();
+    callback open-shutdown-cfg(string);
+    callback test-editor-connection();
     callback confirm-exclude-object(string);
     callback set-power(string, bool);
     callback set-output-pin(string, float);
@@ -799,6 +819,7 @@ export component AppWindow inherits Window {
                 connection-banner: root.connection-banner;
                 show-connection-banner: root.show-connection-banner;
                 offline-power-devices: root.offline-power-devices;
+                shutdown-cfg-target: root.shutdown-cfg-target;
                 job-title: root.job-title;
                 display-message: root.display-message;
                 has-job-thumbnail: root.has-job-thumbnail;
@@ -928,6 +949,8 @@ export component AppWindow inherits Window {
                 open-exclude-modal => { root.exclude-confirm-name = ""; root.exclude-modal-visible = true; overlay-keys.focus(); }
                 hover-thermal-chart(u) => { root.hover-thermal-chart(u); }
                 set-power(d, on) => { root.set-power(d, on); }
+                save-klippy-log => { root.save-klippy-log(); }
+                open-shutdown-cfg(p) => { root.open-shutdown-cfg(p); }
             }
 
             if active-page == 1: MmuPageView {
@@ -984,6 +1007,7 @@ export component AppWindow inherits Window {
                 height: parent.height;
                 mesh-profile: root.mesh-profile;
                 mesh-is-preview: root.mesh-is-preview;
+                mesh-delta-baseline: root.mesh-delta-baseline;
                 mesh-min: root.mesh-min;
                 mesh-max: root.mesh-max;
                 mesh-variance: root.mesh-variance;
@@ -1081,6 +1105,8 @@ export component AppWindow inherits Window {
                 clear-probe-accuracy => { root.clear-probe-accuracy(); }
                 probe-cal-action(a) => { root.probe-cal-action(a); }
                 mesh-action(act, name) => { root.mesh-action(act, name); }
+                mesh-toggle-delta(b) => { root.mesh-toggle-delta(b); }
+                open-latest-shaketune => { root.open-latest-shaketune(); }
                 hm-set-mode(v) => { root.hm-set-mode(v); }
                 hm-preset-camera(p) => { root.hm-preset-camera(p); }
                 hm-toggle-wireframe => { root.hm-toggle-wireframe(); }
@@ -1175,8 +1201,12 @@ export component AppWindow inherits Window {
                 updates: root.updates;
                 server-warnings: root.server-warnings;
                 config-warnings: root.config-warnings;
+                announcements: root.announcements;
+                mcu-health: root.mcu-health;
                 canbus-stats: root.canbus-stats;
                 available-services: root.available-services;
+                history-filter-mode <=> root.history-filter-mode;
+                history-search <=> root.history-search;
                 total-jobs-str: root.total-jobs-str;
                 total-hours-str: root.total-hours-str;
                 total-filament-str: root.total-filament-str;
@@ -1217,6 +1247,11 @@ export component AppWindow inherits Window {
                 sub-tab-changed(t) => { root.machine-sub-tab-changed(t); }
                 refresh-machine => { root.refresh-machine(); }
                 trigger-update(n) => { root.trigger-update(n); }
+                dismiss-announcement(id) => { root.dismiss-announcement(id); }
+                history-filter-changed(m) => { root.history-filter-changed(m); }
+                history-search-changed(q) => { root.history-search-changed(q); }
+                export-history-csv => { root.export-history-csv(); }
+                save-klippy-log => { root.save-klippy-log(); }
                 restart-service(s) => { root.restart-service(s); }
                 request-reboot => { root.request-reboot(); }
                 request-shutdown => { root.request-shutdown(); }
@@ -1252,6 +1287,8 @@ export component AppWindow inherits Window {
                 editor-api-key <=> root.editor-api-key;
                 editor-webcam <=> root.editor-webcam;
                 editor-is-edit: root.editor-is-edit;
+                editor-test-state: root.editor-test-state;
+                editor-test-message: root.editor-test-message;
                 theme-mode <=> root.theme-mode;
                 color-scheme <=> root.color-scheme;
                 notify-complete <=> root.notify-complete;
@@ -1262,6 +1299,7 @@ export component AppWindow inherits Window {
                 edit-profile(id) => { root.edit-profile(id); }
                 delete-profile(id) => { root.delete-profile(id); }
                 save-profile => { root.save-profile(); }
+                test-editor-connection => { root.test-editor-connection(); }
                 reset-editor => { root.reset-editor(); }
                 set-theme-mode(m) => { root.set-theme-mode(m); }
                 set-color-scheme(s) => { root.set-color-scheme(s); }
@@ -1715,9 +1753,40 @@ export component AppWindow inherits Window {
                     }
                 }
 
+                // Swap With Another Unloaded Gate (metadata + endless_spool_group)
+                if root.mmu-gates.length > 1 && !root.is-printing && root.gate-edit-index != root.mmu-active-gate: HorizontalLayout {
+                    spacing: 5px;
+                    Text { text: "Swap with:"; font-size: 11px; color: Theme.text-muted; vertical-alignment: center; }
+                    for g in root.mmu-gates: HorizontalLayout {
+                        if g.index != root.gate-edit-index && g.index != root.mmu-active-gate: ModernButton {
+                            horizontal-stretch: 0;
+                            label: "G" + g.index;
+                            variant: "secondary";
+                            enabled: root.mmu-can-send && !root.mmu-busy;
+                            pad-x: 8px; pad-y: 3px; font-sz: 10.5px;
+                            clicked => {
+                                root.gate-editor-visible = false;
+                                root.swap-gate-with(g.index);
+                            }
+                        }
+                    }
+                    Rectangle { horizontal-stretch: 1; }
+                }
+
                 HorizontalLayout {
                     spacing: 10px;
-                    alignment: end;
+                    if !root.is-printing && root.gate-edit-index != root.mmu-active-gate: ModernButton {
+                        horizontal-stretch: 0;
+                        label: "Clear Gate";
+                        variant: "danger";
+                        enabled: root.mmu-can-send && !root.mmu-busy;
+                        pad-x: 12px; pad-y: 8px;
+                        clicked => {
+                            root.gate-editor-visible = false;
+                            root.clear-gate-edit();
+                        }
+                    }
+                    Rectangle { horizontal-stretch: 1; }
                     ModernButton { label: "Cancel"; variant: "secondary"; pad-x: 16px; pad-y: 8px; clicked => { root.gate-editor-visible = false; } }
                     ModernButton { label: "Save Gate"; variant: "primary"; pad-x: 16px; pad-y: 8px; clicked => { root.save-gate-edit(); } }
                 }

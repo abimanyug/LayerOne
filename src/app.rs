@@ -7,8 +7,8 @@ use crate::camera::{
 use crate::chart::render_thermal_chart;
 use crate::config::{AppConfig, ColorScheme, PrinterProfile, ThemePreference};
 use crate::heightmap::{
-    hit_test_exclude_object, map_2d_uv_to_bed_xy, render_colorbar, render_exclude_map,
-    render_heightmap_interactive, HeightmapOptions, HeightmapView,
+    compute_mesh_delta, hit_test_exclude_object, map_2d_uv_to_bed_xy, render_colorbar,
+    render_exclude_map, render_heightmap_interactive, HeightmapOptions, HeightmapView,
 };
 use crate::platform::{detect_system_theme, send_notification, SystemThemeInfo, TrayHandle};
 use crate::moonraker::{probe_profile_status, spawn_worker, MoonrakerCommand, MoonrakerEvent};
@@ -89,6 +89,10 @@ struct Controller {
     preflight_filename: String,
     macro_modal_name: String,
     macro_modal_params: Vec<(String, String)>,
+    mesh_delta_baseline: Option<String>,
+    pending_open_latest_shaketune: bool,
+    history_filter_mode: i32,
+    history_search: String,
     last_gcode_store_ts: f64,
     gcode_store_hydrated: bool,
     ttg_draft: Vec<i32>,
@@ -154,7 +158,24 @@ impl Controller {
         } else {
             None
         };
-        let (img, hover, labels) = render_heightmap_interactive(&self.state.bed_mesh, &self.hm_opts);
+        let delta_mesh = self.mesh_delta_baseline.as_deref().and_then(|base| {
+            compute_mesh_delta(
+                &self.state.bed_mesh,
+                base,
+                self.config.bed_size_x,
+                self.config.bed_size_y,
+            )
+            .ok()
+        });
+        let target_mesh = delta_mesh.as_ref().unwrap_or(&self.state.bed_mesh);
+        if let Some(dm) = &delta_mesh {
+            win.set_mesh_min(format!("{:+.3}", dm.min_z).into());
+            win.set_mesh_max(format!("{:+.3}", dm.max_z).into());
+            win.set_mesh_variance(format!("{:.3} mm", dm.variance).into());
+            win.set_mesh_mean_str(format!("Δ {:+.3} mm", dm.mean_z).into());
+            win.set_mesh_stddev_str(format!("σ {:.3} mm", dm.std_dev).into());
+        }
+        let (img, hover, labels) = render_heightmap_interactive(target_mesh, &self.hm_opts);
         win.set_heightmap_image(img);
         let lbl_items: Vec<AxisLabelItem> = labels
             .into_iter()
@@ -195,6 +216,9 @@ impl Controller {
         self.config_original_content.clear();
         self.config_line_count = 0;
         self.config_dirty = false;
+        self.mesh_delta_baseline = None;
+        self.pending_open_latest_shaketune = false;
+        win.set_mesh_delta_baseline("".into());
         self.ttg_draft.clear();
         self.last_gcode_store_ts = 0.0;
         self.gcode_store_hydrated = false;
@@ -566,6 +590,14 @@ impl Controller {
         win.set_status_dot_color(dot_col);
         win.set_connected(st.connection.is_connected());
         win.set_klippy_ready(st.klippy_state == "ready");
+        let shutdown_cfg = if st.connection.is_connected() && st.klippy_state != "ready" {
+            extract_cfg_from_klippy_message(&st.klippy_message, &st.config_files)
+                .unwrap_or_default()
+        } else {
+            String::new()
+        };
+        win.set_shutdown_cfg_target(shutdown_cfg.into());
+        win.set_mmu_active_gate(st.mmu.active_gate);
 
         // Connection & Klippy status banner (show whenever disconnected or Klipper != ready)
         let show_banner = !st.connection.is_connected() || st.klippy_state != "ready";
@@ -1821,6 +1853,66 @@ impl Controller {
             .collect();
         set_model_if_changed(win.get_config_warnings(), cwarns, |m| win.set_config_warnings(m));
 
+        let ann_items: Vec<AnnouncementItem> = st
+            .announcements
+            .iter()
+            .map(|a| AnnouncementItem {
+                entry_id: a.entry_id.clone().into(),
+                title: a.title.clone().into(),
+                description: a.description.clone().into(),
+                url: a.url.clone().into(),
+                source: a.source.clone().into(),
+            })
+            .collect();
+        set_model_if_changed(win.get_announcements(), ann_items, |m| win.set_announcements(m));
+
+        let first_ver = st
+            .mcu_health
+            .first()
+            .map(|m| m.mcu_version.as_str())
+            .unwrap_or("");
+        let version_skew = st.mcu_health.len() > 1
+            && !first_ver.is_empty()
+            && st
+                .mcu_health
+                .iter()
+                .any(|m| !m.mcu_version.is_empty() && m.mcu_version != first_ver);
+        let mcu_items: Vec<McuHealthItem> = st
+            .mcu_health
+            .iter()
+            .map(|m| {
+                let rising_retr = m
+                    .prev_retransmit
+                    .map(|p| m.bytes_retransmit > p)
+                    .unwrap_or(false);
+                let tier = if m.bytes_invalid > 0 {
+                    2
+                } else if m.awake_pct > 50.0 || rising_retr || version_skew {
+                    1
+                } else {
+                    0
+                };
+                let retr_str = if m.bytes_invalid > 0 {
+                    format!("Retr: {} · Inv: {}", m.bytes_retransmit, m.bytes_invalid)
+                } else {
+                    format!("Retr: {}", m.bytes_retransmit)
+                };
+                let ver_str = if version_skew && !m.mcu_version.is_empty() {
+                    format!("⚠ {}", m.mcu_version)
+                } else {
+                    m.mcu_version.clone()
+                };
+                McuHealthItem {
+                    name: m.name.clone().into(),
+                    version: ver_str.into(),
+                    awake_str: format!("{:.1}% awake", m.awake_pct).into(),
+                    retransmit_str: retr_str.into(),
+                    tier,
+                }
+            })
+            .collect();
+        set_model_if_changed(win.get_mcu_health(), mcu_items, |m| win.set_mcu_health(m));
+
         let can_items: Vec<CanbusStatItem> = st
             .canbus_stats
             .iter()
@@ -1949,9 +2041,12 @@ impl Controller {
             })
             .collect();
         set_model_if_changed(win.get_hist_bars(), bars, |m| win.set_hist_bars(m));
+        let hq = self.history_search.trim().to_lowercase();
+        let hmode = self.history_filter_mode;
         let hist_items: Vec<HistoryJobItem> = st
             .history_jobs
             .iter()
+            .filter(|j| history_matches_filter(&j.status, &j.filename, hmode, &hq))
             .map(|j| {
                 let dstr = if j.start_time > 0.0 {
                     Local
@@ -2338,6 +2433,26 @@ impl Controller {
                 MoonrakerEvent::ConfigFilesUpdated(files) => {
                     self.state.config_files = files;
                     self.sync_config_files_ui(win);
+                    if self.pending_open_latest_shaketune {
+                        self.pending_open_latest_shaketune = false;
+                        if let Some(best) = find_latest_shaketune_plot(&self.state.config_files) {
+                            let path = best.path.clone();
+                            win.set_active_page(5);
+                            win.set_machine_sub_tab(1);
+                            self.config_loading_path = Some(path.clone());
+                            self.config_selected_dir = path
+                                .rsplit_once('/')
+                                .map(|(d, _)| d.to_string())
+                                .unwrap_or_default();
+                            win.set_config_busy(true);
+                            win.set_config_status_str(format!("Opening {path}…").into());
+                            let _ = self.cmd_tx.send(MoonrakerCommand::ReadConfigFile(path.clone()));
+                            let fname = path.rsplit('/').next().unwrap_or(&path);
+                            self.toast(win, format!("Opened latest Shake&Tune plot: {fname}"));
+                        } else {
+                            self.toast(win, "No Shake&Tune PNG plots found in config/");
+                        }
+                    }
                 }
                 MoonrakerEvent::ConfigFileLoaded { path, content } => {
                     if self.config_loading_path.as_deref() != Some(path.as_str()) {
@@ -2586,6 +2701,17 @@ impl Controller {
                 }
                 MoonrakerEvent::ServerWarningsUpdated(warnings) => {
                     self.state.server_warnings = warnings;
+                }
+                MoonrakerEvent::AnnouncementsUpdated(anns) => {
+                    self.state.announcements = anns;
+                }
+                MoonrakerEvent::McuHealthUpdated(mut entries) => {
+                    for e in &mut entries {
+                        if let Some(prev) = self.state.mcu_health.iter().find(|p| p.name == e.name) {
+                            e.prev_retransmit = Some(prev.bytes_retransmit);
+                        }
+                    }
+                    self.state.mcu_health = entries;
                 }
                 MoonrakerEvent::JobQueueUpdated { jobs, queue_state } => {
                     if let Some(list) = jobs {
@@ -3573,6 +3699,10 @@ pub fn run(
         preflight_filename: String::new(),
         macro_modal_name: String::new(),
         macro_modal_params: Vec::new(),
+        mesh_delta_baseline: None,
+        pending_open_latest_shaketune: false,
+        history_filter_mode: 0,
+        history_search: String::new(),
         last_gcode_store_ts: 0.0,
         gcode_store_hydrated: false,
         ttg_draft: Vec::new(),
@@ -3696,8 +3826,12 @@ pub fn run(
             } else {
                 ctrl.stop_camera();
             }
-            if idx == 5 && win.get_machine_sub_tab() == 1 {
-                let _ = ctrl.cmd_tx.send(MoonrakerCommand::RefreshConfigFiles);
+            if idx == 5 {
+                if win.get_machine_sub_tab() == 1 {
+                    let _ = ctrl.cmd_tx.send(MoonrakerCommand::RefreshConfigFiles);
+                } else {
+                    let _ = ctrl.cmd_tx.send(MoonrakerCommand::RefreshMcuHealth);
+                }
             }
         });
     }
@@ -3708,6 +3842,8 @@ pub fn run(
         win.on_machine_sub_tab_changed(move |tab| {
             if tab == 1 {
                 let _ = c.borrow().cmd_tx.send(MoonrakerCommand::RefreshConfigFiles);
+            } else {
+                let _ = c.borrow().cmd_tx.send(MoonrakerCommand::RefreshMcuHealth);
             }
         });
     }
@@ -4773,6 +4909,269 @@ pub fn run(
                 win.set_gate_edit_endless_group(g.endless_spool_group.max(0));
                 win.set_gate_editor_visible(true);
             }
+        });
+    }
+    {
+        let c = Rc::clone(&ctrl);
+        let w = win.as_weak();
+        win.on_mesh_toggle_delta(move |baseline| {
+            let Some(win) = w.upgrade() else { return };
+            let mut ctrl = c.borrow_mut();
+            let b = baseline.trim().to_string();
+            if b.is_empty() {
+                ctrl.mesh_delta_baseline = None;
+                win.set_mesh_delta_baseline("".into());
+                ctrl.mesh_dirty = true;
+                ctrl.ui_dirty = true;
+                ctrl.render_heightmap_now(&win);
+                return;
+            }
+            match compute_mesh_delta(
+                &ctrl.state.bed_mesh,
+                &b,
+                ctrl.config.bed_size_x,
+                ctrl.config.bed_size_y,
+            ) {
+                Ok(_) => {
+                    ctrl.mesh_delta_baseline = Some(b.clone());
+                    win.set_mesh_delta_baseline(b.into());
+                    ctrl.mesh_dirty = true;
+                    ctrl.ui_dirty = true;
+                    ctrl.render_heightmap_now(&win);
+                }
+                Err(msg) => {
+                    ctrl.toast(&win, msg);
+                }
+            }
+        });
+    }
+    {
+        let c = Rc::clone(&ctrl);
+        let w = win.as_weak();
+        win.on_open_latest_shaketune(move || {
+            let Some(win) = w.upgrade() else { return };
+            let mut ctrl = c.borrow_mut();
+            ctrl.pending_open_latest_shaketune = true;
+            let _ = ctrl.cmd_tx.send(MoonrakerCommand::RefreshConfigFiles);
+            ctrl.toast(&win, "Locating latest Shake&Tune plot…");
+        });
+    }
+    {
+        let c = Rc::clone(&ctrl);
+        let w = win.as_weak();
+        win.on_clear_gate_edit(move || {
+            let Some(win) = w.upgrade() else { return };
+            let mut ctrl = c.borrow_mut();
+            let idx = win.get_gate_edit_index();
+            if ctrl.state.print_state == "printing" || idx == ctrl.state.mmu.active_gate {
+                ctrl.toast(&win, "Cannot clear active/loaded gate or while printing");
+                return;
+            }
+            let cmd = format!(
+                "MMU_GATE_MAP GATE={idx} AVAILABLE=0 TEMP=-1 MATERIAL=\"\" COLOR=\"\" NAME=\"\" SPOOLID=-1 QUIET=1"
+            );
+            let _ = ctrl.cmd_tx.send(MoonrakerCommand::SendGcode(cmd));
+            ctrl.toast(&win, format!("Cleared Happy Hare Gate {idx}"));
+        });
+    }
+    {
+        let c = Rc::clone(&ctrl);
+        let w = win.as_weak();
+        win.on_swap_gate_with(move |other_idx| {
+            let Some(win) = w.upgrade() else { return };
+            let mut ctrl = c.borrow_mut();
+            let idx_a = win.get_gate_edit_index();
+            let idx_b = other_idx;
+            if ctrl.state.print_state == "printing"
+                || idx_a == ctrl.state.mmu.active_gate
+                || idx_b == ctrl.state.mmu.active_gate
+                || idx_a == idx_b
+            {
+                ctrl.toast(&win, "Cannot swap loaded gate or while printing");
+                return;
+            }
+            let (Some(ga), Some(gb)) = (
+                ctrl.state.mmu.gates.get(idx_a as usize).cloned(),
+                ctrl.state.mmu.gates.get(idx_b as usize).cloned(),
+            ) else {
+                return;
+            };
+            let fmt_gate_cmd = |target_idx: i32, src: &MmuGate| -> String {
+                let fmt_val = |v: &str| {
+                    if v.is_empty() || v.contains(' ') {
+                        format!("\"{v}\"")
+                    } else {
+                        v.to_string()
+                    }
+                };
+                let hex = if src.has_color {
+                    format!(
+                        "{:02x}{:02x}{:02x}",
+                        (src.color_rgb[0] * 255.0).round() as u8,
+                        (src.color_rgb[1] * 255.0).round() as u8,
+                        (src.color_rgb[2] * 255.0).round() as u8
+                    )
+                } else {
+                    String::new()
+                };
+                let temp = if src.temperature > 0 { src.temperature } else { -1 };
+                let sid = if src.spool_id > 0 { src.spool_id } else { -1 };
+                format!(
+                    "MMU_GATE_MAP GATE={target_idx} AVAILABLE={} TEMP={temp} MATERIAL={} COLOR={} NAME={} SPOOLID={sid} QUIET=1",
+                    src.status,
+                    fmt_val(&src.material),
+                    fmt_val(&hex),
+                    fmt_val(&src.name),
+                )
+            };
+            let _ = ctrl.cmd_tx.send(MoonrakerCommand::SendGcode(fmt_gate_cmd(idx_a, &gb)));
+            let _ = ctrl.cmd_tx.send(MoonrakerCommand::SendGcode(fmt_gate_cmd(idx_b, &ga)));
+
+            // Also swap endless_spool_group so Happy Hare never auto-splices the wrong polymer on runout
+            if ga.endless_spool_group != gb.endless_spool_group && !ctrl.state.mmu.gates.is_empty() {
+                let groups: Vec<String> = ctrl
+                    .state
+                    .mmu
+                    .gates
+                    .iter()
+                    .map(|g| {
+                        let gi = g.index as i32;
+                        if gi == idx_a {
+                            gb.endless_spool_group.max(0).to_string()
+                        } else if gi == idx_b {
+                            ga.endless_spool_group.max(0).to_string()
+                        } else {
+                            g.endless_spool_group.max(0).to_string()
+                        }
+                    })
+                    .collect();
+                let _ = ctrl.cmd_tx.send(MoonrakerCommand::SendGcode(format!(
+                    "MMU_ENDLESS_SPOOL GROUPS=\"{}\" QUIET=1",
+                    groups.join(",")
+                )));
+            }
+            ctrl.toast(&win, format!("Swapped Gate {idx_a} ↔ Gate {idx_b} (incl. ES group)"));
+        });
+    }
+    {
+        let c = Rc::clone(&ctrl);
+        win.on_dismiss_announcement(move |entry_id| {
+            let _ = c
+                .borrow()
+                .cmd_tx
+                .send(MoonrakerCommand::DismissAnnouncement(entry_id.to_string()));
+        });
+    }
+    {
+        let c = Rc::clone(&ctrl);
+        win.on_history_filter_changed(move |mode| {
+            let mut ctrl = c.borrow_mut();
+            ctrl.history_filter_mode = mode;
+            ctrl.ui_dirty = true;
+        });
+    }
+    {
+        let c = Rc::clone(&ctrl);
+        win.on_history_search_changed(move |q| {
+            let mut ctrl = c.borrow_mut();
+            ctrl.history_search = q.to_string();
+            ctrl.ui_dirty = true;
+        });
+    }
+    {
+        let c = Rc::clone(&ctrl);
+        let w = win.as_weak();
+        win.on_export_history_csv(move || {
+            let Some(win) = w.upgrade() else { return };
+            let ts = Local::now().format("%Y%m%d-%H%M%S");
+            let default_file = format!("layerone-history-{ts}.csv");
+            if let Some(dest) = rfd::FileDialog::new()
+                .set_title("Export Print History CSV")
+                .set_file_name(&default_file)
+                .add_filter("CSV", &["csv"])
+                .save_file()
+            {
+                let mut ctrl = c.borrow_mut();
+                let csv = format_history_csv(&ctrl.state.history_jobs);
+                let count = ctrl.state.history_jobs.len();
+                match std::fs::write(&dest, csv) {
+                    Ok(()) => ctrl.toast(&win, format!("Exported {count} history jobs to CSV")),
+                    Err(e) => ctrl.toast(&win, format!("CSV export failed: {e}")),
+                }
+            }
+        });
+    }
+    {
+        let c = Rc::clone(&ctrl);
+        let w = win.as_weak();
+        win.on_save_klippy_log(move || {
+            let Some(win) = w.upgrade() else { return };
+            let ts = Local::now().format("%Y%m%d-%H%M%S");
+            let default_file = format!("klippy-{ts}.log");
+            if let Some(dest) = rfd::FileDialog::new()
+                .set_title("Save klippy.log")
+                .set_file_name(&default_file)
+                .add_filter("Log Files", &["log", "txt"])
+                .save_file()
+            {
+                let mut ctrl = c.borrow_mut();
+                ctrl.toast(&win, "Streaming klippy.log to disk…");
+                let _ = ctrl.cmd_tx.send(MoonrakerCommand::DownloadKlippyLog(dest));
+            }
+        });
+    }
+    {
+        let c = Rc::clone(&ctrl);
+        let w = win.as_weak();
+        win.on_open_shutdown_cfg(move |path| {
+            let Some(win) = w.upgrade() else { return };
+            let mut ctrl = c.borrow_mut();
+            let p = path.to_string();
+            if p.is_empty() {
+                return;
+            }
+            win.set_active_page(5);
+            win.set_machine_sub_tab(1);
+            ctrl.config_loading_path = Some(p.clone());
+            ctrl.config_selected_dir = p
+                .rsplit_once('/')
+                .map(|(d, _)| d.to_string())
+                .unwrap_or_default();
+            win.set_config_busy(true);
+            win.set_config_status_str(format!("Loading {p}…").into());
+            let _ = ctrl.cmd_tx.send(MoonrakerCommand::RefreshConfigFiles);
+            let _ = ctrl.cmd_tx.send(MoonrakerCommand::ReadConfigFile(p));
+        });
+    }
+    {
+        let w = win.as_weak();
+        win.on_test_editor_connection(move || {
+            let Some(win) = w.upgrade() else { return };
+            let url = AppConfig::normalize_url(win.get_editor_url().as_str());
+            let api_key = win.get_editor_api_key().trim().to_string();
+            win.set_editor_test_state(1);
+            win.set_editor_test_message("Testing connection to Moonraker…".into());
+            let w2 = win.as_weak();
+            tokio::spawn(async move {
+                let res = probe_moonraker(url, api_key).await;
+                let _ = slint::invoke_from_event_loop(move || {
+                    if let Some(win) = w2.upgrade() {
+                        match res {
+                            Ok((host, state, has_mmu)) => {
+                                win.set_editor_test_state(2);
+                                let mmu_note = if has_mmu { " · Happy Hare MMU detected!" } else { "" };
+                                win.set_editor_test_message(
+                                    format!("Connected to {host} (Klippy: {state}){mmu_note}").into(),
+                                );
+                            }
+                            Err(e) => {
+                                win.set_editor_test_state(3);
+                                win.set_editor_test_message(format!("Connection failed: {e}").into());
+                            }
+                        }
+                    }
+                });
+            });
         });
     }
     {
@@ -8403,4 +8802,141 @@ mod phase2_macro_tests {
             "macros/new.cfg"
         );
     }
+
+    #[test]
+    fn phase4_mesh_delta_bilinear_and_history_csv_and_cfg_extract() {
+        // 1. Mesh delta bilinear resampling over intersection
+        let mut bm = crate::state::BedMeshState {
+            profile_name: "asa".into(),
+            matrix: vec![vec![0.10, 0.20], vec![0.30, 0.40]],
+            probed_matrix: vec![vec![0.10, 0.20], vec![0.30, 0.40]],
+            mesh_min: [0.0, 0.0],
+            mesh_max: [100.0, 100.0],
+            has_bounds: true,
+            ..Default::default()
+        };
+        bm.profile_matrices
+            .insert("pla".into(), vec![vec![0.05, 0.05], vec![0.05, 0.05]]);
+        bm.profile_bounds
+            .insert("pla".into(), ([0.0, 0.0], [100.0, 100.0]));
+        let delta = compute_mesh_delta(&bm, "pla", 200.0, 200.0).unwrap();
+        assert!((delta.matrix[0][0] - 0.05).abs() < 1e-4);
+        assert!((delta.matrix[1][1] - 0.35).abs() < 1e-4);
+
+        // 2. Abnormal history status filter
+        assert!(history_matches_filter("klippy_shutdown", "benchy.gcode", 3, ""));
+        assert!(history_matches_filter("interrupted", "benchy.gcode", 3, "benchy"));
+        assert!(!history_matches_filter("completed", "benchy.gcode", 3, ""));
+
+        // 3. RFC-4180 CSV escaping
+        assert_eq!(csv_escape("part, \"v2\".gcode"), "\"part, \"\"v2\"\".gcode\"");
+
+        // 4. Extract .cfg from Klipper shutdown message (stripping printer_data/config/)
+        let cfg_files = vec![crate::state::ConfigFile {
+            path: "mmu/base/mmu.cfg".into(),
+            size: 100,
+            modified: 1.0,
+        }];
+        let msg = "Config error in '/home/pi/printer_data/config/mmu/base/mmu.cfg': pin invalid";
+        assert_eq!(
+            extract_cfg_from_klippy_message(msg, &cfg_files),
+            Some("mmu/base/mmu.cfg".into())
+        );
+    }
+}
+
+fn find_latest_shaketune_plot(files: &[crate::state::ConfigFile]) -> Option<&crate::state::ConfigFile> {
+    files
+        .iter()
+        .filter(|f| {
+            let l = f.path.to_lowercase();
+            l.contains("shaketune") && l.ends_with(".png")
+        })
+        .max_by(|a, b| {
+            a.modified
+                .partial_cmp(&b.modified)
+                .unwrap_or(std::cmp::Ordering::Equal)
+                .then_with(|| a.path.cmp(&b.path))
+        })
+}
+
+fn history_matches_filter(status: &str, filename: &str, mode: i32, query_lower: &str) -> bool {
+    if !query_lower.is_empty() && !filename.to_lowercase().contains(query_lower) {
+        return false;
+    }
+    let s = status.to_lowercase();
+    match mode {
+        1 => s == "completed",
+        2 => s == "cancelled" || s == "canceled",
+        3 => matches!(
+            s.as_str(),
+            "error" | "klippy_shutdown" | "klippy_disconnect" | "interrupted" | "server_exit"
+        ),
+        _ => true,
+    }
+}
+
+fn csv_escape(s: &str) -> String {
+    if s.contains(',') || s.contains('"') || s.contains('\n') || s.contains('\r') {
+        format!("\"{}\"", s.replace('"', "\"\""))
+    } else {
+        s.to_string()
+    }
+}
+
+fn format_history_csv(jobs: &[crate::state::HistoryJob]) -> String {
+    let mut out = String::from("date,filename,status,duration_s,filament_mm\n");
+    for j in jobs {
+        let dstr = if j.start_time > 0.0 {
+            Local
+                .timestamp_opt(j.start_time as i64, 0)
+                .single()
+                .map(|dt| dt.format("%Y-%m-%d %H:%M:%S").to_string())
+                .unwrap_or_default()
+        } else {
+            String::new()
+        };
+        out.push_str(&format!(
+            "{},{},{},{:.1},{:.1}\n",
+            csv_escape(&dstr),
+            csv_escape(&j.filename),
+            csv_escape(&j.status),
+            j.print_duration,
+            j.filament_used_mm
+        ));
+    }
+    out
+}
+
+/// Extracts a referenced `.cfg` path from Klipper's `webhooks.state_message`, stripping
+/// any leading `.../printer_data/config/` prefix and matching against `config_files`.
+fn extract_cfg_from_klippy_message(
+    msg: &str,
+    config_files: &[crate::state::ConfigFile],
+) -> Option<String> {
+    if msg.is_empty() {
+        return None;
+    }
+    for raw_tok in msg.split(|c: char| {
+        c.is_whitespace() || matches!(c, '\'' | '"' | '`' | ',' | ';' | '(' | ')' | '[' | ']')
+    }) {
+        let tok = raw_tok.trim_end_matches(':');
+        if !tok.to_lowercase().ends_with(".cfg") {
+            continue;
+        }
+        let stripped = if let Some((_, after)) = tok.split_once("printer_data/config/") {
+            after
+        } else if let Some((_, after)) = tok.split_once("/config/") {
+            after
+        } else {
+            tok.trim_start_matches('/')
+        };
+        if let Some(hit) = config_files.iter().find(|f| f.path == stripped) {
+            return Some(hit.path.clone());
+        }
+        if stripped == "printer.cfg" {
+            return Some("printer.cfg".into());
+        }
+    }
+    None
 }

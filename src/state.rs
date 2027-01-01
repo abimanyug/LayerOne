@@ -48,6 +48,26 @@ pub struct GcodeFile {
 pub struct ConfigFile {
     pub path: String,
     pub size: u64,
+    pub modified: f64,
+}
+
+#[derive(Debug, Clone)]
+pub struct AnnouncementEntry {
+    pub entry_id: String,
+    pub title: String,
+    pub description: String,
+    pub url: String,
+    pub source: String,
+}
+
+#[derive(Debug, Clone)]
+pub struct McuHealthEntry {
+    pub name: String,
+    pub mcu_version: String,
+    pub awake_pct: f32,
+    pub bytes_retransmit: u64,
+    pub prev_retransmit: Option<u64>,
+    pub bytes_invalid: u64,
 }
 
 #[derive(Debug, Clone)]
@@ -847,6 +867,8 @@ pub struct PrinterState {
     pub job_queue: Vec<QueuedJob>,
     pub job_queue_state: String,
     pub server_warnings: Vec<String>,
+    pub announcements: Vec<AnnouncementEntry>,
+    pub mcu_health: Vec<McuHealthEntry>,
     pub available_services: Vec<String>,
     pub history_jobs: Vec<HistoryJob>,
     pub history_totals: HistoryTotals,
@@ -1001,6 +1023,8 @@ impl Default for PrinterState {
             job_queue: Vec::new(),
             job_queue_state: "ready".into(),
             server_warnings: Vec::new(),
+            announcements: Vec::new(),
+            mcu_health: Vec::new(),
             available_services: vec!["klipper".into(), "moonraker".into(), "crowsnest".into()],
             history_jobs: Vec::new(),
             history_totals: HistoryTotals::default(),

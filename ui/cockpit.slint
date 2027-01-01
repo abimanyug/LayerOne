@@ -13,6 +13,7 @@ export component CockpitView inherits Rectangle {
     in property <string> connection-banner: "";
     in property <bool> show-connection-banner: false;
     in property <[string]> offline-power-devices: [];
+    in property <string> shutdown-cfg-target: "";
 
     // Job Strip
     in property <string> job-title: "Idle — Ready to Print";
@@ -175,6 +176,8 @@ export component CockpitView inherits Rectangle {
     callback open-exclude-modal();
     callback hover-thermal-chart(float);
     callback set-power(string, bool);
+    callback save-klippy-log();
+    callback open-shutdown-cfg(string);
 
     background: transparent;
 
@@ -276,6 +279,25 @@ export component CockpitView inherits Rectangle {
                     pad-x: 9px; pad-y: 0px; font-sz: 11px;
                     y: (parent.height - self.height) / 2;
                     clicked => { root.set-power(pdev, true); }
+                }
+                if root.connected && root.shutdown-cfg-target != "": ModernButton {
+                    horizontal-stretch: 0;
+                    height: 26px;
+                    label: "Open " + root.shutdown-cfg-target;
+                    variant: "tinted";
+                    tint: Theme.accent;
+                    pad-x: 9px; pad-y: 0px; font-sz: 11px;
+                    y: (parent.height - self.height) / 2;
+                    clicked => { root.open-shutdown-cfg(root.shutdown-cfg-target); }
+                }
+                if root.connected: ModernButton {
+                    horizontal-stretch: 0;
+                    height: 26px;
+                    label: "Save klippy.log";
+                    variant: "secondary";
+                    pad-x: 9px; pad-y: 0px; font-sz: 11px;
+                    y: (parent.height - self.height) / 2;
+                    clicked => { root.save-klippy-log(); }
                 }
                 ModernButton {
                     horizontal-stretch: 0;

@@ -1226,6 +1226,8 @@ export component SettingsPageView inherits ScrollView {
     in-out property <string> editor-api-key: "";
     in-out property <string> editor-webcam: "";
     in property <bool> editor-is-edit: false;
+    in property <int> editor-test-state: 0; // 0=idle, 1=testing, 2=ok, 3=err
+    in property <string> editor-test-message: "";
     in-out property <int> theme-mode: 0; // 0=FollowKDE, 1=Dark, 2=Light
     in-out property <int> color-scheme: 0; // 0=Plasma, 1=Voron, 2=Nord, 3=Amber, 4=Emerald
     in-out property <bool> notify-complete: true;
@@ -1237,6 +1239,7 @@ export component SettingsPageView inherits ScrollView {
     callback edit-profile(string);
     callback delete-profile(string);
     callback save-profile();
+    callback test-editor-connection();
     callback reset-editor();
     callback set-theme-mode(int);
     callback set-color-scheme(int);
@@ -1311,7 +1314,20 @@ export component SettingsPageView inherits ScrollView {
                                 variant: "primary";
                                 clicked => { root.save-profile(); }
                             }
+                            ModernButton {
+                                label: editor-test-state == 1 ? "Testing…" : "Test Connection";
+                                variant: "tinted";
+                                tint: editor-test-state == 2 ? Theme.positive : (editor-test-state == 3 ? Theme.danger : Theme.accent);
+                                enabled: editor-test-state != 1 && editor-url != "";
+                                clicked => { root.test-editor-connection(); }
+                            }
                             ModernButton { label: "Reset"; variant: "secondary"; clicked => { root.reset-editor(); } }
+                        }
+                        if editor-test-message != "": Text {
+                            text: editor-test-message;
+                            font-size: 11.5px;
+                            color: editor-test-state == 2 ? Theme.positive : (editor-test-state == 3 ? Theme.danger : Theme.text-muted);
+                            wrap: word-wrap;
                         }
                     }
                 }

@@ -305,6 +305,22 @@ export struct CanbusStatItem {
     tier: int, // 0=ok (active), 1=warn, 2=err (passive/off)
 }
 
+export struct AnnouncementItem {
+    entry-id: string,
+    title: string,
+    description: string,
+    url: string,
+    source: string,
+}
+
+export struct McuHealthItem {
+    name: string,
+    version: string,
+    awake-str: string,
+    retransmit-str: string,
+    tier: int, // 0=ok, 1=warn (high awake or rising retr or version skew), 2=err (invalid bytes)
+}
+
 export struct HistoryJobItem {
     filename: string,
     status: string,

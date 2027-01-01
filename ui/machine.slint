@@ -1,6 +1,6 @@
 import { ScrollView } from "std-widgets.slint";
-import { Theme, HistoryJobItem, HistoryChartBar, UpdateItem, CanbusStatItem, ConfigTreeItem, ConfigCodeLine, ConfigSectionItem } from "theme.slint";
-import { SurfaceCard, Well, SegmentedTrack, SegBtn, ModernButton, ModernProgress, StatusPill, SectionTitle } from "components.slint";
+import { Theme, HistoryJobItem, HistoryChartBar, UpdateItem, CanbusStatItem, AnnouncementItem, McuHealthItem, ConfigTreeItem, ConfigCodeLine, ConfigSectionItem } from "theme.slint";
+import { SurfaceCard, Well, SegmentedTrack, SegBtn, ModernButton, ModernInput, ModernProgress, StatusPill, SectionTitle } from "components.slint";
 import { ConfigEditorView } from "config_editor.slint";
 
 export component MachinePageView inherits Rectangle {
@@ -15,12 +15,18 @@ export component MachinePageView inherits Rectangle {
     in property <string> mem-str: "0 / 0 MB";
     in property <string> host-temp-str: "0.0 °C";
 
-    // Update Manager, Warnings, CAN Bus & Services
+    // Update Manager, Warnings, Announcements, MCU & CAN Bus, Services
     in property <[UpdateItem]> updates: [];
     in property <[string]> server-warnings: [];
     in property <[string]> config-warnings: [];
+    in property <[AnnouncementItem]> announcements: [];
+    in property <[McuHealthItem]> mcu-health: [];
     in property <[CanbusStatItem]> canbus-stats: [];
     in property <[string]> available-services: ["klipper", "moonraker", "crowsnest"];
+
+    // Print History Filters
+    in-out property <int> history-filter-mode: 0; // 0=All, 1=OK, 2=Cancel, 3=Err
+    in-out property <string> history-search: "";
 
     // Print History & Analytics
     in property <string> total-jobs-str: "0";
@@ -66,6 +72,11 @@ export component MachinePageView inherits Rectangle {
     callback sub-tab-changed(int);
     callback refresh-machine();
     callback trigger-update(string);
+    callback dismiss-announcement(string);
+    callback history-filter-changed(int);
+    callback history-search-changed(string);
+    callback export-history-csv();
+    callback save-klippy-log();
     callback restart-service(string);
     callback request-reboot();
     callback request-shutdown();
@@ -219,7 +230,97 @@ export component MachinePageView inherits Rectangle {
             }
         }
 
-        // 0b. CAN Bus Diagnostics (auto-hidden if no CAN MCUs configured)
+        // 0a. Moonraker Announcements (auto-hidden when empty)
+        if announcements.length > 0: Rectangle {
+            border-radius: 12px;
+            background: Theme.accent.with-alpha(0.10);
+            border-width: 1px;
+            border-color: Theme.accent.with-alpha(0.35);
+            VerticalLayout {
+                padding: 12px;
+                spacing: 8px;
+                SectionTitle { text: "MOONRAKER ANNOUNCEMENTS (" + announcements.length + ")"; color: Theme.accent; }
+                for ann in announcements: Rectangle {
+                    border-radius: 8px;
+                    background: Theme.card-elevated;
+                    border-width: 1px;
+                    border-color: Theme.border;
+                    HorizontalLayout {
+                        padding: 10px;
+                        spacing: 10px;
+                        VerticalLayout {
+                            horizontal-stretch: 1;
+                            spacing: 3px;
+                            HorizontalLayout {
+                                spacing: 8px;
+                                Text { text: ann.title; font-size: 12.5px; font-weight: 700; color: Theme.text; vertical-alignment: center; }
+                                StatusPill { horizontal-stretch: 0; height: 18px; label: ann.source; tint: Theme.accent; y: (parent.height - self.height) / 2; }
+                                Rectangle { horizontal-stretch: 1; }
+                            }
+                            if ann.description != "": Text {
+                                text: ann.description;
+                                font-size: 11px; color: Theme.text-muted; wrap: word-wrap;
+                            }
+                            if ann.url != "": Text {
+                                text: "Ref: " + ann.url;
+                                font-size: 10.5px; font-family: "monospace"; color: Theme.accent; overflow: elide;
+                            }
+                        }
+                        ModernButton {
+                            horizontal-stretch: 0;
+                            height: 26px;
+                            label: "Dismiss";
+                            variant: "secondary";
+                            pad-x: 10px; pad-y: 0px; font-sz: 11px;
+                            y: (parent.height - self.height) / 2;
+                            clicked => { root.dismiss-announcement(ann.entry-id); }
+                        }
+                    }
+                }
+            }
+        }
+
+        // 0b. On-Demand MCU Health Strip (auto-hidden if empty)
+        if mcu-health.length > 0: SurfaceCard {
+            VerticalLayout {
+                padding: 14px;
+                spacing: 8px;
+                SectionTitle { text: "MCU HEALTH (" + mcu-health.length + ")"; }
+                HorizontalLayout {
+                    spacing: 10px;
+                    for m in mcu-health: Well {
+                        horizontal-stretch: 1;
+                        min-width: 0px;
+                        preferred-width: 0px;
+                        VerticalLayout {
+                            padding: 10px;
+                            spacing: 5px;
+                            HorizontalLayout {
+                                spacing: 8px;
+                                Text {
+                                    text: m.name;
+                                    font-size: 12.5px; font-weight: 700; color: Theme.text;
+                                    vertical-alignment: center; horizontal-stretch: 1; overflow: elide;
+                                }
+                                StatusPill {
+                                    horizontal-stretch: 0; height: 20px;
+                                    label: m.awake-str;
+                                    tint: m.tier == 0 ? Theme.positive : (m.tier == 1 ? Theme.warning : Theme.danger);
+                                    y: (parent.height - self.height) / 2;
+                                }
+                            }
+                            HorizontalLayout {
+                                spacing: 10px;
+                                Text { text: m.retransmit-str; font-size: 10.5px; font-family: "monospace"; color: m.tier > 0 ? Theme.warning : Theme.text-muted; }
+                                if m.version != "": Text { text: m.version; font-size: 10px; font-family: "monospace"; color: Theme.text-dim; horizontal-stretch: 1; overflow: elide; }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // 0c. CAN Bus Diagnostics (auto-hidden if no CAN MCUs configured)
         if canbus-stats.length > 0: SurfaceCard {
             VerticalLayout {
                 padding: 14px;
@@ -281,7 +382,11 @@ export component MachinePageView inherits Rectangle {
                     HorizontalLayout {
                         alignment: space-between;
                         SectionTitle { text: "HOST HEALTH & SERVICES"; vertical-alignment: center; }
-                        ModernButton { label: "Refresh"; variant: "secondary"; pad-y: 4px; font-sz: 11px; clicked => { root.refresh-machine(); } }
+                        HorizontalLayout {
+                            spacing: 6px;
+                            ModernButton { label: "Save klippy.log"; variant: "secondary"; enabled: root.connected; pad-y: 4px; font-sz: 11px; clicked => { root.save-klippy-log(); } }
+                            ModernButton { label: "Refresh"; variant: "secondary"; pad-y: 4px; font-sz: 11px; clicked => { root.refresh-machine(); } }
+                        }
                     }
 
                     HorizontalLayout {
@@ -427,11 +532,36 @@ export component MachinePageView inherits Rectangle {
                 spacing: 12px;
 
                 HorizontalLayout {
-                    spacing: 10px;
+                    spacing: 8px;
                     SectionTitle { text: "PRINT HISTORY & ANALYTICS"; vertical-alignment: center; }
-                    Rectangle { horizontal-stretch: 1; }
                     StatusPill { horizontal-stretch: 0; label: total-jobs-str + " JOBS"; tint: Theme.accent; }
-                    StatusPill { horizontal-stretch: 0; label: success-rate-str + " SUCCESS"; tint: Theme.positive; }
+                    StatusPill { horizontal-stretch: 0; label: success-rate-str + " OK"; tint: Theme.positive; }
+                    Rectangle { horizontal-stretch: 1; }
+                    SegmentedTrack {
+                        height: 28px;
+                        HorizontalLayout {
+                            padding: 2px; spacing: 2px;
+                            SegBtn { label: "All"; active: root.history-filter-mode == 0; pad-x: 8px; pad-y: 2px; font-sz: 10.5px; clicked => { root.history-filter-mode = 0; root.history-filter-changed(0); } }
+                            SegBtn { label: "OK"; active: root.history-filter-mode == 1; pad-x: 8px; pad-y: 2px; font-sz: 10.5px; clicked => { root.history-filter-mode = 1; root.history-filter-changed(1); } }
+                            SegBtn { label: "Cancel"; active: root.history-filter-mode == 2; pad-x: 8px; pad-y: 2px; font-sz: 10.5px; clicked => { root.history-filter-mode = 2; root.history-filter-changed(2); } }
+                            SegBtn { label: "Err"; active: root.history-filter-mode == 3; pad-x: 8px; pad-y: 2px; font-sz: 10.5px; clicked => { root.history-filter-mode = 3; root.history-filter-changed(3); } }
+                        }
+                    }
+                    ModernInput {
+                        width: 145px;
+                        height: 28px;
+                        text <=> root.history-search;
+                        placeholder: "Filter jobs…";
+                        font-sz: 11px;
+                        edited(q) => { root.history-search-changed(q); }
+                    }
+                    ModernButton {
+                        horizontal-stretch: 0;
+                        label: "Export CSV";
+                        variant: "secondary";
+                        pad-x: 9px; pad-y: 4px; font-sz: 11px;
+                        clicked => { root.export-history-csv(); }
+                    }
                 }
 
                 // 4 KPI Summary Tiles

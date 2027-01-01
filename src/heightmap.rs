@@ -1332,6 +1332,106 @@ pub fn hit_test_exclude_object(
         .map(|(_, name)| name.to_string())
 }
 
+/// Computes `active − baseline` bed mesh delta by bilinearly resampling `baseline` onto `active`'s
+/// grid points strictly within their `(X, Y)` intersection (safe for Adaptive/KAMP meshes).
+/// Returns an error if fewer than 2×2 grid points overlap.
+pub fn compute_mesh_delta(
+    active: &BedMeshState,
+    baseline_name: &str,
+    bed_x: f32,
+    bed_y: f32,
+) -> Result<BedMeshState, String> {
+    let a_mat = if !active.probed_matrix.is_empty() {
+        &active.probed_matrix
+    } else {
+        &active.matrix
+    };
+    if a_mat.len() < 2 || a_mat[0].len() < 2 {
+        return Err("Active bed mesh is empty".into());
+    }
+    let b_mat = active
+        .profile_matrices
+        .get(baseline_name)
+        .ok_or_else(|| format!("Profile \"{baseline_name}\" has no stored matrix"))?;
+    if b_mat.len() < 2 || b_mat[0].len() < 2 {
+        return Err(format!("Profile \"{baseline_name}\" matrix is too small"));
+    }
+
+    let (a_min, a_max) = active.effective_bounds(bed_x, bed_y);
+    let (b_min, b_max) = active
+        .profile_bounds
+        .get(baseline_name)
+        .copied()
+        .unwrap_or((a_min, a_max));
+
+    let a_rows = a_mat.len();
+    let a_cols = a_mat[0].len();
+    let b_rows = b_mat.len();
+    let b_cols = b_mat[0].len();
+
+    let b_span_x = (b_max[0] - b_min[0]).max(1e-3);
+    let b_span_y = (b_max[1] - b_min[1]).max(1e-3);
+
+    // Filter active grid columns and rows that fall inside baseline's (X, Y) bounds
+    let mut kept_cols: Vec<(usize, f32)> = Vec::new();
+    for c in 0..a_cols {
+        let fx = c as f32 / (a_cols - 1) as f32;
+        let x = a_min[0] + fx * (a_max[0] - a_min[0]);
+        if x >= b_min[0] - 0.5 && x <= b_max[0] + 0.5 {
+            kept_cols.push((c, x));
+        }
+    }
+    let mut kept_rows: Vec<(usize, f32)> = Vec::new();
+    for r in 0..a_rows {
+        let fy = r as f32 / (a_rows - 1) as f32;
+        let y = a_min[1] + fy * (a_max[1] - a_min[1]);
+        if y >= b_min[1] - 0.5 && y <= b_max[1] + 0.5 {
+            kept_rows.push((r, y));
+        }
+    }
+
+    if kept_rows.len() < 2 || kept_cols.len() < 2 {
+        return Err("No overlapping region between active mesh and baseline profile".into());
+    }
+
+    let sample_b = |x: f32, y: f32| -> f32 {
+        let u = ((x - b_min[0]) / b_span_x).clamp(0.0, 1.0) * (b_cols - 1) as f32;
+        let v = ((y - b_min[1]) / b_span_y).clamp(0.0, 1.0) * (b_rows - 1) as f32;
+        let c0 = (u.floor() as usize).min(b_cols - 2);
+        let r0 = (v.floor() as usize).min(b_rows - 2);
+        let du = u - c0 as f32;
+        let dv = v - r0 as f32;
+        let z00 = b_mat[r0][c0];
+        let z10 = b_mat[r0][c0 + 1];
+        let z01 = b_mat[r0 + 1][c0];
+        let z11 = b_mat[r0 + 1][c0 + 1];
+        let z0 = z00 + (z10 - z00) * du;
+        let z1 = z01 + (z11 - z01) * du;
+        z0 + (z1 - z0) * dv
+    };
+
+    let mut delta_mat = Vec::with_capacity(kept_rows.len());
+    for &(r, y) in &kept_rows {
+        let mut row = Vec::with_capacity(kept_cols.len());
+        for &(c, x) in &kept_cols {
+            row.push(a_mat[r][c] - sample_b(x, y));
+        }
+        delta_mat.push(row);
+    }
+
+    let mut out = BedMeshState {
+        profile_name: format!("{} − {}", active.profile_name, baseline_name),
+        matrix: delta_mat.clone(),
+        probed_matrix: delta_mat,
+        mesh_min: [kept_cols.first().unwrap().1, kept_rows.first().unwrap().1],
+        mesh_max: [kept_cols.last().unwrap().1, kept_rows.last().unwrap().1],
+        has_bounds: true,
+        ..Default::default()
+    };
+    out.recompute_stats(bed_x, bed_y);
+    Ok(out)
+}
+
 /// Classic scientific RdYlBu diverging colormap (matches Mainsail ECharts heightmap):
 /// -1.0 (deep cobalt blue) -> 0.0 (warm pale cream) -> +1.0 (deep crimson red)
 fn diverging_colormap(t: f32) -> [u8; 3] {

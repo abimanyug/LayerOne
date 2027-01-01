@@ -60,6 +60,7 @@ export component CalibrationPageView inherits ScrollView {
     // Bed Mesh
     in property <string> mesh-profile: "None";
     in property <bool> mesh-is-preview: false;
+    in property <string> mesh-delta-baseline: "";
     in property <string> mesh-min: "0.000";
     in property <string> mesh-max: "0.000";
     in property <string> mesh-variance: "0.000 mm";
@@ -169,6 +170,8 @@ export component CalibrationPageView inherits ScrollView {
     callback clear-probe-accuracy();
     callback probe-cal-action(string);
     callback mesh-action(string, string); // (action: calibrate|scan|rapid_scan|load|save, name)
+    callback mesh-toggle-delta(string);
+    callback open-latest-shaketune();
     callback hm-set-mode(bool);           // true = 3D, false = 2D
     callback hm-preset-camera(string);    // "iso" | "front" | "side"
     callback hm-toggle-wireframe();
@@ -196,14 +199,26 @@ export component CalibrationPageView inherits ScrollView {
                 HorizontalLayout {
                     spacing: 8px;
                     SectionTitle { text: "BED MESH HEIGHTMAP"; vertical-alignment: center; }
-                    StatusPill {
+                    if mesh-delta-baseline != "": StatusPill {
+                        horizontal-stretch: 0;
+                        label: "Δ " + mesh-profile + " − " + mesh-delta-baseline;
+                        tint: Theme.warning;
+                    }
+                    if mesh-delta-baseline != "": ModernButton {
+                        horizontal-stretch: 0;
+                        label: "Exit Δ";
+                        variant: "secondary";
+                        pad-x: 8px; pad-y: 3px; font-sz: 10.5px;
+                        clicked => { root.mesh-toggle-delta(""); }
+                    }
+                    if mesh-delta-baseline == "": StatusPill {
                         horizontal-stretch: 0;
                         label: has-mesh
                             ? (mesh-is-preview ? ("PREVIEW: " + mesh-profile) : ("ACTIVE: " + mesh-profile))
                             : "NO MESH LOADED";
                         tint: has-mesh ? (mesh-is-preview ? Theme.warning : Theme.accent) : Theme.text-muted;
                     }
-                    if has-mesh && mesh-rating != "": StatusPill {
+                    if has-mesh && mesh-delta-baseline == "" && mesh-rating != "": StatusPill {
                         horizontal-stretch: 0;
                         label: mesh-rating;
                         tint: mesh-rating-tier == 0 ? Theme.positive
@@ -604,6 +619,16 @@ export component CalibrationPageView inherits ScrollView {
                                             pad-y: 5px;
                                             font-sz: 11.5px;
                                             clicked => { root.mesh-action("load", prof); }
+                                        }
+                                        if mesh-profiles.length >= 2 && has-mesh && prof != mesh-profile: ModernButton {
+                                            horizontal-stretch: 0;
+                                            label: "Δ";
+                                            variant: prof == mesh-delta-baseline ? "tinted" : "secondary";
+                                            tint: Theme.warning;
+                                            pad-x: 8px;
+                                            pad-y: 5px;
+                                            font-sz: 11.5px;
+                                            clicked => { root.mesh-toggle-delta(prof == mesh-delta-baseline ? "" : prof); }
                                         }
                                         ModernButton {
                                             label: "×";
@@ -1027,6 +1052,7 @@ export component CalibrationPageView inherits ScrollView {
                 if has-shaketune: ModernButton { label: "Axes Shaper"; variant: "secondary"; enabled: !root.is-printing; pad-y: 6px; clicked => { root.send-gcode("AXES_SHAPER_CALIBRATION"); } }
                 if has-shaketune: ModernButton { label: "Compare Belts"; variant: "secondary"; enabled: !root.is-printing; pad-y: 6px; clicked => { root.send-gcode("COMPARE_BELTS_RESPONSES"); } }
                 if has-shaketune: ModernButton { label: "Vibrations Profile"; variant: "secondary"; enabled: !root.is-printing; pad-y: 6px; clicked => { root.send-gcode("CREATE_VIBRATIONS_PROFILE"); } }
+                if has-shaketune: ModernButton { label: "Latest Plot ↗"; variant: "tinted"; tint: Theme.accent; pad-y: 6px; clicked => { root.open-latest-shaketune(); } }
                 if !has-shaketune && has-resonance-tester: ModernButton { label: "Measure Noise"; variant: "secondary"; enabled: !root.is-printing; pad-y: 6px; clicked => { root.send-gcode("MEASURE_AXES_NOISE"); } }
                 if !has-shaketune && has-resonance-tester: ModernButton { label: "Shaper Calibrate"; variant: "primary"; enabled: !root.is-printing; pad-y: 6px; clicked => { root.send-gcode("SHAPER_CALIBRATE"); } }
                 if !has-shaketune && has-resonance-tester: ModernButton { label: "Test X"; variant: "secondary"; enabled: !root.is-printing; pad-y: 6px; clicked => { root.send-gcode("TEST_RESONANCES AXIS=X"); } }
