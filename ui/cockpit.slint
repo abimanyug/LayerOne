@@ -216,7 +216,7 @@ export component CockpitView inherits Rectangle {
             }
         }
 
-        if !mmu-paused && !mmu-locked && show-connection-banner: Rectangle {
+        if show-connection-banner: Rectangle {
             height: 38px;
             border-radius: 10px;
             property <color> bar-tint: root.connected ? Theme.warning : Theme.danger;

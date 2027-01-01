@@ -517,7 +517,7 @@ export component CalibrationPageView inherits ScrollView {
                                 clicked => { root.mesh-action("calibrate", root.mesh-name-input); }
                             }
                         }
-                        if probe-supports-rapid-scan: HorizontalLayout {
+                        if probe-supports-rapid-scan && (probe-kind == "eddy" || probe-kind == "eddy_ng"): HorizontalLayout {
                             spacing: 5px;
                             ModernButton {
                                 horizontal-stretch: 1;

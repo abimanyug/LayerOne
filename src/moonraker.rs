@@ -1327,6 +1327,7 @@ async fn handle_ws_json<S>(
                     "screws_tilt_adjust",
                     "bed_screws",
                     "axis_twist_compensation",
+                    "skew_correction",
                     "bed_mesh",
                     "probe",
                     "probe_accuracy",
@@ -1355,6 +1356,7 @@ async fn handle_ws_json<S>(
                         || o.starts_with("controller_fan ")
                         || o.starts_with("filament_switch_sensor ")
                         || o.starts_with("filament_motion_sensor ")
+                        || o.starts_with("canbus_stats ")
                         || o.starts_with("mmu_encoder ")
                         || o.starts_with("mmu_buffer ")
                         || o.starts_with("mmu_extruder ")
@@ -1451,14 +1453,14 @@ fn detect_probe_info(objs: &[Value]) -> ProbeInfo {
         info.present = true;
         info.kind = "beacon".into();
         info.label = "Beacon 3D".into();
-        info.supports_rapid_scan = true;
+        info.supports_rapid_scan = false;
         info.supports_tap = true;
         info.tap_cmd = "BEACON_AUTO_CALIBRATE".into();
     } else if names.contains(&"scanner") || names.contains(&"cartographer") {
         info.present = true;
         info.kind = "cartographer".into();
         info.label = "Cartographer 3D".into();
-        info.supports_rapid_scan = true;
+        info.supports_rapid_scan = false;
         info.supports_tap = true;
         info.tap_cmd = "CARTOGRAPHER_TOUCH_CALIBRATE".into();
     } else if names.contains(&"bltouch") {

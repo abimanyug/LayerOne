@@ -1,7 +1,7 @@
 import { ScrollView } from "std-widgets.slint";
 import {
     Theme, MmuGateItem, MmuSensorItem, GcodeFileItem, PowerDeviceItem, ProfileItem,
-    TtgMapItem, OutputPinItem, ExtraFanItem, FilamentSensorItem, QueuedJobItem
+    TtgMapItem, OutputPinItem, ExtraFanItem, ControlledThermalItem, FilamentSensorItem, QueuedJobItem
 } from "theme.slint";
 import {
     SurfaceCard, Well, SegmentedTrack, SegBtn, ModernButton, ModernInput,
@@ -614,6 +614,7 @@ export component MacrosPageView inherits ScrollView {
     in property <[PowerDeviceItem]> power-devices: [];
     in property <[OutputPinItem]> output-pins: [];
     in property <[ExtraFanItem]> extra-fans: [];
+    in property <[ControlledThermalItem]> controlled-thermals: [];
     in property <[FilamentSensorItem]> filament-sensors: [];
     in property <bool> has-sb-leds: false;
 
@@ -641,6 +642,7 @@ export component MacrosPageView inherits ScrollView {
     callback set-power(string, bool);
     callback set-output-pin(string, float);
     callback set-extra-fan(string, float);
+    callback set-extra-thermal(string, string, float); // (kind, key, target)
     callback set-velocity-limit(string, float); // ("vel"|"accel"|"cruise"|"scv", val)
     callback set-pa(float);
     callback set-retraction(float, float);
@@ -776,7 +778,7 @@ export component MacrosPageView inherits ScrollView {
                                 }
                                 ModernSlider {
                                     value <=> root.minimum-cruise-ratio;
-                                    minimum: 0.0; maximum: 1.0; step: 0.05;
+                                    minimum: 0.0; maximum: 0.95; step: 0.05;
                                     tint: Theme.accent;
                                     released(v) => { root.set-velocity-limit("cruise", v); }
                                 }
@@ -945,12 +947,47 @@ export component MacrosPageView inherits ScrollView {
                     }
                 }
 
-                // Output Pins / LEDs & Extra Fans
-                if output-pins.length > 0 || extra-fans.length > 0: SurfaceCard {
+                // Output Pins / LEDs, Extra Fans & Generic Heaters / Temp Fans
+                if output-pins.length > 0 || extra-fans.length > 0 || controlled-thermals.length > 0: SurfaceCard {
                     VerticalLayout {
                         padding: 14px;
                         spacing: 9px;
-                        SectionTitle { text: "OUTPUT PINS & EXTRA FANS"; }
+                        SectionTitle { text: "OUTPUTS, FANS & CHAMBER THERMALS"; }
+                        for th in controlled-thermals: HorizontalLayout {
+                            spacing: 8px;
+                            VerticalLayout {
+                                width: 130px;
+                                alignment: center;
+                                spacing: 1px;
+                                Text { text: th.name; font-size: 11.5px; font-weight: 600; color: Theme.text; overflow: elide; }
+                                Text { text: th.temp-str; font-size: 10px; font-family: "monospace"; color: th.kind == "heater_generic" ? Theme.extruder : Theme.bed; }
+                            }
+                            ModernSlider {
+                                horizontal-stretch: 1;
+                                value: th.target;
+                                minimum: 0; maximum: max(40, th.max-temp); step: 5;
+                                tint: th.kind == "heater_generic" ? Theme.extruder : Theme.bed;
+                                released(v) => { root.set-extra-thermal(th.kind, th.key, v); }
+                            }
+                            Text {
+                                text: th.target > 0.5 ? (Math.round(th.target) + "°C") : "Off";
+                                width: 38px;
+                                font-size: 11.5px;
+                                font-weight: 600;
+                                font-family: "monospace";
+                                color: th.target > 0.5 ? Theme.text : Theme.text-muted;
+                                vertical-alignment: center;
+                                horizontal-alignment: right;
+                            }
+                            ModernButton {
+                                horizontal-stretch: 0;
+                                label: "Off";
+                                variant: "secondary";
+                                pad-x: 7px; pad-y: 3px; font-sz: 10px;
+                                enabled: th.target > 0.5;
+                                clicked => { root.set-extra-thermal(th.kind, th.key, 0); }
+                            }
+                        }
                         for pin in output-pins: HorizontalLayout {
                             spacing: 10px;
                             Text { text: pin.name; width: 130px; font-size: 12px; color: Theme.text; vertical-alignment: center; overflow: elide; }

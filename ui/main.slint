@@ -3,7 +3,7 @@ import {
     Theme, ExtraSensorItem, ConsoleLineItem, MmuGateItem, MmuSensorItem, ActionPromptBtn,
     GcodeFileItem, ConfigTreeItem, ConfigCodeLine, PowerDeviceItem, ProfileItem,
     TtgMapItem, ExcludeObjectItem, ScrewTiltItem, ProbeSampleItem, CalStatusItem, AxisLabelItem, OutputPinItem,
-    ExtraFanItem, HistoryJobItem, HistoryChartBar, UpdateItem, FilamentSensorItem, QueuedJobItem
+    ExtraFanItem, ControlledThermalItem, CanbusStatItem, HistoryJobItem, HistoryChartBar, UpdateItem, FilamentSensorItem, QueuedJobItem
 } from "theme.slint";
 import { SurfaceCard, SegmentedTrack, SegBtn, ModernButton, ModernInput, StatusPill } from "components.slint";
 import { SetupScreen } from "setup.slint";
@@ -16,7 +16,7 @@ export {
     Theme, ExtraSensorItem, ConsoleLineItem, MmuGateItem, MmuSensorItem, ActionPromptBtn,
     GcodeFileItem, ConfigTreeItem, ConfigCodeLine, PowerDeviceItem, ProfileItem,
     TtgMapItem, ExcludeObjectItem, ScrewTiltItem, ProbeSampleItem, CalStatusItem, AxisLabelItem, OutputPinItem,
-    ExtraFanItem, HistoryJobItem, HistoryChartBar, UpdateItem, FilamentSensorItem, QueuedJobItem
+    ExtraFanItem, ControlledThermalItem, CanbusStatItem, HistoryJobItem, HistoryChartBar, UpdateItem, FilamentSensorItem, QueuedJobItem
 }
 
 export component AppWindow inherits Window {
@@ -289,6 +289,7 @@ export component AppWindow inherits Window {
     in property <[PowerDeviceItem]> power-devices: [];
     in property <[OutputPinItem]> output-pins: [];
     in property <[ExtraFanItem]> extra-fans: [];
+    in property <[ControlledThermalItem]> controlled-thermals: [];
     in property <[FilamentSensorItem]> filament-sensors: [];
     in-out property <float> max-velocity: 300.0;
     in-out property <float> max-accel: 3000.0;
@@ -327,6 +328,8 @@ export component AppWindow inherits Window {
     in property <string> host-temp-str: "0.0 °C";
     in property <[UpdateItem]> updates: [];
     in property <[string]> server-warnings: [];
+    in property <[string]> config-warnings: [];
+    in property <[CanbusStatItem]> canbus-stats: [];
     in property <string> total-jobs-str: "0";
     in property <string> total-hours-str: "0h";
     in property <string> total-filament-str: "0 m";
@@ -414,6 +417,7 @@ export component AppWindow inherits Window {
     callback set-power(string, bool);
     callback set-output-pin(string, float);
     callback set-extra-fan(string, float);
+    callback set-extra-thermal(string, string, float);
     callback set-velocity-limit(string, float);
     callback set-pa(float);
     callback set-retraction(float, float);
@@ -979,6 +983,7 @@ export component AppWindow inherits Window {
                 power-devices: root.power-devices;
                 output-pins: root.output-pins;
                 extra-fans: root.extra-fans;
+                controlled-thermals: root.controlled-thermals;
                 filament-sensors: root.filament-sensors;
                 has-sb-leds: root.has-sb-leds;
                 max-velocity <=> root.max-velocity;
@@ -999,6 +1004,7 @@ export component AppWindow inherits Window {
                 set-power(d, on) => { root.set-power(d, on); }
                 set-output-pin(k, v) => { root.set-output-pin(k, v); }
                 set-extra-fan(k, v) => { root.set-extra-fan(k, v); }
+                set-extra-thermal(kind, k, t) => { root.set-extra-thermal(kind, k, t); }
                 set-velocity-limit(k, v) => { root.set-velocity-limit(k, v); }
                 set-pa(pa) => { root.set-pa(pa); }
                 set-retraction(l, s) => { root.set-retraction(l, s); }
@@ -1043,6 +1049,8 @@ export component AppWindow inherits Window {
                 host-temp-str: root.host-temp-str;
                 updates: root.updates;
                 server-warnings: root.server-warnings;
+                config-warnings: root.config-warnings;
+                canbus-stats: root.canbus-stats;
                 available-services: root.available-services;
                 total-jobs-str: root.total-jobs-str;
                 total-hours-str: root.total-hours-str;

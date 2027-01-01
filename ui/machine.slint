@@ -1,5 +1,5 @@
 import { ScrollView } from "std-widgets.slint";
-import { Theme, HistoryJobItem, HistoryChartBar, UpdateItem, ConfigTreeItem, ConfigCodeLine } from "theme.slint";
+import { Theme, HistoryJobItem, HistoryChartBar, UpdateItem, CanbusStatItem, ConfigTreeItem, ConfigCodeLine } from "theme.slint";
 import { SurfaceCard, Well, SegmentedTrack, SegBtn, ModernButton, ModernProgress, StatusPill, SectionTitle } from "components.slint";
 import { ConfigEditorView } from "config_editor.slint";
 
@@ -15,9 +15,11 @@ export component MachinePageView inherits Rectangle {
     in property <string> mem-str: "0 / 0 MB";
     in property <string> host-temp-str: "0.0 °C";
 
-    // Update Manager, Server Warnings & Services
+    // Update Manager, Warnings, CAN Bus & Services
     in property <[UpdateItem]> updates: [];
     in property <[string]> server-warnings: [];
+    in property <[string]> config-warnings: [];
+    in property <[CanbusStatItem]> canbus-stats: [];
     in property <[string]> available-services: ["klipper", "moonraker", "crowsnest"];
 
     // Print History & Analytics
@@ -144,7 +146,25 @@ export component MachinePageView inherits Rectangle {
                 spacing: 14px;
                 alignment: start;
 
-        // 0. Moonraker Server Warnings (if any)
+        // 0. Klipper & Moonraker Warnings (if any)
+        if config-warnings.length > 0: Rectangle {
+            border-radius: 12px;
+            background: Theme.warning.with-alpha(0.12);
+            border-width: 1px;
+            border-color: Theme.warning.with-alpha(0.35);
+            VerticalLayout {
+                padding: 12px;
+                spacing: 4px;
+                SectionTitle { text: "KLIPPER CONFIG WARNINGS (" + config-warnings.length + ")"; color: Theme.warning; }
+                for w in config-warnings: Text {
+                    text: "• " + w;
+                    font-size: 11.5px;
+                    color: Theme.text;
+                    wrap: word-wrap;
+                }
+            }
+        }
+
         if server-warnings.length > 0: Rectangle {
             border-radius: 12px;
             background: Theme.warning.with-alpha(0.12);
@@ -159,6 +179,52 @@ export component MachinePageView inherits Rectangle {
                     font-size: 11.5px;
                     color: Theme.text;
                     wrap: word-wrap;
+                }
+            }
+        }
+
+        // 0b. CAN Bus Diagnostics (auto-hidden if no CAN MCUs configured)
+        if canbus-stats.length > 0: SurfaceCard {
+            VerticalLayout {
+                padding: 14px;
+                spacing: 8px;
+                SectionTitle { text: "CAN BUS DIAGNOSTICS (" + canbus-stats.length + ")"; }
+                HorizontalLayout {
+                    spacing: 10px;
+                    for c in canbus-stats: Well {
+                        horizontal-stretch: 1;
+                        min-width: 0px;
+                        preferred-width: 0px;
+                        VerticalLayout {
+                            padding: 10px;
+                            spacing: 6px;
+                            HorizontalLayout {
+                                spacing: 8px;
+                                Text {
+                                    text: c.name;
+                                    font-size: 12.5px;
+                                    font-weight: 700;
+                                    color: Theme.text;
+                                    vertical-alignment: center;
+                                    horizontal-stretch: 1;
+                                    overflow: elide;
+                                }
+                                StatusPill {
+                                    horizontal-stretch: 0;
+                                    height: 20px;
+                                    label: c.bus-state;
+                                    tint: c.tier == 0 ? Theme.positive : (c.tier == 1 ? Theme.warning : Theme.danger);
+                                    y: (parent.height - self.height) / 2;
+                                }
+                            }
+                            HorizontalLayout {
+                                spacing: 12px;
+                                Text { text: "RX Err: " + c.rx-error; font-size: 11px; font-family: "monospace"; color: c.rx-error > 0 ? Theme.warning : Theme.text-muted; }
+                                Text { text: "TX Err: " + c.tx-error; font-size: 11px; font-family: "monospace"; color: c.tx-error > 0 ? Theme.warning : Theme.text-muted; }
+                                Text { text: "Retries: " + c.tx-retries; font-size: 11px; font-family: "monospace"; color: Theme.text-muted; }
+                            }
+                        }
+                    }
                 }
             }
         }

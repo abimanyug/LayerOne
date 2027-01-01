@@ -1231,8 +1231,8 @@ export component ProbeCalibrationStudio inherits SurfaceCard {
                                         pad-x: 11px; pad-y: 6px;
                                         clicked => { root.send-gcode(root.probe-kind == "load_cell" ? "SET_HEATER_TEMPERATURE HEATER=extruder TARGET=140" : "SET_HEATER_TEMPERATURE HEATER=extruder TARGET=150"); }
                                     }
-                                    if probe-kind == "load_cell": ModernButton { label: "Diagnostic"; variant: "secondary"; enabled: !root.is-printing; pad-x: 10px; pad-y: 6px; clicked => { root.send-gcode("LOAD_CELL_DIAGNOSTIC"); } }
-                                    if probe-kind == "load_cell" && !load-cell-calibrated: ModernButton { label: "Calibrate Cell"; variant: "tinted"; tint: Theme.accent; enabled: !root.is-printing; pad-x: 10px; pad-y: 6px; clicked => { root.send-gcode("LOAD_CELL_CALIBRATE"); } }
+                                    if probe-kind == "load_cell": ModernButton { label: "Diagnostic"; variant: "secondary"; enabled: !root.is-printing; pad-x: 10px; pad-y: 6px; clicked => { root.send-gcode("LOAD_CELL_DIAGNOSTIC LOAD_CELL=load_cell_probe"); } }
+                                    if probe-kind == "load_cell" && !load-cell-calibrated: ModernButton { label: "Calibrate Cell"; variant: "tinted"; tint: Theme.accent; enabled: !root.is-printing; pad-x: 10px; pad-y: 6px; clicked => { root.send-gcode("LOAD_CELL_CALIBRATE LOAD_CELL=load_cell_probe"); } }
                                     ModernButton { label: "Home All"; variant: "secondary"; enabled: !root.is-printing; pad-x: 11px; pad-y: 6px; clicked => { root.send-gcode("G28"); root.step = 1; } }
                                     ModernButton { label: "Next ›"; variant: "primary"; pad-x: 12px; pad-y: 6px; clicked => { root.step = 1; } }
                                     Rectangle { horizontal-stretch: 1; }

@@ -23,6 +23,17 @@ pub struct ExtraSensor {
     pub name: String,
     pub temperature: f32,
     pub target: f32,
+    pub max_temp: f32,
+}
+
+#[derive(Debug, Clone)]
+pub struct CanbusStat {
+    pub key: String,
+    pub name: String,
+    pub rx_error: u32,
+    pub tx_error: u32,
+    pub tx_retries: u32,
+    pub bus_state: String,
 }
 
 #[derive(Debug, Clone)]
@@ -730,6 +741,7 @@ pub struct PrinterState {
     pub idle_timeout_state: String,
     pub steppers_enabled: bool,
     pub save_config_pending: bool,
+    pub save_config_pending_items: Vec<String>,
     pub z_offset_uses_probe: bool,
     pub has_z_offset_apply_probe: bool,
     pub has_z_tilt: bool,
@@ -741,7 +753,12 @@ pub struct PrinterState {
     pub bed_screws_active: bool,
     pub bed_screws_state: String,
     pub bed_screws_current: String,
+    pub bed_screws_names: std::collections::HashMap<usize, String>,
     pub has_axis_twist: bool,
+    pub has_skew_correction: bool,
+    pub skew_profile: String,
+    pub canbus_stats: Vec<CanbusStat>,
+    pub extra_thermal_max_temps: std::collections::HashMap<String, f32>,
     pub has_firmware_retraction: bool,
     pub has_resonance_tester: bool,
     pub has_sb_leds: bool,
@@ -873,6 +890,7 @@ impl Default for PrinterState {
             idle_timeout_state: "Idle".to_string(),
             steppers_enabled: false,
             save_config_pending: false,
+            save_config_pending_items: Vec::new(),
             z_offset_uses_probe: false,
             has_z_offset_apply_probe: false,
             has_z_tilt: false,
@@ -884,7 +902,12 @@ impl Default for PrinterState {
             bed_screws_active: false,
             bed_screws_state: String::new(),
             bed_screws_current: String::new(),
+            bed_screws_names: std::collections::HashMap::new(),
             has_axis_twist: false,
+            has_skew_correction: false,
+            skew_profile: String::new(),
+            canbus_stats: Vec::new(),
+            extra_thermal_max_temps: std::collections::HashMap::new(),
             has_firmware_retraction: false,
             has_resonance_tester: false,
             has_sb_leds: false,

@@ -11,9 +11,9 @@ use crate::heightmap::{
 use crate::platform::{detect_system_theme, send_notification, SystemThemeInfo, TrayHandle};
 use crate::moonraker::{spawn_worker, MoonrakerCommand, MoonrakerEvent};
 use crate::state::{
-    format_bytes, format_duration, format_eta, is_temp_spam_line, ConnectionState, ConsoleKind,
-    ExcludeObjectEntry, ExtraFan, ExtraSensor, FilamentSensor, MmuGate, MmuState, OutputPin,
-    PrinterState, ScrewTiltEntry, SlicerToolInfo,
+    format_bytes, format_duration, format_eta, is_temp_spam_line, CanbusStat, ConnectionState,
+    ConsoleKind, ExcludeObjectEntry, ExtraFan, ExtraSensor, FilamentSensor, MmuGate, MmuState,
+    OutputPin, PrinterState, ScrewTiltEntry, SlicerToolInfo,
 };
 use chrono::{Local, TimeZone};
 use serde_json::Value;
@@ -1040,6 +1040,31 @@ impl Controller {
             .collect();
         set_model_if_changed(win.get_extra_fans(), efans, |m| win.set_extra_fans(m));
 
+        let ctherms: Vec<ControlledThermalItem> = st
+            .extra_sensors
+            .iter()
+            .filter_map(|s| {
+                let (kind, raw_key) = if let Some(n) = s.key.strip_prefix("heater_generic ") {
+                    ("heater_generic", n)
+                } else if let Some(n) = s.key.strip_prefix("temperature_fan ") {
+                    ("temperature_fan", n)
+                } else {
+                    return None;
+                };
+                Some(ControlledThermalItem {
+                    kind: kind.into(),
+                    key: raw_key.into(),
+                    name: s.name.clone().into(),
+                    temp_str: format!("{:.1}°C", s.temperature).into(),
+                    target: s.target,
+                    max_temp: s.max_temp,
+                })
+            })
+            .collect();
+        set_model_if_changed(win.get_controlled_thermals(), ctherms, |m| {
+            win.set_controlled_thermals(m)
+        });
+
         let fsens: Vec<FilamentSensorItem> = st
             .filament_sensors
             .iter()
@@ -1302,6 +1327,20 @@ impl Controller {
                     "Not Calibrated".into()
                 },
                 calibrated,
+                target_mode: -1,
+                target_step: 0,
+            });
+        }
+        if st.has_skew_correction {
+            let loaded = !st.skew_profile.is_empty();
+            cal_items.push(CalStatusItem {
+                title: "SKEW CORRECTION".into(),
+                value: if loaded {
+                    st.skew_profile.clone().into()
+                } else {
+                    "Not Loaded".into()
+                },
+                calibrated: loaded,
                 target_mode: -1,
                 target_step: 0,
             });
@@ -1592,6 +1631,34 @@ impl Controller {
             .map(|w| w.clone().into())
             .collect();
         set_model_if_changed(win.get_server_warnings(), warns, |m| win.set_server_warnings(m));
+
+        let cwarns: Vec<SharedString> = st
+            .config_warnings
+            .iter()
+            .map(|w| w.clone().into())
+            .collect();
+        set_model_if_changed(win.get_config_warnings(), cwarns, |m| win.set_config_warnings(m));
+
+        let can_items: Vec<CanbusStatItem> = st
+            .canbus_stats
+            .iter()
+            .map(|c| {
+                let tier = match c.bus_state.to_lowercase().as_str() {
+                    "active" => 0,
+                    "warn" => 1,
+                    _ => 2,
+                };
+                CanbusStatItem {
+                    name: c.name.clone().into(),
+                    rx_error: c.rx_error as i32,
+                    tx_error: c.tx_error as i32,
+                    tx_retries: c.tx_retries as i32,
+                    bus_state: c.bus_state.to_uppercase().into(),
+                    tier,
+                }
+            })
+            .collect();
+        set_model_if_changed(win.get_canbus_stats(), can_items, |m| win.set_canbus_stats(m));
 
         let jq_items: Vec<QueuedJobItem> = st
             .job_queue
@@ -2460,6 +2527,14 @@ impl Controller {
             if let Some(pending) = cf.get("save_config_pending").and_then(|v| v.as_bool()) {
                 self.state.save_config_pending = pending;
             }
+            if let Some(items) = cf
+                .get("save_config_pending_items")
+                .and_then(|v| v.as_object())
+            {
+                let mut names: Vec<String> = items.keys().cloned().collect();
+                names.sort();
+                self.state.save_config_pending_items = names;
+            }
             if let Some(warns) = cf.get("warnings").and_then(|v| v.as_array()) {
                 self.state.config_warnings = warns
                     .iter()
@@ -2481,16 +2556,7 @@ impl Controller {
                     .and_then(|p| p.get("kinematics"))
                     .and_then(|v| v.as_str())
                     .unwrap_or("cartesian");
-                let z_stepper_key = match kin {
-                    "delta" => "stepper_a",
-                    "generic_cartesian" => "carriage carriage_z",
-                    _ => "stepper_z",
-                };
-                if let Some(ep) = settings
-                    .get(z_stepper_key)
-                    .and_then(|s| s.get("endstop_pin"))
-                    .and_then(|v| v.as_str())
-                {
+                if let Some(ep) = find_z_endstop_pin(settings, kin) {
                     let compact: String = ep.chars().filter(|c| !c.is_whitespace()).collect();
                     self.state.z_offset_uses_probe = compact.contains("probe:z_virtual_endstop");
                 }
@@ -2634,7 +2700,24 @@ impl Controller {
                         }
                     }
                 }
-                // Output pins (pwm & scale) + gcode_macro rename_existing filter
+                // Bed screws friendly names (screw1_name, screw2_name, ... -> 0-based index)
+                if let Some(bs_cfg) = settings.get("bed_screws").and_then(|v| v.as_object()) {
+                    for (sk, sv) in bs_cfg {
+                        if let Some(num_str) = sk
+                            .strip_prefix("screw")
+                            .and_then(|s| s.strip_suffix("_name"))
+                        {
+                            if let (Ok(n), Some(name)) = (num_str.parse::<usize>(), sv.as_str()) {
+                                if n > 0 {
+                                    self.state
+                                        .bed_screws_names
+                                        .insert(n - 1, name.to_string());
+                                }
+                            }
+                        }
+                    }
+                }
+                // Output pins / PWM tools (pwm & scale), extra thermal max_temp, and gcode_macro rename_existing filter
                 for (sk, sv) in settings {
                     if let Some(pin_name) = sk.strip_prefix("output_pin ") {
                         let is_pwm = sv.get("pwm").and_then(|v| v.as_bool()).unwrap_or(false);
@@ -2654,6 +2737,44 @@ impl Controller {
                         {
                             ep.is_pwm = is_pwm;
                             ep.scale = scale;
+                        }
+                    } else if let Some(pin_name) = sk
+                        .strip_prefix("pwm_tool ")
+                        .or_else(|| sk.strip_prefix("pwm_cycle_time "))
+                    {
+                        let scale = sv
+                            .get("scale")
+                            .and_then(|v| v.as_f64())
+                            .unwrap_or(1.0)
+                            .max(0.001) as f32;
+                        self.state
+                            .pin_configs
+                            .insert(pin_name.to_lowercase(), (true, scale));
+                        if let Some(ep) = self
+                            .state
+                            .output_pins
+                            .iter_mut()
+                            .find(|p| p.key.eq_ignore_ascii_case(pin_name))
+                        {
+                            ep.is_pwm = true;
+                            ep.scale = scale;
+                        }
+                    } else if sk.starts_with("heater_generic ")
+                        || sk.starts_with("temperature_fan ")
+                    {
+                        if let Some(mt) = sv.get("max_temp").and_then(|v| v.as_f64()) {
+                            let mt_f = (mt as f32).max(40.0);
+                            self.state
+                                .extra_thermal_max_temps
+                                .insert(sk.to_lowercase(), mt_f);
+                            if let Some(es) = self
+                                .state
+                                .extra_sensors
+                                .iter_mut()
+                                .find(|s| s.key.eq_ignore_ascii_case(sk))
+                            {
+                                es.max_temp = mt_f;
+                            }
                         }
                     } else if let Some(mac_name) = sk.strip_prefix("gcode_macro ") {
                         if sv.get("rename_existing").is_some() {
@@ -2706,11 +2827,18 @@ impl Controller {
                 self.state.bed_screws_state = st_s.to_string();
             }
             if let Some(cur) = bs.get("current_screw") {
-                self.state.bed_screws_current = cur.as_str().unwrap_or("").to_string();
+                self.state.bed_screws_current =
+                    resolve_bed_screw_label(cur, &self.state.bed_screws_names);
             }
         }
         if status.get("axis_twist_compensation").is_some() {
             self.state.has_axis_twist = true;
+        }
+        if let Some(skew) = status.get("skew_correction") {
+            self.state.has_skew_correction = true;
+            if let Some(prof) = skew.get("current_profile_name").and_then(|v| v.as_str()) {
+                self.state.skew_profile = prof.to_string();
+            }
         }
         if status.get("resonance_tester").is_some() {
             self.state.has_resonance_tester = true;
@@ -2755,17 +2883,59 @@ impl Controller {
                             existing.target = tg as f32;
                         }
                     } else {
+                        let default_max = if k.starts_with("heater_generic ") {
+                            120.0
+                        } else {
+                            80.0
+                        };
+                        let max_temp = self
+                            .state
+                            .extra_thermal_max_temps
+                            .get(&k.to_lowercase())
+                            .copied()
+                            .unwrap_or(default_max);
                         let sensor = ExtraSensor {
                             key: k.clone(),
                             name: pretty,
                             temperature: temp.unwrap_or(0.0) as f32,
                             target: target.unwrap_or(0.0) as f32,
+                            max_temp,
                         };
                         if k.starts_with("temperature_probe ") {
                             self.state.extra_sensors.insert(0, sensor);
                         } else {
                             self.state.extra_sensors.push(sensor);
                         }
+                    }
+                } else if let Some(mcu_name) = k.strip_prefix("canbus_stats ") {
+                    let rx = val.get("rx_error").and_then(|v| v.as_u64());
+                    let tx = val.get("tx_error").and_then(|v| v.as_u64());
+                    let retries = val.get("tx_retries").and_then(|v| v.as_u64());
+                    let bus_state = val.get("bus_state").and_then(|v| v.as_str());
+                    if let Some(existing) =
+                        self.state.canbus_stats.iter_mut().find(|c| c.key == *k)
+                    {
+                        if let Some(v) = rx {
+                            existing.rx_error = v as u32;
+                        }
+                        if let Some(v) = tx {
+                            existing.tx_error = v as u32;
+                        }
+                        if let Some(v) = retries {
+                            existing.tx_retries = v as u32;
+                        }
+                        if let Some(s) = bus_state {
+                            existing.bus_state = s.to_string();
+                        }
+                    } else {
+                        self.state.canbus_stats.push(CanbusStat {
+                            key: k.clone(),
+                            name: mcu_name.to_string(),
+                            rx_error: rx.unwrap_or(0) as u32,
+                            tx_error: tx.unwrap_or(0) as u32,
+                            tx_retries: retries.unwrap_or(0) as u32,
+                            bus_state: bus_state.unwrap_or("active").to_string(),
+                        });
                     }
                 } else if let Some(raw_name) = k
                     .strip_prefix("filament_switch_sensor ")
@@ -3736,10 +3906,15 @@ pub fn run(
             }
             ctrl.pending_modal = Some(ConfirmAction::SaveConfig);
             win.set_modal_title("Save Configuration & Restart?".into());
-            win.set_modal_body(
-                "Write pending Klipper changes (Z-offset, bed mesh, PID, etc.) to printer.cfg and restart firmware now?"
-                    .into(),
-            );
+            let body = if !ctrl.state.save_config_pending_items.is_empty() {
+                format!(
+                    "Write pending Klipper changes to printer.cfg and restart firmware now?\n\nPending sections: {}",
+                    ctrl.state.save_config_pending_items.join(", ")
+                )
+            } else {
+                "Write pending Klipper changes (Z-offset, bed mesh, PID, etc.) to printer.cfg and restart firmware now?".to_string()
+            };
+            win.set_modal_body(body.into());
             win.set_modal_confirm_label("Save & Restart".into());
             win.set_modal_danger(false);
             win.set_modal_visible(true);
@@ -4065,13 +4240,30 @@ pub fn run(
     }
     {
         let c = Rc::clone(&ctrl);
+        win.on_set_extra_thermal(move |kind, key, target| {
+            let qkey = quote_klipper_param(&key);
+            let t = target.max(0.0);
+            let cmd = match kind.as_str() {
+                "heater_generic" => {
+                    format!("SET_HEATER_TEMPERATURE HEATER={qkey} TARGET={t:.0}")
+                }
+                "temperature_fan" => {
+                    format!("SET_TEMPERATURE_FAN_TARGET TEMPERATURE_FAN={qkey} TARGET={t:.0}")
+                }
+                _ => return,
+            };
+            let _ = c.borrow().cmd_tx.send(MoonrakerCommand::SendGcode(cmd));
+        });
+    }
+    {
+        let c = Rc::clone(&ctrl);
         win.on_set_velocity_limit(move |kind, val| {
             let cmd = match kind.as_str() {
                 "vel" => format!("SET_VELOCITY_LIMIT VELOCITY={val:.0}"),
                 "accel" => format!("SET_VELOCITY_LIMIT ACCEL={val:.0}"),
                 "cruise" => format!(
                     "SET_VELOCITY_LIMIT MINIMUM_CRUISE_RATIO={:.2}",
-                    val.clamp(0.0, 1.0)
+                    clamp_cruise_ratio(val)
                 ),
                 "scv" => format!("SET_VELOCITY_LIMIT SQUARE_CORNER_VELOCITY={val:.1}"),
                 _ => return,
@@ -4772,15 +4964,20 @@ pub fn run(
                 "Z_OFFSET_APPLY_ENDSTOP"
             };
             let _ = ctrl.cmd_tx.send(MoonrakerCommand::SendGcode(cmd.into()));
+            let target_note = if cmd == "Z_OFFSET_APPLY_PROBE METHOD=tap" {
+                " (saves to tap_z_offset)"
+            } else {
+                ""
+            };
             if ctrl.state.print_state == "printing" {
                 ctrl.toast(
                     &win,
-                    format!("Applied Z-offset via {cmd} — click Save Config after print finishes"),
+                    format!("Applied Z-offset via {cmd}{target_note} — click Save Config after print finishes"),
                 );
             } else {
                 ctrl.toast(
                     &win,
-                    format!("Applied Z-offset via {cmd} — click amber Save Config to persist"),
+                    format!("Applied Z-offset via {cmd}{target_note} — click amber Save Config to persist"),
                 );
             }
         });
@@ -4877,10 +5074,21 @@ pub fn run(
                     || upper.starts_with("Z_TILT_ADJUST")
                     || upper.starts_with("QUAD_GANTRY_LEVEL")
                     || upper.starts_with("SCREWS_TILT_CALCULATE")
+                    || upper.starts_with("BED_SCREWS_ADJUST")
+                    || upper.starts_with("AXIS_TWIST_COMPENSATION_CALIBRATE")
+                    || upper.starts_with("PID_CALIBRATE")
+                    || upper.starts_with("SHAPER_CALIBRATE")
+                    || upper.starts_with("TEST_RESONANCES")
+                    || upper.starts_with("MEASURE_AXES_NOISE")
+                    || upper.starts_with("LOAD_CELL_CALIBRATE")
+                    || upper.starts_with("LOAD_CELL_TEST_TAP")
+                    || upper.starts_with("LOAD_CELL_DIAGNOSTIC")
+                    || upper.starts_with("DELTA_CALIBRATE")
                     || upper.starts_with("AXES_SHAPER_CALIBRATION")
                     || upper.starts_with("COMPARE_BELTS_RESPONSES")
                     || upper.starts_with("CREATE_VIBRATIONS_PROFILE")
                     || upper == "SAVE_CONFIG"
+                    || upper == "RESTART"
                     || upper == "FIRMWARE_RESTART";
                 if is_active_print && is_destructive_during_print {
                     if let Some(win) = w.upgrade() {
@@ -6586,4 +6794,97 @@ fn classify_config_value(val: &str) -> i32 {
         return 2;
     }
     0
+}
+
+/// Klipper `bed_screws.current_screw` is a 0-based integer index (or string in older/custom builds).
+fn resolve_bed_screw_label(
+    cur: &Value,
+    names: &std::collections::HashMap<usize, String>,
+) -> String {
+    if let Some(idx) = cur.as_u64() {
+        let i = idx as usize;
+        return names
+            .get(&i)
+            .cloned()
+            .unwrap_or_else(|| format!("Screw #{}", i + 1));
+    }
+    cur.as_str().unwrap_or("").to_string()
+}
+
+/// Klipper `SET_VELOCITY_LIMIT MINIMUM_CRUISE_RATIO` enforces `0.0 <= val < 1.0`.
+fn clamp_cruise_ratio(val: f32) -> f32 {
+    val.clamp(0.0, 0.99)
+}
+
+/// Finds the Z-axis `endstop_pin` string across standard, delta, and `generic_cartesian` kinematics.
+fn find_z_endstop_pin<'a>(
+    settings: &'a serde_json::Map<String, Value>,
+    kinematics: &str,
+) -> Option<&'a str> {
+    if kinematics == "generic_cartesian" {
+        for (sk, sv) in settings {
+            if let Some(name) = sk.strip_prefix("carriage ") {
+                let is_z_axis = sv
+                    .get("axis")
+                    .and_then(|v| v.as_str())
+                    .map(|a| a.eq_ignore_ascii_case("z"))
+                    .unwrap_or(false)
+                    || name.eq_ignore_ascii_case("z")
+                    || name.eq_ignore_ascii_case("carriage_z");
+                if is_z_axis {
+                    if let Some(ep) = sv.get("endstop_pin").and_then(|v| v.as_str()) {
+                        return Some(ep);
+                    }
+                }
+            }
+        }
+        return None;
+    }
+    let key = if kinematics == "delta" {
+        "stepper_a"
+    } else {
+        "stepper_z"
+    };
+    settings
+        .get(key)
+        .and_then(|s| s.get("endstop_pin"))
+        .and_then(|v| v.as_str())
+}
+
+#[cfg(test)]
+mod klipper_pass2_tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn bed_screws_current_screw_integer_and_named() {
+        let mut names = std::collections::HashMap::new();
+        names.insert(0, "Front Left".to_string());
+        names.insert(1, "Front Right".to_string());
+        assert_eq!(resolve_bed_screw_label(&json!(0), &names), "Front Left");
+        assert_eq!(resolve_bed_screw_label(&json!(1), &names), "Front Right");
+        assert_eq!(resolve_bed_screw_label(&json!(2), &names), "Screw #3");
+        assert_eq!(resolve_bed_screw_label(&json!(null), &names), "");
+    }
+
+    #[test]
+    fn cruise_ratio_strictly_below_one() {
+        assert!((clamp_cruise_ratio(1.0) - 0.99).abs() < 1e-6);
+        assert!((clamp_cruise_ratio(1.5) - 0.99).abs() < 1e-6);
+        assert!((clamp_cruise_ratio(-0.2) - 0.0).abs() < 1e-6);
+        assert!((clamp_cruise_ratio(0.5) - 0.5).abs() < 1e-6);
+    }
+
+    #[test]
+    fn generic_cartesian_z_carriage_endstop_detection() {
+        let settings = json!({
+            "carriage my_x": { "axis": "x", "endstop_pin": "^PA0" },
+            "carriage z_lift": { "axis": "z", "endstop_pin": "probe:z_virtual_endstop" }
+        });
+        let map = settings.as_object().unwrap();
+        assert_eq!(
+            find_z_endstop_pin(map, "generic_cartesian"),
+            Some("probe:z_virtual_endstop")
+        );
+    }
 }

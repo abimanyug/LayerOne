@@ -260,6 +260,24 @@ export struct ExtraFanItem {
     controllable: bool,
 }
 
+export struct ControlledThermalItem {
+    kind: string, // "heater_generic" | "temperature_fan"
+    key: string,  // raw Klipper object name (without prefix)
+    name: string,
+    temp-str: string,
+    target: float,
+    max-temp: float,
+}
+
+export struct CanbusStatItem {
+    name: string,
+    rx-error: int,
+    tx-error: int,
+    tx-retries: int,
+    bus-state: string,
+    tier: int, // 0=ok (active), 1=warn, 2=err (passive/off)
+}
+
 export struct HistoryJobItem {
     filename: string,
     status: string,
