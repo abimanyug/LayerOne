@@ -84,6 +84,20 @@ pub struct WebcamInfo {
     pub rotation: u16,
 }
 
+#[derive(Debug, Clone, Default)]
+pub struct PreflightMetadata {
+    pub filename: String,
+    pub estimated_time: Option<f64>,
+    pub filament_total_mm: Option<f64>,
+    pub filament_weight_g: Option<f64>,
+    pub filament_type: String,
+    pub nozzle_diameter: Option<f32>,
+    pub first_layer_extr_temp: Option<f32>,
+    pub first_layer_bed_temp: Option<f32>,
+    pub layer_height: Option<f32>,
+    pub thumbnail: Option<Vec<u8>>,
+}
+
 #[derive(Debug, Clone)]
 pub struct ExcludeObjectEntry {
     pub name: String,
@@ -781,6 +795,7 @@ pub struct PrinterState {
     pub pin_configs: std::collections::HashMap<String, (bool, f32)>, // lower name -> (is_pwm, scale)
     pub screw_names: std::collections::HashMap<String, String>,      // screw1 -> friendly name
     pub rename_existing_macros: std::collections::HashSet<String>,   // lowercase macro names
+    pub macro_params: std::collections::HashMap<String, Vec<String>>, // lowercase macro -> UPPERCASE param keys
     pub fan_speed: f32,
     pub speed_factor: f32,
     pub extrude_factor: f32,
@@ -940,6 +955,7 @@ impl Default for PrinterState {
             pin_configs: std::collections::HashMap::new(),
             screw_names: std::collections::HashMap::new(),
             rename_existing_macros: std::collections::HashSet::new(),
+            macro_params: std::collections::HashMap::new(),
             fan_speed: 0.0,
             speed_factor: 1.0,
             extrude_factor: 1.0,
@@ -1037,6 +1053,7 @@ impl PrinterState {
         self.pin_configs.clear();
         self.screw_names.clear();
         self.rename_existing_macros.clear();
+        self.macro_params.clear();
         self.has_z_tilt = false;
         self.z_tilt_applied = false;
         self.has_qgl = false;

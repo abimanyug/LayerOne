@@ -1,7 +1,7 @@
 import { ScrollView } from "std-widgets.slint";
 import {
     Theme, MmuGateItem, MmuSensorItem, GcodeFileItem, PowerDeviceItem, ProfileItem,
-    TtgMapItem, OutputPinItem, ExtraFanItem, ControlledThermalItem, FilamentSensorItem, QueuedJobItem
+    MacroItem, TtgMapItem, OutputPinItem, ExtraFanItem, ControlledThermalItem, FilamentSensorItem, QueuedJobItem
 } from "theme.slint";
 import {
     SurfaceCard, Well, SegmentedTrack, SegBtn, ModernButton, ModernInput,
@@ -610,7 +610,7 @@ export component MacrosPageView inherits ScrollView {
     in property <string> nozzle-temp-str: "0.0 °C";
     in-out property <float> extrude-len: 10.0;
     in-out property <string> macro-search: "";
-    in property <[string]> macros: [];
+    in property <[MacroItem]> macros: [];
     in property <[PowerDeviceItem]> power-devices: [];
     in property <[OutputPinItem]> output-pins: [];
     in property <[ExtraFanItem]> extra-fans: [];
@@ -1055,13 +1055,20 @@ export component MacrosPageView inherits ScrollView {
                     HorizontalLayout {
                         padding-left: 14px;
                         padding-right: 14px;
-                        alignment: space-between;
-                        Text { text: m; font-size: 12.5px; font-family: "monospace"; font-weight: 500; color: Theme.text; vertical-alignment: center; }
-                        Text { text: "Run ›"; font-size: 12px; font-weight: 600; color: Theme.accent; vertical-alignment: center; }
+                        spacing: 8px;
+                        Text { text: m.name; font-size: 12.5px; font-family: "monospace"; font-weight: 500; color: Theme.text; vertical-alignment: center; horizontal-stretch: 1; overflow: elide; }
+                        if m.param-count > 0: StatusPill {
+                            horizontal-stretch: 0;
+                            height: 20px;
+                            label: "⚙ " + m.param-count;
+                            tint: Theme.accent;
+                            y: (parent.height - self.height) / 2;
+                        }
+                        Text { text: m.param-count > 0 ? "Params ›" : "Run ›"; font-size: 12px; font-weight: 600; color: Theme.accent; vertical-alignment: center; }
                     }
                     mta := TouchArea {
                         mouse-cursor: pointer;
-                        clicked => { root.run-macro(m); }
+                        clicked => { root.run-macro(m.name); }
                     }
                 }
             }
@@ -1085,6 +1092,7 @@ export component FilesPageView inherits Rectangle {
     callback sort-changed(int);
     callback refresh-files();
     callback upload-file();
+    callback upload-and-print();
     callback request-start-print(string);
     callback request-delete-file(string);
     callback enqueue-file(string);
@@ -1126,6 +1134,7 @@ export component FilesPageView inherits Rectangle {
                 placeholder: "Filter G-code files…";
                 edited(q) => { root.search-changed(q); }
             }
+            ModernButton { label: "Upload & Print"; variant: "tinted"; tint: Theme.accent; enabled: root.can-print; clicked => { root.upload-and-print(); } }
             ModernButton { label: "Upload .gcode"; variant: "primary"; clicked => { root.upload-file(); } }
             ModernButton { label: "Refresh"; variant: "secondary"; clicked => { root.refresh-files(); } }
         }

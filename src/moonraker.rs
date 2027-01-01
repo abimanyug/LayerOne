@@ -2,7 +2,7 @@
 
 use crate::state::{
     ConfigFile, ConnectionState, ConsoleKind, GcodeFile, HistoryJob, HistoryTotals, HostStats,
-    PowerDevice, ProbeInfo, QueuedJob, UpdateComponent, WebcamInfo,
+    PowerDevice, PreflightMetadata, ProbeInfo, QueuedJob, UpdateComponent, WebcamInfo,
 };
 use chrono::TimeZone;
 use futures_util::{SinkExt, StreamExt};
@@ -33,6 +33,11 @@ pub enum MoonrakerCommand {
     UploadGcode {
         local_path: PathBuf,
         start_print: bool,
+    },
+    UploadGcodeAndPreflight(PathBuf),
+    FetchPreflightMetadata {
+        filename: String,
+        retries: u8,
     },
     DeleteGcode(String),
     SetPowerDevice {
@@ -96,6 +101,8 @@ pub enum MoonrakerEvent {
     },
     GcodeStoreLoaded(Vec<(f64, String, ConsoleKind, String)>),
     FilesUpdated(Vec<GcodeFile>),
+    GcodeUploadedForPreflight(String),
+    PreflightMetadataLoaded(PreflightMetadata),
     MacrosUpdated(Vec<String>),
     ProbeInfoDetected(ProbeInfo),
     PowerDevicesUpdated(Vec<PowerDevice>),
@@ -612,7 +619,29 @@ async fn run_moonraker_loop(
                                             .timeout(Duration::from_secs(600))
                                             .build()
                                             .unwrap_or_else(|_| h_files.clone());
-                                        upload_gcode(&upload_http, &b, &k, local_path, start_print, &tx).await;
+                                        upload_gcode(&upload_http, &b, &k, local_path, start_print, false, &tx).await;
+                                    });
+                                }
+                                MoonrakerCommand::UploadGcodeAndPreflight(local_path) => {
+                                    let b = base_url.clone();
+                                    let k = api_key.clone();
+                                    let tx = evt_tx.clone();
+                                    let h_files = http.clone();
+                                    tokio::spawn(async move {
+                                        let upload_http = reqwest::Client::builder()
+                                            .timeout(Duration::from_secs(600))
+                                            .build()
+                                            .unwrap_or_else(|_| h_files.clone());
+                                        upload_gcode(&upload_http, &b, &k, local_path, false, true, &tx).await;
+                                    });
+                                }
+                                MoonrakerCommand::FetchPreflightMetadata { filename, retries } => {
+                                    let h = http.clone();
+                                    let b = base_url.clone();
+                                    let k = api_key.clone();
+                                    let tx = evt_tx.clone();
+                                    tokio::spawn(async move {
+                                        fetch_preflight_metadata(&h, &b, &k, &filename, retries, &tx).await;
                                     });
                                 }
                                 MoonrakerCommand::DeleteGcode(path) => {
@@ -2133,6 +2162,158 @@ async fn fetch_file_metadata(
     });
 }
 
+/// On-demand single-file metadata fetch for the Pre-Flight Confirmation card.
+/// Retries up to `retries` times (~500ms apart) when Moonraker is still parsing a freshly uploaded file.
+async fn fetch_preflight_metadata(
+    http: &reqwest::Client,
+    base_url: &str,
+    api_key: &str,
+    filename: &str,
+    retries: u8,
+    evt_tx: &mpsc::UnboundedSender<MoonrakerEvent>,
+) {
+    let url = format!(
+        "{base_url}/server/files/metadata?filename={}",
+        url::form_urlencoded::byte_serialize(filename.as_bytes()).collect::<String>()
+    );
+    let mut last_meta = PreflightMetadata {
+        filename: filename.to_string(),
+        ..Default::default()
+    };
+    let attempts = retries.max(1);
+    for attempt in 0..attempts {
+        if let Some(data) = http_get_json(http, &url, api_key).await {
+            if let Some(res) = data.get("result") {
+                last_meta.estimated_time = res.get("estimated_time").and_then(|v| v.as_f64());
+                last_meta.filament_total_mm = res.get("filament_total").and_then(|v| v.as_f64());
+                last_meta.filament_weight_g =
+                    res.get("filament_weight_total").and_then(|v| v.as_f64());
+                last_meta.filament_type = res
+                    .get("filament_type")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .to_string();
+                last_meta.nozzle_diameter = res
+                    .get("nozzle_diameter")
+                    .and_then(|v| v.as_f64())
+                    .map(|v| v as f32);
+                last_meta.first_layer_extr_temp = res
+                    .get("first_layer_extr_temp")
+                    .and_then(|v| v.as_f64())
+                    .map(|v| v as f32);
+                last_meta.first_layer_bed_temp = res
+                    .get("first_layer_bed_temp")
+                    .and_then(|v| v.as_f64())
+                    .map(|v| v as f32);
+                last_meta.layer_height = res
+                    .get("layer_height")
+                    .and_then(|v| v.as_f64())
+                    .map(|v| v as f32);
+
+                if let Some(thumbs) = res.get("thumbnails").and_then(|v| v.as_array()) {
+                    if let Some(best) = thumbs.iter().max_by_key(|t| {
+                        let w = t.get("width").and_then(|v| v.as_u64()).unwrap_or(0);
+                        let h = t.get("height").and_then(|v| v.as_u64()).unwrap_or(0);
+                        w * h
+                    }) {
+                        if let Some(rel) = best.get("relative_path").and_then(|v| v.as_str()) {
+                            let folder = filename
+                                .rsplit_once('/')
+                                .map(|(dir, _)| format!("{dir}/"))
+                                .unwrap_or_default();
+                            let encoded_path: String = format!("{folder}{rel}")
+                                .split('/')
+                                .map(|seg| {
+                                    url::form_urlencoded::byte_serialize(seg.as_bytes())
+                                        .collect::<String>()
+                                        .replace('+', "%20")
+                                })
+                                .collect::<Vec<_>>()
+                                .join("/");
+                            let thumb_url =
+                                format!("{base_url}/server/files/gcodes/{encoded_path}");
+                            let mut req = http.get(&thumb_url);
+                            if !api_key.is_empty() {
+                                req = req.header("X-Api-Key", api_key);
+                            }
+                            if let Ok(resp) = req.send().await {
+                                if resp.status().is_success() {
+                                    if let Ok(bytes) = resp.bytes().await {
+                                        last_meta.thumbnail = Some(bytes.to_vec());
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                let has_useful = last_meta.estimated_time.is_some()
+                    || last_meta.first_layer_extr_temp.is_some()
+                    || last_meta.thumbnail.is_some();
+                if has_useful || attempt + 1 >= attempts {
+                    break;
+                }
+            }
+        }
+        if attempt + 1 < attempts {
+            tokio::time::sleep(Duration::from_millis(500)).await;
+        }
+    }
+    let _ = evt_tx.send(MoonrakerEvent::PreflightMetadataLoaded(last_meta));
+}
+
+/// Lightweight on-demand probe for an inactive printer profile in the top-bar switcher popover.
+/// Uses a strict 1.5s timeout so powered-off `.local` hosts never stall the UI.
+/// Returns `(status_label, tier)` where tier: 0=idle, 1=printing, 2=paused/error, 3=offline.
+pub async fn probe_profile_status(base_url: String, api_key: String) -> (String, i32) {
+    let client = reqwest::Client::builder()
+        .connect_timeout(Duration::from_millis(1200))
+        .timeout(Duration::from_millis(1500))
+        .build()
+        .unwrap_or_default();
+    let url = format!(
+        "{base_url}/printer/objects/query?print_stats&virtual_sdcard&extruder"
+    );
+    let mut req = client.get(&url);
+    if !api_key.is_empty() {
+        req = req.header("X-Api-Key", &api_key);
+    }
+    let Ok(Ok(resp)) = tokio::time::timeout(Duration::from_millis(1500), req.send()).await else {
+        return ("Offline".into(), 3);
+    };
+    if !resp.status().is_success() {
+        return ("Offline".into(), 3);
+    }
+    let Ok(val) = resp.json::<Value>().await else {
+        return ("Online".into(), 0);
+    };
+    let Some(st) = val.get("result").and_then(|r| r.get("status")) else {
+        return ("Online".into(), 0);
+    };
+    let pstate = st
+        .get("print_stats")
+        .and_then(|p| p.get("state"))
+        .and_then(|v| v.as_str())
+        .unwrap_or("standby");
+    let prog = st
+        .get("virtual_sdcard")
+        .and_then(|v| v.get("progress"))
+        .and_then(|v| v.as_f64())
+        .unwrap_or(0.0);
+    let ext = st
+        .get("extruder")
+        .and_then(|e| e.get("temperature"))
+        .and_then(|v| v.as_f64())
+        .unwrap_or(0.0);
+    match pstate {
+        "printing" => (format!("Printing {:.0}% · {ext:.0}°C", prog * 100.0), 1),
+        "paused" => (format!("Paused · {ext:.0}°C"), 2),
+        "error" => (format!("Error · {ext:.0}°C"), 2),
+        "complete" => (format!("Complete · {ext:.0}°C"), 0),
+        _ => (format!("Idle · {ext:.0}°C"), 0),
+    }
+}
+
 async fn fetch_power_devices(
     http: &reqwest::Client,
     base_url: &str,
@@ -2266,6 +2447,7 @@ async fn upload_gcode(
     api_key: &str,
     local_path: PathBuf,
     start_print: bool,
+    open_preflight: bool,
     evt_tx: &mpsc::UnboundedSender<MoonrakerEvent>,
 ) {
     let fname = local_path
@@ -2293,6 +2475,10 @@ async fn upload_gcode(
         Ok(resp) if resp.status().is_success() => {
             let _ = evt_tx.send(MoonrakerEvent::Toast(format!("Uploaded {fname}")));
             fetch_files(http, base_url, api_key, evt_tx).await;
+            if open_preflight {
+                let _ = evt_tx.send(MoonrakerEvent::GcodeUploadedForPreflight(fname.clone()));
+                fetch_preflight_metadata(http, base_url, api_key, &fname, 3, evt_tx).await;
+            }
         }
         Ok(resp) => {
             let _ = evt_tx.send(MoonrakerEvent::Toast(format!(

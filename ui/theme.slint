@@ -204,6 +204,25 @@ export struct ProfileItem {
     active: bool,
 }
 
+export struct ProfileStatusItem {
+    id: string,
+    name: string,
+    url: string,
+    active: bool,
+    status: string,
+    tier: int, // 0=idle/ready, 1=printing, 2=paused/error, 3=offline/checking
+}
+
+export struct MacroItem {
+    name: string,
+    param-count: int,
+}
+
+export struct MacroParamField {
+    name: string,
+    value: string,
+}
+
 export struct TtgMapItem {
     tool: int,
     gate: int,

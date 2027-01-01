@@ -1,7 +1,8 @@
 import { ScrollView } from "std-widgets.slint";
 import {
     Theme, ExtraSensorItem, ConsoleLineItem, MmuGateItem, MmuSensorItem, ActionPromptBtn,
-    GcodeFileItem, ConfigTreeItem, ConfigCodeLine, PowerDeviceItem, ProfileItem,
+    GcodeFileItem, ConfigTreeItem, ConfigCodeLine, PowerDeviceItem, ProfileItem, ProfileStatusItem,
+    MacroItem, MacroParamField,
     TtgMapItem, ExcludeObjectItem, ScrewTiltItem, ProbeSampleItem, CalStatusItem, AxisLabelItem, OutputPinItem,
     ExtraFanItem, ControlledThermalItem, CanbusStatItem, HistoryJobItem, HistoryChartBar, UpdateItem, FilamentSensorItem, QueuedJobItem
 } from "theme.slint";
@@ -14,7 +15,8 @@ import { MmuPageView, MacrosPageView, FilesPageView, SettingsPageView } from "vi
 
 export {
     Theme, ExtraSensorItem, ConsoleLineItem, MmuGateItem, MmuSensorItem, ActionPromptBtn,
-    GcodeFileItem, ConfigTreeItem, ConfigCodeLine, PowerDeviceItem, ProfileItem,
+    GcodeFileItem, ConfigTreeItem, ConfigCodeLine, PowerDeviceItem, ProfileItem, ProfileStatusItem,
+    MacroItem, MacroParamField,
     TtgMapItem, ExcludeObjectItem, ScrewTiltItem, ProbeSampleItem, CalStatusItem, AxisLabelItem, OutputPinItem,
     ExtraFanItem, ControlledThermalItem, CanbusStatItem, HistoryJobItem, HistoryChartBar, UpdateItem, FilamentSensorItem, QueuedJobItem
 }
@@ -49,6 +51,7 @@ export component AppWindow inherits Window {
 
     // Cockpit bindings
     in property <bool> connected: false;
+    in property <bool> klippy-ready: false;
     in property <string> connection-banner: "";
     in property <bool> show-connection-banner: false;
     in property <string> job-title: "Idle — Ready to Print";
@@ -304,7 +307,26 @@ export component AppWindow inherits Window {
     in property <int> console-scroll-seq: 0;
 
     // Macros, Pins, Fans, Limits
-    in property <[string]> macros: [];
+    in property <[MacroItem]> macros: [];
+    in-out property <bool> macro-modal-visible: false;
+    in property <string> macro-modal-name: "";
+    in property <[MacroParamField]> macro-modal-params: [];
+
+    // On-Demand Pre-Flight Start Print Modal
+    in-out property <bool> preflight-visible: false;
+    in property <string> preflight-filename: "";
+    in property <bool> preflight-loading: false;
+    in property <bool> preflight-has-thumb: false;
+    in property <image> preflight-thumb;
+    in property <string> preflight-duration: "--";
+    in property <string> preflight-filament: "--";
+    in property <string> preflight-material: "--";
+    in property <string> preflight-nozzle: "--";
+    in property <string> preflight-temps: "--";
+
+    // On-Demand Top-Bar Printer Switcher Popover
+    in-out property <bool> profile-popover-visible: false;
+    in property <[ProfileStatusItem]> profile-statuses: [];
     in property <[PowerDeviceItem]> power-devices: [];
     in property <[OutputPinItem]> output-pins: [];
     in property <[ExtraFanItem]> extra-fans: [];
@@ -380,6 +402,12 @@ export component AppWindow inherits Window {
     callback setup-save-and-launch();
     callback page-selected(int);
     callback cycle-profile();
+    callback open-profile-switcher();
+    callback switch-to-profile(string);
+    callback upload-and-print();
+    callback confirm-preflight-print();
+    callback macro-param-edited(int, string);
+    callback execute-macro-with-params();
     callback reconnect();
     callback pause-print();
     callback resume-print();
@@ -532,6 +560,18 @@ export component AppWindow inherits Window {
                     root.modal-dismiss();
                     return accept;
                 }
+                if root.preflight-visible {
+                    root.preflight-visible = false;
+                    return accept;
+                }
+                if root.macro-modal-visible {
+                    root.macro-modal-visible = false;
+                    return accept;
+                }
+                if root.profile-popover-visible {
+                    root.profile-popover-visible = false;
+                    return accept;
+                }
                 if root.exclude-modal-visible {
                     if root.exclude-confirm-name != "" {
                         root.exclude-confirm-name = "";
@@ -617,10 +657,18 @@ export component AppWindow inherits Window {
                     horizontal-stretch: 0;
                     height: 28px;
                     label: active-profile-name + (profiles.length > 1 ? " ▾" : "");
-                    variant: "secondary";
+                    variant: root.profile-popover-visible ? "tinted" : "secondary";
                     pad-x: 11px; pad-y: 0px; font-sz: 12px;
                     y: (parent.height - self.height) / 2;
-                    clicked => { root.cycle-profile(); }
+                    clicked => {
+                        if root.profiles.length > 1 {
+                            root.profile-popover-visible = !root.profile-popover-visible;
+                            if root.profile-popover-visible {
+                                root.open-profile-switcher();
+                                overlay-keys.focus();
+                            }
+                        }
+                    }
                 }
             }
 
@@ -1079,12 +1127,13 @@ export component AppWindow inherits Window {
                 queue-state: root.queue-state;
                 search-query <=> root.files-search;
                 sort-mode <=> root.files-sort-mode;
-                can-print: root.connected && root.print-state != "PRINTING" && root.print-state != "PAUSED";
+                can-print: root.connected && root.klippy-ready && root.print-state != "PRINTING" && root.print-state != "PAUSED";
                 is-printing: root.print-active;
                 search-changed(q) => { root.files-search-changed(q); }
                 sort-changed(m) => { root.files-sort-changed(m); }
                 refresh-files => { root.refresh-files(); }
                 upload-file => { root.upload-file(); }
+                upload-and-print => { root.upload-and-print(); }
                 request-start-print(p) => { root.request-start-print(p); }
                 request-delete-file(p) => { root.request-delete-file(p); }
                 enqueue-file(p) => { root.enqueue-file(p); }
@@ -1958,6 +2007,236 @@ export component AppWindow inherits Window {
                                     }
                                 }
                             }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // On-Demand Top-Bar Printer Switcher Popover
+    if profile-popover-visible: Rectangle {
+        width: parent.width;
+        height: parent.height;
+        background: transparent;
+        TouchArea {
+            clicked => { root.profile-popover-visible = false; }
+        }
+        SurfaceCard {
+            x: 14px;
+            y: 52px;
+            width: 330px;
+            height: sw-col.preferred-height;
+            border-color: Theme.accent.with-alpha(0.38);
+            TouchArea {}
+            sw-col := VerticalLayout {
+                padding: 10px;
+                spacing: 6px;
+                Text {
+                    text: "SWITCH PRINTER";
+                    font-size: 10px; font-weight: 700; letter-spacing: 0.6px; color: Theme.text-muted;
+                }
+                for ps in root.profile-statuses: Rectangle {
+                    height: 46px;
+                    border-radius: 9px;
+                    background: ps.active ? Theme.accent.with-alpha(0.14) : (psta.has-hover ? Theme.hover : Theme.card-elevated);
+                    border-width: 1px;
+                    border-color: ps.active ? Theme.accent.with-alpha(0.5) : Theme.border;
+                    HorizontalLayout {
+                        padding-left: 10px; padding-right: 10px; spacing: 8px;
+                        Rectangle {
+                            width: 8px; height: 8px; border-radius: 4px;
+                            y: (parent.height - self.height) / 2;
+                            background: ps.tier == 0 ? Theme.positive
+                                : ps.tier == 1 ? Theme.accent
+                                : ps.tier == 2 ? Theme.warning
+                                : Theme.text-dim;
+                        }
+                        VerticalLayout {
+                            horizontal-stretch: 1;
+                            alignment: center;
+                            spacing: 1px;
+                            Text {
+                                text: ps.name + (ps.active ? " (Active)" : "");
+                                font-size: 12.5px; font-weight: 700; color: Theme.text; overflow: elide;
+                            }
+                            Text {
+                                text: ps.status;
+                                font-size: 10.5px; font-family: "monospace";
+                                color: ps.tier == 1 ? Theme.accent : (ps.tier == 2 ? Theme.warning : Theme.text-muted);
+                                overflow: elide;
+                            }
+                        }
+                    }
+                    psta := TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => {
+                            root.profile-popover-visible = false;
+                            root.switch-to-profile(ps.id);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // On-Demand Pre-Flight Start Print Modal
+    if preflight-visible: Rectangle {
+        width: parent.width;
+        height: parent.height;
+        background: #00000088;
+        TouchArea {
+            clicked => { root.preflight-visible = false; }
+        }
+        SurfaceCard {
+            width: 490px;
+            height: pf-col.preferred-height;
+            x: (parent.width - self.width) / 2;
+            y: (parent.height - self.height) / 2;
+            TouchArea {}
+
+            pf-col := VerticalLayout {
+                padding: 20px;
+                spacing: 14px;
+
+                HorizontalLayout {
+                    spacing: 10px;
+                    Text { text: "Pre-Flight Check"; font-size: 17px; font-weight: 700; color: Theme.text; vertical-alignment: center; }
+                    if root.preflight-loading: StatusPill {
+                        horizontal-stretch: 0; height: 22px;
+                        label: "Parsing metadata…"; tint: Theme.accent;
+                        y: (parent.height - self.height) / 2;
+                    }
+                    Rectangle { horizontal-stretch: 1; }
+                }
+
+                HorizontalLayout {
+                    spacing: 14px;
+                    Rectangle {
+                        width: 96px; height: 96px; border-radius: 10px;
+                        background: Theme.well; border-width: 1px; border-color: Theme.border;
+                        clip: true;
+                        if root.preflight-has-thumb: Image {
+                            width: parent.width; height: parent.height;
+                            source: root.preflight-thumb;
+                            image-fit: contain;
+                        }
+                        if !root.preflight-has-thumb: Text {
+                            text: root.preflight-loading ? "…" : "3D";
+                            font-size: 18px; font-weight: 700; color: Theme.text-dim;
+                            horizontal-alignment: center; vertical-alignment: center;
+                        }
+                    }
+                    VerticalLayout {
+                        horizontal-stretch: 1;
+                        spacing: 6px;
+                        alignment: center;
+                        Text {
+                            text: root.preflight-filename;
+                            font-size: 13.5px; font-weight: 700; color: Theme.text;
+                            wrap: word-wrap;
+                        }
+                        HorizontalLayout {
+                            spacing: 12px;
+                            Text { text: "ETA: " + root.preflight-duration; font-size: 11.5px; font-family: "monospace"; color: Theme.accent; }
+                            Text { text: "Filament: " + root.preflight-filament; font-size: 11.5px; font-family: "monospace"; color: Theme.text-muted; }
+                        }
+                        HorizontalLayout {
+                            spacing: 12px;
+                            Text { text: "Material: " + root.preflight-material; font-size: 11.5px; font-family: "monospace"; color: Theme.text; }
+                            Text { text: "Nozzle: " + root.preflight-nozzle; font-size: 11.5px; font-family: "monospace"; color: Theme.text-muted; }
+                        }
+                        Text {
+                            text: "1st Layer: " + root.preflight-temps;
+                            font-size: 11.5px; font-family: "monospace"; font-weight: 600; color: Theme.extruder;
+                        }
+                    }
+                }
+
+                HorizontalLayout {
+                    spacing: 10px;
+                    alignment: end;
+                    ModernButton {
+                        label: "Cancel"; variant: "secondary"; pad-x: 16px; pad-y: 8px;
+                        clicked => { root.preflight-visible = false; }
+                    }
+                    ModernButton {
+                        label: "Start Print"; variant: "primary"; pad-x: 18px; pad-y: 8px;
+                        clicked => {
+                            root.preflight-visible = false;
+                            root.confirm-preflight-print();
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // Safe Parameterized Macro Runner Modal (Blank Optional Inputs)
+    if macro-modal-visible: Rectangle {
+        width: parent.width;
+        height: parent.height;
+        background: #00000088;
+        TouchArea {
+            clicked => { root.macro-modal-visible = false; }
+        }
+        SurfaceCard {
+            width: 440px;
+            height: min(520px, mac-col.preferred-height);
+            x: (parent.width - self.width) / 2;
+            y: (parent.height - self.height) / 2;
+            TouchArea {}
+
+            mac-col := VerticalLayout {
+                padding: 20px;
+                spacing: 12px;
+                Text { text: "Run " + root.macro-modal-name; font-size: 16px; font-weight: 700; font-family: "monospace"; color: Theme.text; }
+                Text {
+                    text: "Optional parameters detected from Klipper config. Leave blank to use macro defaults.";
+                    font-size: 11.5px; color: Theme.text-muted; wrap: word-wrap;
+                }
+                ScrollView {
+                    height: min(260px, root.macro-modal-params.length * 40px + 8px);
+                    VerticalLayout {
+                        spacing: 6px;
+                        alignment: start;
+                        for pf[idx] in root.macro-modal-params: HorizontalLayout {
+                            spacing: 10px;
+                            height: 34px;
+                            Text {
+                                text: pf.name;
+                                width: 135px;
+                                font-size: 11.5px; font-family: "monospace"; font-weight: 600;
+                                color: Theme.accent; vertical-alignment: center; overflow: elide;
+                            }
+                            ModernInput {
+                                horizontal-stretch: 1;
+                                height: 32px;
+                                text: pf.value;
+                                placeholder: "(default)";
+                                monospace: true;
+                                font-sz: 12px;
+                                edited(v) => { root.macro-param-edited(idx, v); }
+                                accepted(_) => {
+                                    root.macro-modal-visible = false;
+                                    root.execute-macro-with-params();
+                                }
+                            }
+                        }
+                    }
+                }
+                HorizontalLayout {
+                    spacing: 10px;
+                    alignment: end;
+                    ModernButton {
+                        label: "Cancel"; variant: "secondary"; pad-x: 16px; pad-y: 8px;
+                        clicked => { root.macro-modal-visible = false; }
+                    }
+                    ModernButton {
+                        label: "Run Macro"; variant: "primary"; pad-x: 18px; pad-y: 8px;
+                        clicked => {
+                            root.macro-modal-visible = false;
+                            root.execute-macro-with-params();
                         }
                     }
                 }

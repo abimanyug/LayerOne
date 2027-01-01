@@ -11,7 +11,7 @@ use crate::heightmap::{
     render_heightmap_interactive, HeightmapOptions, HeightmapView,
 };
 use crate::platform::{detect_system_theme, send_notification, SystemThemeInfo, TrayHandle};
-use crate::moonraker::{spawn_worker, MoonrakerCommand, MoonrakerEvent};
+use crate::moonraker::{probe_profile_status, spawn_worker, MoonrakerCommand, MoonrakerEvent};
 use crate::state::{
     format_bytes, format_duration, format_eta, is_temp_spam_line, CanbusStat, ConnectionState,
     ConsoleKind, ExcludeObjectEntry, ExtraFan, ExtraSensor, FilamentSensor, MmuGate, MmuState,
@@ -34,11 +34,11 @@ slint::include_modules!();
 enum ConfirmAction {
     EmergencyStop,
     CancelPrint,
-    StartPrint(String),
     DeleteFile(String),
     ExcludeObject(String),
     RemoveMesh(String),
     DiscardConfigAndOpen(String),
+    DiscardConfigAndSwitchProfile(String),
     RunMacro(String),
     SaveConfig,
     PowerOffHot(String),
@@ -80,6 +80,9 @@ struct Controller {
     console_filter: String,
     hide_temp_spam: bool,
     exclude_hovered_name: Option<String>,
+    preflight_filename: String,
+    macro_modal_name: String,
+    macro_modal_params: Vec<(String, String)>,
     last_gcode_store_ts: f64,
     gcode_store_hydrated: bool,
     ttg_draft: Vec<i32>,
@@ -326,6 +329,67 @@ impl Controller {
         self.toast_ttl = 30;
     }
 
+    fn open_preflight_modal(&mut self, win: &AppWindow, filename: String, retries: u8) {
+        self.preflight_filename = filename.clone();
+        win.set_preflight_filename(filename.clone().into());
+        win.set_preflight_loading(true);
+        win.set_preflight_has_thumb(false);
+        win.set_preflight_thumb(Image::default());
+        win.set_preflight_duration("--".into());
+        win.set_preflight_filament("--".into());
+        win.set_preflight_material("--".into());
+        win.set_preflight_nozzle("--".into());
+        win.set_preflight_temps("--".into());
+        win.set_preflight_visible(true);
+        let _ = self.cmd_tx.send(MoonrakerCommand::FetchPreflightMetadata {
+            filename,
+            retries,
+        });
+    }
+
+    fn switch_profile_clean(&mut self, win: &AppWindow, id_s: String, force: bool) {
+        if self.config.active_profile_id == id_s {
+            return;
+        }
+        if !force && self.config_dirty {
+            self.pending_modal = Some(ConfirmAction::DiscardConfigAndSwitchProfile(id_s));
+            win.set_modal_title("Unsaved Config Changes".into());
+            win.set_modal_body(
+                "Discard unsaved edits in the Config Editor and switch to the selected printer?"
+                    .into(),
+            );
+            win.set_modal_confirm_label("Discard & Switch".into());
+            win.set_modal_danger(true);
+            win.set_modal_visible(true);
+            return;
+        }
+        // Dismiss all open modals/overlays and clear stale per-printer UI state
+        self.pending_modal = None;
+        self.config_dirty = false;
+        self.exclude_hovered_name = None;
+        self.preflight_filename.clear();
+        self.macro_modal_name.clear();
+        self.macro_modal_params.clear();
+        self.mmu_pending_cmds.clear();
+        win.set_modal_visible(false);
+        win.set_preflight_visible(false);
+        win.set_macro_modal_visible(false);
+        win.set_exclude_modal_visible(false);
+        win.set_gate_editor_visible(false);
+        win.set_mmu_fix_modal_visible(false);
+        win.set_profile_popover_visible(false);
+        win.set_cam_fullscreen(false);
+        win.set_config_dirty(false);
+        win.set_console_input("".into());
+        win.set_console_suggestions(ModelRc::new(VecModel::from(Vec::<SharedString>::new())));
+        win.set_console_help_hint("".into());
+        self.url_override = None;
+        self.config.active_profile_id = id_s;
+        self.config.save();
+        self.sync_profiles_ui(win);
+        self.apply_active_profile(win);
+    }
+
     fn sync_profiles_ui(&self, win: &AppWindow) {
         let items: Vec<ProfileItem> = self
             .config
@@ -434,6 +498,7 @@ impl Controller {
         };
         win.set_status_dot_color(dot_col);
         win.set_connected(st.connection.is_connected());
+        win.set_klippy_ready(st.klippy_state == "ready");
 
         // Connection & Klippy status banner (show whenever disconnected or Klipper != ready)
         let show_banner = !st.connection.is_connected() || st.klippy_state != "ready";
@@ -1016,12 +1081,22 @@ impl Controller {
 
         // Macros (excluding Klipper rename_existing overrides + filtered by search query) & Power Devices
         let mq = self.macro_search.trim().to_lowercase();
-        let macro_list: Vec<SharedString> = st
+        let macro_list: Vec<MacroItem> = st
             .macros
             .iter()
             .filter(|m| !st.rename_existing_macros.contains(&m.to_lowercase()))
             .filter(|m| mq.is_empty() || m.to_lowercase().contains(&mq))
-            .map(|m| m.clone().into())
+            .map(|m| {
+                let pcount = st
+                    .macro_params
+                    .get(&m.to_lowercase())
+                    .map(|v| v.len() as i32)
+                    .unwrap_or(0);
+                MacroItem {
+                    name: m.clone().into(),
+                    param_count: pcount,
+                }
+            })
             .collect();
         set_model_if_changed(win.get_macros(), macro_list, |m| win.set_macros(m));
 
@@ -2125,6 +2200,74 @@ impl Controller {
                     self.state.files = files;
                     self.sync_files_ui(win);
                 }
+                MoonrakerEvent::GcodeUploadedForPreflight(fname) => {
+                    self.preflight_filename = fname.clone();
+                    win.set_preflight_filename(fname.into());
+                    win.set_preflight_loading(true);
+                    win.set_preflight_has_thumb(false);
+                    win.set_preflight_thumb(Image::default());
+                    win.set_preflight_duration("--".into());
+                    win.set_preflight_filament("--".into());
+                    win.set_preflight_material("--".into());
+                    win.set_preflight_nozzle("--".into());
+                    win.set_preflight_temps("--".into());
+                    win.set_preflight_visible(true);
+                }
+                MoonrakerEvent::PreflightMetadataLoaded(meta) => {
+                    if meta.filename != self.preflight_filename {
+                        continue;
+                    }
+                    win.set_preflight_loading(false);
+                    let dur_str = meta
+                        .estimated_time
+                        .filter(|&s| s > 1.0)
+                        .map(format_duration)
+                        .unwrap_or_else(|| "--".into());
+                    win.set_preflight_duration(dur_str.into());
+                    let fil_str = match (meta.filament_total_mm, meta.filament_weight_g) {
+                        (Some(mm), Some(g)) if mm > 1.0 && g > 0.1 => {
+                            format!("{:.1} m · {:.0} g", mm / 1000.0, g)
+                        }
+                        (Some(mm), _) if mm > 1.0 => format!("{:.1} m", mm / 1000.0),
+                        (_, Some(g)) if g > 0.1 => format!("{:.0} g", g),
+                        _ => "--".into(),
+                    };
+                    win.set_preflight_filament(fil_str.into());
+                    win.set_preflight_material(
+                        if meta.filament_type.is_empty() {
+                            "--".into()
+                        } else {
+                            meta.filament_type.into()
+                        },
+                    );
+                    win.set_preflight_nozzle(
+                        meta.nozzle_diameter
+                            .filter(|&d| d > 0.05)
+                            .map(|d| format!("{d:.2} mm"))
+                            .unwrap_or_else(|| "--".into())
+                            .into(),
+                    );
+                    let temps_str = match (meta.first_layer_extr_temp, meta.first_layer_bed_temp) {
+                        (Some(e), Some(b)) => format!("Ext {e:.0}°C · Bed {b:.0}°C"),
+                        (Some(e), None) => format!("Ext {e:.0}°C"),
+                        (None, Some(b)) => format!("Bed {b:.0}°C"),
+                        (None, None) => "--".into(),
+                    };
+                    win.set_preflight_temps(temps_str.into());
+                    if let Some(bytes) = meta.thumbnail {
+                        if let Ok(dyn_img) = image::load_from_memory(&bytes) {
+                            let rgba = dyn_img.to_rgba8();
+                            let (w, h) = rgba.dimensions();
+                            let buf = slint::SharedPixelBuffer::<slint::Rgba8Pixel>::clone_from_slice(
+                                rgba.as_raw(),
+                                w,
+                                h,
+                            );
+                            win.set_preflight_thumb(Image::from_rgba8(buf));
+                            win.set_preflight_has_thumb(true);
+                        }
+                    }
+                }
                 MoonrakerEvent::ConfigFilesUpdated(files) => {
                     self.state.config_files = files;
                     self.sync_config_files_ui(win);
@@ -2829,10 +2972,15 @@ impl Controller {
                             }
                         }
                     } else if let Some(mac_name) = sk.strip_prefix("gcode_macro ") {
+                        let lower_mac = mac_name.to_lowercase();
                         if sv.get("rename_existing").is_some() {
-                            self.state
-                                .rename_existing_macros
-                                .insert(mac_name.to_lowercase());
+                            self.state.rename_existing_macros.insert(lower_mac.clone());
+                        }
+                        if let Some(gcode) = sv.get("gcode").and_then(|v| v.as_str()) {
+                            let params = extract_klipper_macro_params(gcode);
+                            if !params.is_empty() {
+                                self.state.macro_params.insert(lower_mac, params);
+                            }
                         }
                     }
                 }
@@ -3319,6 +3467,9 @@ pub fn run(
         console_filter: String::new(),
         hide_temp_spam: true,
         exclude_hovered_name: None,
+        preflight_filename: String::new(),
+        macro_modal_name: String::new(),
+        macro_modal_params: Vec::new(),
         last_gcode_store_ts: 0.0,
         gcode_store_hydrated: false,
         ttg_draft: Vec::new(),
@@ -3738,11 +3889,82 @@ pub fn run(
                 .position(|p| p.id == ctrl.config.active_profile_id)
                 .unwrap_or(0);
             let next = (pos + 1) % ctrl.config.profiles.len();
-            ctrl.url_override = None;
-            ctrl.config.active_profile_id = ctrl.config.profiles[next].id.clone();
-            ctrl.config.save();
-            ctrl.sync_profiles_ui(&win);
-            ctrl.apply_active_profile(&win);
+            let next_id = ctrl.config.profiles[next].id.clone();
+            ctrl.switch_profile_clean(&win, next_id, false);
+        });
+    }
+    {
+        let c = Rc::clone(&ctrl);
+        let w = win.as_weak();
+        win.on_open_profile_switcher(move || {
+            let Some(win) = w.upgrade() else { return };
+            let (items, to_probe) = {
+                let ctrl = c.borrow();
+                let st = &ctrl.state;
+                let active_id = ctrl.config.active_profile_id.clone();
+                let mut items = Vec::with_capacity(ctrl.config.profiles.len());
+                let mut probes = Vec::new();
+                for (idx, p) in ctrl.config.profiles.iter().enumerate() {
+                    let is_active = p.id == active_id;
+                    let (status, tier) = if is_active {
+                        if !st.connection.is_connected() {
+                            ("Offline".into(), 3)
+                        } else if st.print_state == "printing" {
+                            (
+                                format!(
+                                    "Printing {:.0}% · {:.0}°C",
+                                    st.effective_progress() * 100.0,
+                                    st.extruder_temp
+                                ),
+                                1,
+                            )
+                        } else if st.print_state == "paused" {
+                            (format!("Paused · {:.0}°C", st.extruder_temp), 2)
+                        } else if st.klippy_state != "ready" {
+                            (format!("Klippy {} · {:.0}°C", st.klippy_state, st.extruder_temp), 2)
+                        } else {
+                            (format!("Idle · {:.0}°C", st.extruder_temp), 0)
+                        }
+                    } else {
+                        probes.push((idx, AppConfig::normalize_url(&p.url), p.api_key.clone()));
+                        ("Checking…".into(), 3)
+                    };
+                    items.push(ProfileStatusItem {
+                        id: p.id.clone().into(),
+                        name: p.name.clone().into(),
+                        url: p.url.clone().into(),
+                        active: is_active,
+                        status: status.into(),
+                        tier,
+                    });
+                }
+                (items, probes)
+            };
+            win.set_profile_statuses(ModelRc::new(VecModel::from(items)));
+            for (idx, url, api_key) in to_probe {
+                let w_p = w.clone();
+                tokio::spawn(async move {
+                    let (status, tier) = probe_profile_status(url, api_key).await;
+                    let _ = slint::invoke_from_event_loop(move || {
+                        if let Some(win) = w_p.upgrade() {
+                            let model = win.get_profile_statuses();
+                            if let Some(mut item) = model.row_data(idx) {
+                                item.status = status.into();
+                                item.tier = tier;
+                                model.set_row_data(idx, item);
+                            }
+                        }
+                    });
+                });
+            }
+        });
+    }
+    {
+        let c = Rc::clone(&ctrl);
+        let w = win.as_weak();
+        win.on_switch_to_profile(move |id| {
+            let Some(win) = w.upgrade() else { return };
+            c.borrow_mut().switch_profile_clean(&win, id.to_string(), false);
         });
     }
 
@@ -3795,13 +4017,28 @@ pub fn run(
                 ctrl.toast(&win, "Cannot start a new print while a job is active");
                 return;
             }
-            let p_str = path.to_string();
-            ctrl.pending_modal = Some(ConfirmAction::StartPrint(p_str.clone()));
-            win.set_modal_title("Start Print?".into());
-            win.set_modal_body(format!("Begin printing \"{p_str}\"?").into());
-            win.set_modal_confirm_label("Start Print".into());
-            win.set_modal_danger(false);
-            win.set_modal_visible(true);
+            if !ctrl.state.connection.is_connected() || ctrl.state.klippy_state != "ready" {
+                ctrl.toast(&win, "Printer is not ready to start a print");
+                return;
+            }
+            ctrl.open_preflight_modal(&win, path.to_string(), 1);
+        });
+    }
+    {
+        let c = Rc::clone(&ctrl);
+        let w = win.as_weak();
+        win.on_confirm_preflight_print(move || {
+            let Some(win) = w.upgrade() else { return };
+            let mut ctrl = c.borrow_mut();
+            if matches!(ctrl.state.print_state.as_str(), "printing" | "paused") {
+                ctrl.toast(&win, "Cannot start a new print while a job is active");
+                return;
+            }
+            let fname = ctrl.preflight_filename.clone();
+            if !fname.is_empty() {
+                let _ = ctrl.cmd_tx.send(MoonrakerCommand::StartPrint(fname));
+                win.set_active_page(0);
+            }
         });
     }
     {
@@ -3881,10 +4118,6 @@ pub fn run(
                     ConfirmAction::CancelPrint => {
                         let _ = ctrl.cmd_tx.send(MoonrakerCommand::CancelPrint);
                     }
-                    ConfirmAction::StartPrint(path) => {
-                        let _ = ctrl.cmd_tx.send(MoonrakerCommand::StartPrint(path));
-                        win.set_active_page(0);
-                    }
                     ConfirmAction::DeleteFile(path) => {
                         let _ = ctrl.cmd_tx.send(MoonrakerCommand::DeleteGcode(path));
                     }
@@ -3941,6 +4174,9 @@ pub fn run(
                         win.set_config_status_str(format!("Loading {p}…").into());
                         ctrl.sync_config_files_ui(&win);
                         let _ = ctrl.cmd_tx.send(MoonrakerCommand::ReadConfigFile(p));
+                    }
+                    ConfirmAction::DiscardConfigAndSwitchProfile(id) => {
+                        ctrl.switch_profile_clean(&win, id, true);
                     }
                     ConfirmAction::RunMacro(mac) => {
                         let _ = ctrl.cmd_tx.send(MoonrakerCommand::SendGcode(mac.clone()));
@@ -4008,6 +4244,24 @@ pub fn run(
             let Some(win) = w.upgrade() else { return };
             let mut ctrl = c.borrow_mut();
             let m = mac.to_string();
+            if let Some(params) = ctrl.state.macro_params.get(&m.to_lowercase()).cloned() {
+                if !params.is_empty() {
+                    ctrl.macro_modal_name = m.clone();
+                    ctrl.macro_modal_params =
+                        params.iter().map(|p| (p.clone(), String::new())).collect();
+                    let fields: Vec<MacroParamField> = params
+                        .into_iter()
+                        .map(|p| MacroParamField {
+                            name: p.into(),
+                            value: "".into(),
+                        })
+                        .collect();
+                    win.set_macro_modal_name(m.into());
+                    win.set_macro_modal_params(ModelRc::new(VecModel::from(fields)));
+                    win.set_macro_modal_visible(true);
+                    return;
+                }
+            }
             if ctrl.state.print_state == "printing" {
                 ctrl.pending_modal = Some(ConfirmAction::RunMacro(m.clone()));
                 win.set_modal_title("Run Macro While Printing?".into());
@@ -4020,6 +4274,41 @@ pub fn run(
                 win.set_modal_visible(true);
             } else {
                 let _ = ctrl.cmd_tx.send(MoonrakerCommand::SendGcode(m));
+            }
+        });
+    }
+    {
+        let c = Rc::clone(&ctrl);
+        win.on_macro_param_edited(move |idx, val| {
+            let mut ctrl = c.borrow_mut();
+            if let Some(entry) = ctrl.macro_modal_params.get_mut(idx as usize) {
+                entry.1 = val.to_string();
+            }
+        });
+    }
+    {
+        let c = Rc::clone(&ctrl);
+        let w = win.as_weak();
+        win.on_execute_macro_with_params(move || {
+            let Some(win) = w.upgrade() else { return };
+            let mut ctrl = c.borrow_mut();
+            if ctrl.macro_modal_name.is_empty() {
+                return;
+            }
+            let cmd = build_macro_command(&ctrl.macro_modal_name, &ctrl.macro_modal_params);
+            if ctrl.state.print_state == "printing" {
+                ctrl.pending_modal = Some(ConfirmAction::RunMacro(cmd.clone()));
+                win.set_modal_title("Run Macro While Printing?".into());
+                win.set_modal_body(
+                    format!("A print is currently active. Are you sure you want to execute \"{cmd}\"?")
+                        .into(),
+                );
+                win.set_modal_confirm_label("Run Macro".into());
+                win.set_modal_danger(true);
+                win.set_modal_visible(true);
+            } else {
+                let _ = ctrl.cmd_tx.send(MoonrakerCommand::SendGcode(cmd.clone()));
+                ctrl.toast(&win, format!("Running {cmd}"));
             }
         });
     }
@@ -5716,6 +6005,39 @@ pub fn run(
     }
     {
         let c = Rc::clone(&ctrl);
+        let w = win.as_weak();
+        win.on_upload_and_print(move || {
+            let Some(win) = w.upgrade() else { return };
+            {
+                let mut ctrl = c.borrow_mut();
+                if matches!(ctrl.state.print_state.as_str(), "printing" | "paused") {
+                    ctrl.toast(&win, "Cannot upload & print while a job is active");
+                    return;
+                }
+                if !ctrl.state.connection.is_connected() || ctrl.state.klippy_state != "ready" {
+                    ctrl.toast(&win, "Printer is not ready to start a print");
+                    return;
+                }
+            }
+            if let Some(path) = rfd::FileDialog::new()
+                .set_title("Upload & Print G-Code")
+                .add_filter("G-code Files", &["gcode", "gco", "g"])
+                .pick_file()
+            {
+                let mut ctrl = c.borrow_mut();
+                let fname = path
+                    .file_name()
+                    .map(|s| s.to_string_lossy().to_string())
+                    .unwrap_or_else(|| "file.gcode".into());
+                ctrl.toast(&win, format!("Uploading {fname} for Pre-Flight…"));
+                let _ = ctrl
+                    .cmd_tx
+                    .send(MoonrakerCommand::UploadGcodeAndPreflight(path));
+            }
+        });
+    }
+    {
+        let c = Rc::clone(&ctrl);
         win.on_enqueue_file(move |path| {
             let _ = c
                 .borrow()
@@ -5757,15 +6079,7 @@ pub fn run(
         let w = win.as_weak();
         win.on_select_profile(move |id| {
             let Some(win) = w.upgrade() else { return };
-            let mut ctrl = c.borrow_mut();
-            let id_s = id.to_string();
-            if ctrl.config.active_profile_id != id_s {
-                ctrl.url_override = None;
-                ctrl.config.active_profile_id = id_s;
-                ctrl.config.save();
-                ctrl.sync_profiles_ui(&win);
-                ctrl.apply_active_profile(&win);
-            }
+            c.borrow_mut().switch_profile_clean(&win, id.to_string(), false);
         });
     }
     {
@@ -7436,5 +7750,156 @@ fn apply_tab_completion(input: &str, help: &[(String, String)]) -> Option<String
         Some(prefix.to_string())
     } else {
         Some(matches[0].to_string())
+    }
+}
+
+/// Extracts unique UPPERCASE Klipper macro parameter names from a Jinja2 `gcode` template.
+/// Matches `params.KEY`, `params['KEY']`, `params["KEY"]`, and `params.get('KEY'...)` / `params.get("KEY"...)`.
+/// Excludes Klipper's built-in `RAWPARAMS` and never evaluates Jinja default expressions.
+fn extract_klipper_macro_params(gcode: &str) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    let bytes = gcode.as_bytes();
+    let mut i = 0;
+    while i + 6 < bytes.len() {
+        // Pure byte-slice ASCII comparison so multi-byte UTF-8 chars (e.g. '³', '°') never panic
+        if bytes[i..i + 6].eq_ignore_ascii_case(b"params") {
+            let prev_ok = i == 0
+                || !(bytes[i - 1].is_ascii_alphanumeric() || bytes[i - 1] == b'_');
+            if prev_ok {
+                let mut p = i + 6;
+                while p < bytes.len() && bytes[p].is_ascii_whitespace() {
+                    p += 1;
+                }
+                let mut extracted: Option<String> = None;
+                if p < bytes.len() && bytes[p] == b'.' {
+                    p += 1;
+                    let start = p;
+                    while p < bytes.len() && (bytes[p].is_ascii_alphanumeric() || bytes[p] == b'_')
+                    {
+                        p += 1;
+                    }
+                    let ident = std::str::from_utf8(&bytes[start..p]).unwrap_or("");
+                    if ident.eq_ignore_ascii_case("get") {
+                        // params.get('KEY', ...) or params.get("KEY", ...)
+                        while p < bytes.len() && bytes[p].is_ascii_whitespace() {
+                            p += 1;
+                        }
+                        if p < bytes.len() && bytes[p] == b'(' {
+                            p += 1;
+                            while p < bytes.len() && bytes[p].is_ascii_whitespace() {
+                                p += 1;
+                            }
+                            if p < bytes.len() && (bytes[p] == b'\'' || bytes[p] == b'"') {
+                                let q = bytes[p];
+                                p += 1;
+                                let ks = p;
+                                while p < bytes.len() && bytes[p] != q {
+                                    p += 1;
+                                }
+                                if p < bytes.len() && p > ks {
+                                    if let Ok(s) = std::str::from_utf8(&bytes[ks..p]) {
+                                        extracted = Some(s.to_string());
+                                    }
+                                }
+                            }
+                        }
+                    } else if !ident.is_empty()
+                        && !matches!(
+                            ident.to_lowercase().as_str(),
+                            "keys" | "values" | "items" | "copy" | "pop" | "update"
+                        )
+                    {
+                        extracted = Some(ident.to_string());
+                    }
+                } else if p < bytes.len() && bytes[p] == b'[' {
+                    p += 1;
+                    while p < bytes.len() && bytes[p].is_ascii_whitespace() {
+                        p += 1;
+                    }
+                    if p < bytes.len() && (bytes[p] == b'\'' || bytes[p] == b'"') {
+                        let q = bytes[p];
+                        p += 1;
+                        let ks = p;
+                        while p < bytes.len() && bytes[p] != q {
+                            p += 1;
+                        }
+                        if p < bytes.len() && p > ks {
+                            if let Ok(s) = std::str::from_utf8(&bytes[ks..p]) {
+                                extracted = Some(s.to_string());
+                            }
+                        }
+                    }
+                }
+                if let Some(raw_key) = extracted {
+                    let key = raw_key.trim().to_uppercase();
+                    let valid = !key.is_empty()
+                        && key != "RAWPARAMS"
+                        && key
+                            .bytes()
+                            .all(|b| b.is_ascii_alphanumeric() || b == b'_');
+                    if valid && !out.contains(&key) {
+                        out.push(key);
+                    }
+                }
+                i = p.max(i + 6);
+                continue;
+            }
+        }
+        i += 1;
+    }
+    out
+}
+
+/// Builds a safe single-line Klipper macro invocation from user-entered optional parameters.
+/// Skips blank values, strips `\r`/`\n` against G-code injection, and quotes values with spaces.
+fn build_macro_command(name: &str, params: &[(String, String)]) -> String {
+    let mut parts = vec![name.trim().to_string()];
+    for (k, v) in params {
+        let clean: String = v
+            .chars()
+            .filter(|&c| c != '\r' && c != '\n')
+            .collect();
+        let trimmed = clean.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let qv = quote_klipper_param(trimmed);
+        parts.push(format!("{k}={qv}"));
+    }
+    parts.join(" ")
+}
+
+#[cfg(test)]
+mod phase2_macro_tests {
+    use super::*;
+
+    #[test]
+    fn extracts_all_klipper_jinja_param_variants() {
+        let gcode = r#"
+            # Flow rate 24 mm³/s at 240°C — multi-byte UTF-8 safe!
+            {% set bed = params.BED|default(60)|float %}
+            {% set ext = params['EXTRUDER']|default(210)|float %}
+            {% set chm = params["CHAMBER"]|default(0)|int %}
+            {% set msg = params.get('MATERIAL', 'PLA') %}
+            {% set raw = params.RAWPARAMS %}
+            {% set dup = params.bed|default(50) %}
+        "#;
+        assert_eq!(
+            extract_klipper_macro_params(gcode),
+            vec!["BED", "EXTRUDER", "CHAMBER", "MATERIAL"]
+        );
+    }
+
+    #[test]
+    fn builds_safe_macro_command_skipping_blanks_and_newlines() {
+        let params = vec![
+            ("BED".into(), "105".into()),
+            ("CHAMBER".into(), "   ".into()),
+            ("MSG".into(), "hello world\nM112".into()),
+        ];
+        assert_eq!(
+            build_macro_command("PRINT_START", &params),
+            "PRINT_START BED=105 MSG=\"hello worldM112\""
+        );
     }
 }
