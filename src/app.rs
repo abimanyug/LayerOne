@@ -1789,6 +1789,12 @@ impl Controller {
         let plog: Vec<SharedString> = st.probe_log.iter().map(|s| s.clone().into()).collect();
         set_model_if_changed(win.get_probe_log(), plog, |m| win.set_probe_log(m));
         win.set_probe_cal_busy(self.probe_cal_busy);
+        let active_cal_id = self
+            .probe_cal_active_action
+            .as_ref()
+            .map(|(id, _)| id.split(':').next().unwrap_or(id.as_str()))
+            .unwrap_or("");
+        win.set_probe_cal_active_id(active_cal_id.into());
         win.set_probe_cal_status(self.probe_cal_status.clone().into());
         win.set_probe_cal_kind(self.probe_cal_kind);
         win.set_probe_drift_active(self.probe_drift_active);

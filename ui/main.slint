@@ -195,6 +195,7 @@ export component AppWindow inherits Window {
     in property <[CalStatusItem]> cal-status-items: [];
     in property <[string]> probe-log: [];
     in property <bool> probe-cal-busy: false;
+    in property <string> probe-cal-active-id: "";
     in property <string> probe-cal-status: "";
     in property <int> probe-cal-kind: 0;
     in property <int> probe-cal-step-seq: 0;
@@ -273,6 +274,10 @@ export component AppWindow inherits Window {
     in property <image> cam-loupe-image;
     property <length> fs-loupe-px: 0px;
     property <length> fs-loupe-py: 0px;
+    property <string> fs-cam-tip: "";
+    function set-fs-cam-tip(h: bool, msg: string) {
+        if h { root.fs-cam-tip = msg; } else if root.fs-cam-tip == msg { root.fs-cam-tip = ""; }
+    }
     in property <bool> has-nozzle-scope: false;
     in property <image> nozzle-scope-image;
     in property <bool> soak-visible: false;
@@ -1197,6 +1202,7 @@ export component AppWindow inherits Window {
                 probe-log: root.probe-log;
                 is-homed: root.is-homed;
                 probe-cal-busy: root.probe-cal-busy;
+                probe-cal-active-id: root.probe-cal-active-id;
                 probe-cal-status: root.probe-cal-status;
                 probe-cal-kind: root.probe-cal-kind;
                 probe-cal-step-seq: root.probe-cal-step-seq;
@@ -2041,6 +2047,7 @@ export component AppWindow inherits Window {
                 label: "Save PNG";
                 variant: "secondary";
                 pad-x: 10px; pad-y: 0px; font-sz: 11px;
+                hover-changed(h) => { root.set-fs-cam-tip(h, "Save full-resolution PNG snapshot"); }
                 clicked => { root.save-camera-snapshot(); }
             }
             ModernButton {
@@ -2049,6 +2056,7 @@ export component AppWindow inherits Window {
                 variant: root.cam-has-ref ? "tinted" : "secondary";
                 tint: Theme.accent;
                 pad-x: 10px; pad-y: 0px; font-sz: 11px;
+                hover-changed(h) => { root.set-fs-cam-tip(h, "Pin current frame as baseline to compare warp"); }
                 clicked => { root.pin-cam-ref(); }
             }
             if root.cam-has-ref: SegmentedTrack {
@@ -2056,9 +2064,9 @@ export component AppWindow inherits Window {
                 background: #090c12dd;
                 HorizontalLayout {
                     padding: 2px; spacing: 2px;
-                    SegBtn { label: "Live"; active: root.cam-wiper-mode == 0; pad-x: 8px; pad-y: 2px; font-sz: 10.5px; clicked => { root.cam-wiper-mode = 0; } }
-                    SegBtn { label: "Wipe"; active: root.cam-wiper-mode == 1; pad-x: 8px; pad-y: 2px; font-sz: 10.5px; clicked => { root.cam-wiper-mode = 1; } }
-                    SegBtn { label: "Ghost"; active: root.cam-wiper-mode == 2; pad-x: 8px; pad-y: 2px; font-sz: 10.5px; clicked => { root.cam-wiper-mode = 2; } }
+                    SegBtn { label: "Live"; active: root.cam-wiper-mode == 0; pad-x: 8px; pad-y: 2px; font-sz: 10.5px; hover-changed(h) => { root.set-fs-cam-tip(h, "Show live camera feed only"); } clicked => { root.cam-wiper-mode = 0; } }
+                    SegBtn { label: "Wipe"; active: root.cam-wiper-mode == 1; pad-x: 8px; pad-y: 2px; font-sz: 10.5px; hover-changed(h) => { root.set-fs-cam-tip(h, "Drag split-curtain across live vs. baseline frame"); } clicked => { root.cam-wiper-mode = 1; } }
+                    SegBtn { label: "Ghost"; active: root.cam-wiper-mode == 2; pad-x: 8px; pad-y: 2px; font-sz: 10.5px; hover-changed(h) => { root.set-fs-cam-tip(h, "45% onion-skin overlay over baseline frame"); } clicked => { root.cam-wiper-mode = 2; } }
                 }
             }
             ModernButton {
@@ -2067,6 +2075,7 @@ export component AppWindow inherits Window {
                 variant: root.cam-loupe-active ? "tinted" : "secondary";
                 tint: Theme.accent;
                 pad-x: 10px; pad-y: 0px; font-sz: 11px;
+                hover-changed(h) => { root.set-fs-cam-tip(h, "Pre-downscale 2.5× optical inspection lens"); }
                 clicked => {
                     root.cam-loupe-active = !root.cam-loupe-active;
                     root.toggle-cam-loupe(root.cam-loupe-active);
@@ -2079,7 +2088,31 @@ export component AppWindow inherits Window {
                 label: "✕ Close (Esc)";
                 variant: "secondary";
                 pad-x: 12px; pad-y: 0px; font-sz: 11.5px;
+                hover-changed(h) => { root.set-fs-cam-tip(h, "Exit fullscreen camera view"); }
                 clicked => { root.cam-fullscreen = false; }
+            }
+        }
+
+        if root.fs-cam-tip != "": Rectangle {
+            x: (parent.width - self.width) / 2;
+            y: 54px;
+            width: min(parent.width - 56px, fs-tip-txt.preferred-width + 22px);
+            height: 25px;
+            border-radius: 7px;
+            background: #090c12ee;
+            border-width: 1px;
+            border-color: Theme.accent.with-alpha(0.45);
+            fs-tip-txt := Text {
+                x: 11px;
+                width: parent.width - 22px;
+                height: parent.height;
+                text: root.fs-cam-tip;
+                font-size: 11px;
+                font-weight: 500;
+                color: #f1f5fb;
+                horizontal-alignment: center;
+                vertical-alignment: center;
+                overflow: elide;
             }
         }
 

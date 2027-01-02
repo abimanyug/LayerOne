@@ -128,6 +128,7 @@ export component CalibrationPageView inherits ScrollView {
     in property <[string]> probe-log: [];
     in property <bool> is-homed: false;
     in property <bool> probe-cal-busy: false;
+    in property <string> probe-cal-active-id: "";
     in property <string> probe-cal-status: "";
     in property <int> probe-cal-kind: 0;
     in property <int> probe-cal-step-seq: 0;
@@ -975,6 +976,7 @@ export component CalibrationPageView inherits ScrollView {
             probe-log: root.probe-log;
             is-homed: root.is-homed;
             probe-cal-busy: root.probe-cal-busy;
+            probe-cal-active-id: root.probe-cal-active-id;
             probe-cal-status: root.probe-cal-status;
             probe-cal-kind: root.probe-cal-kind;
             probe-cal-step-seq: root.probe-cal-step-seq;

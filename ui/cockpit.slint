@@ -113,6 +113,10 @@ export component CockpitView inherits Rectangle {
     property <bool> cam-loupe-hover: false;
     property <length> cam-loupe-px: 0px;
     property <length> cam-loupe-py: 0px;
+    property <string> cam-tip: "";
+    function set-cam-tip(h: bool, msg: string) {
+        if h { root.cam-tip = msg; } else if root.cam-tip == msg { root.cam-tip = ""; }
+    }
     in property <bool> has-nozzle-scope: false;
     in property <image> nozzle-scope-image;
     in property <float> norm-x: 0.5;
@@ -1339,6 +1343,7 @@ export component CockpitView inherits Rectangle {
                                 variant: root.cam-has-ref ? "tinted" : "secondary";
                                 tint: Theme.accent;
                                 pad-x: 8px; pad-y: 0px; font-sz: 9.5px;
+                                hover-changed(h) => { root.set-cam-tip(h, "Pin current frame as baseline to compare warp"); }
                                 clicked => { root.pin-cam-ref(); }
                             }
                             if root.cam-has-ref: SegmentedTrack {
@@ -1346,9 +1351,9 @@ export component CockpitView inherits Rectangle {
                                 background: Theme.dark-mode ? #090c12cc : #ffffffdd;
                                 HorizontalLayout {
                                     padding: 2px; spacing: 2px;
-                                    SegBtn { label: "Live"; active: root.cam-wiper-mode == 0; pad-x: 6px; pad-y: 1px; font-sz: 9.5px; clicked => { root.cam-wiper-mode = 0; } }
-                                    SegBtn { label: "Wipe"; active: root.cam-wiper-mode == 1; pad-x: 6px; pad-y: 1px; font-sz: 9.5px; clicked => { root.cam-wiper-mode = 1; } }
-                                    SegBtn { label: "Ghost"; active: root.cam-wiper-mode == 2; pad-x: 6px; pad-y: 1px; font-sz: 9.5px; clicked => { root.cam-wiper-mode = 2; } }
+                                    SegBtn { label: "Live"; active: root.cam-wiper-mode == 0; pad-x: 6px; pad-y: 1px; font-sz: 9.5px; hover-changed(h) => { root.set-cam-tip(h, "Show live camera feed only"); } clicked => { root.cam-wiper-mode = 0; } }
+                                    SegBtn { label: "Wipe"; active: root.cam-wiper-mode == 1; pad-x: 6px; pad-y: 1px; font-sz: 9.5px; hover-changed(h) => { root.set-cam-tip(h, "Drag split-curtain across live vs. baseline frame"); } clicked => { root.cam-wiper-mode = 1; } }
+                                    SegBtn { label: "Ghost"; active: root.cam-wiper-mode == 2; pad-x: 6px; pad-y: 1px; font-sz: 9.5px; hover-changed(h) => { root.set-cam-tip(h, "45% onion-skin overlay over baseline frame"); } clicked => { root.cam-wiper-mode = 2; } }
                                 }
                             }
                             ModernButton {
@@ -1357,6 +1362,7 @@ export component CockpitView inherits Rectangle {
                                 variant: root.cam-loupe-active ? "tinted" : "secondary";
                                 tint: Theme.accent;
                                 pad-x: 8px; pad-y: 0px; font-sz: 9.5px;
+                                hover-changed(h) => { root.set-cam-tip(h, "Pre-downscale 2.5× optical inspection lens"); }
                                 clicked => {
                                     root.cam-loupe-active = !root.cam-loupe-active;
                                     root.toggle-cam-loupe(root.cam-loupe-active);
@@ -1368,6 +1374,7 @@ export component CockpitView inherits Rectangle {
                                 label: "Clear Ref";
                                 variant: "secondary";
                                 pad-x: 7px; pad-y: 0px; font-sz: 9.5px;
+                                hover-changed(h) => { root.set-cam-tip(h, "Discard pinned baseline frame"); }
                                 clicked => {
                                     root.cam-wiper-mode = 0;
                                     root.clear-cam-ref();
@@ -1541,6 +1548,7 @@ export component CockpitView inherits Rectangle {
                                 enabled: !root.show-gantry && root.webcam-count > 1;
                                 mouse-cursor: (!root.show-gantry && root.webcam-count > 1) ? pointer : default;
                                 clicked => { root.cycle-webcam(); }
+                                changed has-hover => { root.set-cam-tip(self.has-hover, "Switch active webcam"); }
                             }
                         }
 
@@ -1552,6 +1560,7 @@ export component CockpitView inherits Rectangle {
                             label: "Snap";
                             variant: "secondary";
                             pad-x: 8px; pad-y: 0px; font-sz: 10px;
+                            hover-changed(h) => { root.set-cam-tip(h, "Save full-resolution PNG snapshot"); }
                             clicked => { root.save-camera-snapshot(); }
                         }
 
@@ -1566,12 +1575,14 @@ export component CockpitView inherits Rectangle {
                                     label: "Fill";
                                     active: root.cam-fill;
                                     pad-x: 8px; pad-y: 2px; font-sz: 10px;
+                                    hover-changed(h) => { root.set-cam-tip(h, "Fill frame (crop to fit)"); }
                                     clicked => { root.cam-fill = true; }
                                 }
                                 SegBtn {
                                     label: "Fit";
                                     active: !root.cam-fill;
                                     pad-x: 8px; pad-y: 2px; font-sz: 10px;
+                                    hover-changed(h) => { root.set-cam-tip(h, "Fit entire frame without cropping"); }
                                     clicked => { root.cam-fill = false; }
                                 }
                             }
@@ -1588,12 +1599,14 @@ export component CockpitView inherits Rectangle {
                                     label: "Cam";
                                     active: !root.show-gantry;
                                     pad-x: 9px; pad-y: 2px; font-sz: 10.5px;
+                                    hover-changed(h) => { root.set-cam-tip(h, "Live webcam stream"); }
                                     clicked => { root.show-gantry = false; root.stage-changed(false); }
                                 }
                                 SegBtn {
                                     label: "Bed";
                                     active: root.show-gantry;
                                     pad-x: 9px; pad-y: 2px; font-sz: 10.5px;
+                                    hover-changed(h) => { root.set-cam-tip(h, "Nozzle Phosphor Scope & Flow X-Ray"); }
                                     clicked => { root.show-gantry = true; root.stage-changed(true); }
                                 }
                             }
@@ -1605,7 +1618,32 @@ export component CockpitView inherits Rectangle {
                             label: "⤢";
                             variant: "secondary";
                             pad-x: 8px; pad-y: 0px; font-sz: 12px;
+                            hover-changed(h) => { root.set-cam-tip(h, "Fullscreen camera & First-Layer HUD"); }
                             clicked => { root.toggle-cam-fullscreen(); }
+                        }
+                    }
+
+                    // Floating HUD Tooltip Pill (centered below top HUD, zero clipping)
+                    if root.cam-tip != "": Rectangle {
+                        x: (parent.width - self.width) / 2;
+                        y: 40px;
+                        width: min(parent.width - 24px, tip-txt.preferred-width + 18px);
+                        height: 23px;
+                        border-radius: 6px;
+                        background: #090c12e6;
+                        border-width: 1px;
+                        border-color: Theme.accent.with-alpha(0.45);
+                        tip-txt := Text {
+                            x: 9px;
+                            width: parent.width - 18px;
+                            height: parent.height;
+                            text: root.cam-tip;
+                            font-size: 10.5px;
+                            font-weight: 500;
+                            color: #f1f5fb;
+                            horizontal-alignment: center;
+                            vertical-alignment: center;
+                            overflow: elide;
                         }
                     }
                 }

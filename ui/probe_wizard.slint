@@ -109,6 +109,7 @@ export component ProbeCalibrationStudio inherits SurfaceCard {
     // Real-life guided workflow state (driven by Moonraker GcodeFinished & toolhead state)
     in property <bool> is-homed: false;
     in property <bool> probe-cal-busy: false;
+    in property <string> probe-cal-active-id: "";
     in property <string> probe-cal-status: "";
     in property <int> probe-cal-kind: 0; // 0=none, 1=ok, 2=busy, 3=error
     in property <int> probe-cal-step-seq: 0;
@@ -587,8 +588,8 @@ export component ProbeCalibrationStudio inherits SurfaceCard {
                 preferred-width: 0px;
                 spacing: 10px;
 
-                // Live Reactive Calibration Status Banner (Busy / Success / Error)
-                if probe-cal-status != "": Rectangle {
+                // Live Reactive Calibration Status Banner (shown for completion/error; while busy, active button shows inline progress!)
+                if probe-cal-status != "" && !(probe-cal-busy && probe-cal-active-id != ""): Rectangle {
                     height: 30px;
                     border-radius: 8px;
                     property <color> banner-tint: probe-cal-kind == 3 ? Theme.danger
@@ -886,6 +887,8 @@ export component ProbeCalibrationStudio inherits SurfaceCard {
                                         label: "Position at Z 20 mm";
                                         variant: "secondary";
                                         enabled: !root.is-printing && !root.probe-cal-busy;
+                                        busy: root.probe-cal-busy && root.probe-cal-active-id == "eddy_pos_20";
+                                        busy-label: root.probe-cal-status != "" ? root.probe-cal-status : "Positioning…";
                                         pad-x: 11px; pad-y: 6px;
                                         clicked => { root.probe-cal-action("eddy_pos_20"); }
                                     }
@@ -893,6 +896,8 @@ export component ProbeCalibrationStudio inherits SurfaceCard {
                                         label: "Calibrate Drive Current";
                                         variant: probe-drive-done ? "secondary" : "primary";
                                         enabled: !root.is-printing && !root.probe-cal-busy;
+                                        busy: root.probe-cal-busy && root.probe-cal-active-id == "eddy_drive";
+                                        busy-label: root.probe-cal-status != "" ? root.probe-cal-status : "Calibrating Drive…";
                                         pad-x: 13px; pad-y: 6px;
                                         clicked => { root.probe-cal-action("eddy_drive"); }
                                     }
@@ -929,6 +934,8 @@ export component ProbeCalibrationStudio inherits SurfaceCard {
                                         label: "Calibrate with Paper";
                                         variant: "primary";
                                         enabled: !root.is-printing && !root.probe-cal-busy;
+                                        busy: root.probe-cal-busy && root.probe-cal-active-id == "eddy_z_paper";
+                                        busy-label: root.probe-cal-status != "" ? root.probe-cal-status : "Starting Paper Test…";
                                         pad-x: 12px; pad-y: 6px;
                                         clicked => { root.probe-cal-action("eddy_z_paper"); }
                                     }
@@ -937,6 +944,8 @@ export component ProbeCalibrationStudio inherits SurfaceCard {
                                         variant: "tinted";
                                         tint: Theme.warning;
                                         enabled: !root.is-printing && !root.probe-cal-busy;
+                                        busy: root.probe-cal-busy && root.probe-cal-active-id == "eddy_z_tap";
+                                        busy-label: root.probe-cal-status != "" ? root.probe-cal-status : "Calibrating via Tap…";
                                         pad-x: 12px; pad-y: 6px;
                                         clicked => { root.probe-cal-action("eddy_z_tap"); }
                                     }
@@ -1050,6 +1059,8 @@ export component ProbeCalibrationStudio inherits SurfaceCard {
                                         label: "Start Auto Drift (Tap)";
                                         variant: "primary";
                                         enabled: !root.is-printing && !root.probe-cal-busy;
+                                        busy: root.probe-cal-busy && root.probe-cal-active-id == "eddy_drift_tap";
+                                        busy-label: root.probe-cal-status != "" ? root.probe-cal-status : "Starting Auto Drift…";
                                         pad-x: 12px; pad-y: 6px;
                                         clicked => { root.probe-cal-action("eddy_drift_tap:" + root.drift-target + ":" + root.drift-step); }
                                     }
@@ -1057,6 +1068,8 @@ export component ProbeCalibrationStudio inherits SurfaceCard {
                                         label: "Start Manual Drift";
                                         variant: probe-kind == "eddy" ? "secondary" : "primary";
                                         enabled: !root.is-printing && !root.probe-cal-busy;
+                                        busy: root.probe-cal-busy && root.probe-cal-active-id == "eddy_drift_manual";
+                                        busy-label: root.probe-cal-status != "" ? root.probe-cal-status : "Starting Manual Drift…";
                                         pad-x: 11px; pad-y: 6px;
                                         clicked => { root.probe-cal-action("eddy_drift_manual:" + root.drift-target + ":" + root.drift-step); }
                                     }
@@ -1144,6 +1157,8 @@ export component ProbeCalibrationStudio inherits SurfaceCard {
                                         label: is-homed ? "Move to Center (Z 5 mm)" : "Prepare Bed Center";
                                         variant: is-homed ? "secondary" : "primary";
                                         enabled: !root.is-printing && !root.probe-cal-busy;
+                                        busy: root.probe-cal-busy && root.probe-cal-active-id == "tap_prepare";
+                                        busy-label: root.probe-cal-status != "" ? root.probe-cal-status : "Positioning…";
                                         pad-x: 12px; pad-y: 6px;
                                         clicked => { root.probe-cal-action("tap_prepare"); }
                                     }
@@ -1151,6 +1166,8 @@ export component ProbeCalibrationStudio inherits SurfaceCard {
                                         label: "Start Initial Tap";
                                         variant: is-homed ? "primary" : "secondary";
                                         enabled: !root.is-printing && !root.probe-cal-busy && root.is-homed;
+                                        busy: root.probe-cal-busy && root.probe-cal-active-id == "tap_guess";
+                                        busy-label: root.probe-cal-status != "" ? root.probe-cal-status : "Running Initial Tap…";
                                         pad-x: 14px; pad-y: 6px;
                                         clicked => { root.probe-cal-action("tap_guess"); }
                                     }
@@ -1171,6 +1188,8 @@ export component ProbeCalibrationStudio inherits SurfaceCard {
                                         label: "Refine & Verify";
                                         variant: "primary";
                                         enabled: !root.is-printing && !root.probe-cal-busy;
+                                        busy: root.probe-cal-busy && root.probe-cal-active-id == "tap_refine_verify";
+                                        busy-label: root.probe-cal-status != "" ? root.probe-cal-status : "Refining & Verifying…";
                                         pad-x: 14px; pad-y: 6px;
                                         clicked => { root.probe-cal-action("tap_refine_verify"); }
                                     }
