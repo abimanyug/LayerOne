@@ -91,6 +91,19 @@ Automatically appears when Happy Hare v3/v4 is detected (ERCF, PicoMMU, Tradrack
   <img src="assets/screenshot-settings.png" alt="LayerOne Settings and Color Schemes Tab" width="100%" />
 </p>
 
+### Android (Phone &amp; Foldable)
+<p align="center">
+  <img src="assets/screenshot-android-cockpit.png" alt="LayerOne Android Phone Cockpit" width="31%" />
+  &nbsp;
+  <img src="assets/screenshot-android-calib.png" alt="LayerOne Android Phone 3D Bed Mesh" width="31%" />
+  &nbsp;
+  <img src="assets/screenshot-android-probe.png" alt="LayerOne Android Phone Probe Studio" width="31%" />
+</p>
+
+<p align="center">
+  <img src="assets/screenshot-android-foldable.png" alt="LayerOne Android Foldable Inner Display" width="72%" />
+</p>
+
 ---
 
 ## Getting Started
