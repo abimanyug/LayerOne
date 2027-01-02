@@ -109,15 +109,18 @@ where
             let mut frames_in_sec: u32 = 0;
             let mut last_fps_tick = Instant::now();
             let current_fps = Arc::new(AtomicU32::new(0));
-            let mut last_push = Instant::now() - Duration::from_millis(40);
+            let mut last_decode_start = Instant::now() - Duration::from_millis(40);
             let mut decode_errs: u32 = 0;
 
             while alive_dec.load(Ordering::Relaxed) && jpg_rx.changed().await.is_ok() {
                 let maybe_item = jpg_rx.borrow_and_update().clone();
                 if let Some((bytes, mode)) = maybe_item {
-                    if last_push.elapsed() < Duration::from_millis(33) {
+                    // 16ms floor (~60 FPS ceiling) measured from decode start so 30 FPS streams
+                    // never drop to half-rate (15 FPS) due to decode latency.
+                    if last_decode_start.elapsed() < Duration::from_millis(16) {
                         continue;
                     }
+                    last_decode_start = Instant::now();
                     let want_full = capture_fullres_dec.load(Ordering::Relaxed);
                     match tokio::task::spawn_blocking(move || {
                         decode_rgb8_buffer(&bytes, transform, want_full)
@@ -126,7 +129,6 @@ where
                     {
                         Ok(Some((buf, full))) => {
                             decode_errs = 0;
-                            last_push = Instant::now();
                             frames_in_sec += 1;
                             let dt = last_fps_tick.elapsed();
                             if dt >= Duration::from_secs(1) {
@@ -306,20 +308,7 @@ async fn try_mjpeg(
         let chunk = chunk_res.map_err(|e| e.to_string())?;
         buf.extend_from_slice(&chunk);
 
-        let mut scan_pos = 0usize;
-        let mut latest_range: Option<(usize, usize)> = None;
-        let mut consume_to = 0usize;
-
-        while let Some(start) = find_marker(&buf, 0xFF, 0xD8, scan_pos) {
-            if let Some(end) = find_jpeg_eoi(&buf, start) {
-                latest_range = Some((start, end + 2));
-                consume_to = end + 2;
-                scan_pos = end + 2;
-            } else {
-                consume_to = start;
-                break;
-            }
-        }
+        let (latest_range, consume_to) = extract_mjpeg_frame_range(&buf);
 
         if let Some((s, e)) = latest_range {
             let jpg = buf[s..e].to_vec();
@@ -334,6 +323,96 @@ async fn try_mjpeg(
     }
 
     Err("MJPEG stream ended".into())
+}
+
+/// Extracts the latest complete JPEG frame range `(start, end)` and how many leading bytes
+/// can be drained from `buf`.
+///
+/// Fast path: parses HTTP multipart `Content-Length:` headers in `O(1)` without scanning
+/// JPEG entropy bytes. Falls back to `FF D8` / `FF D9` marker scanning if `Content-Length`
+/// is omitted by the camera server.
+fn extract_mjpeg_frame_range(buf: &[u8]) -> (Option<(usize, usize)>, usize) {
+    let mut scan_pos = 0usize;
+    let mut latest_range: Option<(usize, usize)> = None;
+    let mut consume_to = 0usize;
+    let mut used_content_length = false;
+
+    while scan_pos < buf.len() {
+        // Look for multipart header terminator (`\r\n\r\n`) within the next 512 bytes
+        let search_end = (scan_pos + 512).min(buf.len());
+        let Some(hdr_rel) = find_subslice(&buf[scan_pos..search_end], b"\r\n\r\n") else {
+            break;
+        };
+        let hdr_start = scan_pos;
+        let hdr_end = scan_pos + hdr_rel;
+        let body_start = hdr_end + 4;
+
+        let Some(content_len) = parse_content_length(&buf[hdr_start..hdr_end]) else {
+            break;
+        };
+        used_content_length = true;
+        if content_len == 0 || content_len > 8 * 1024 * 1024 {
+            scan_pos = body_start;
+            consume_to = body_start;
+            continue;
+        }
+        let body_end = body_start.saturating_add(content_len);
+        if body_end <= buf.len() {
+            // Verify JPEG SOI header (or trim any leading whitespace)
+            let frame_start = if buf[body_start..body_end].starts_with(&[0xFF, 0xD8]) {
+                Some(body_start)
+            } else {
+                find_marker(buf, 0xFF, 0xD8, body_start).filter(|&s| s < body_end)
+            };
+            if let Some(fs) = frame_start {
+                latest_range = Some((fs, body_end));
+            }
+            consume_to = body_end;
+            scan_pos = body_end;
+        } else {
+            // Partial frame — keep header + bytes we have and wait for next TCP chunk
+            consume_to = hdr_start;
+            break;
+        }
+    }
+
+    if used_content_length {
+        return (latest_range, consume_to);
+    }
+
+    // Fallback: marker-based framing for servers that omit Content-Length
+    scan_pos = 0;
+    consume_to = 0;
+    while let Some(start) = find_marker(buf, 0xFF, 0xD8, scan_pos) {
+        if let Some(end) = find_jpeg_eoi(buf, start) {
+            latest_range = Some((start, end + 2));
+            consume_to = end + 2;
+            scan_pos = end + 2;
+        } else {
+            consume_to = start;
+            break;
+        }
+    }
+    (latest_range, consume_to)
+}
+
+fn find_subslice(haystack: &[u8], needle: &[u8]) -> Option<usize> {
+    if needle.is_empty() || haystack.len() < needle.len() {
+        return None;
+    }
+    haystack.windows(needle.len()).position(|w| w == needle)
+}
+
+fn parse_content_length(header_bytes: &[u8]) -> Option<usize> {
+    let text = std::str::from_utf8(header_bytes).ok()?;
+    for line in text.lines() {
+        if let Some((k, v)) = line.split_once(':') {
+            if k.trim().eq_ignore_ascii_case("content-length") {
+                return v.trim().parse::<usize>().ok();
+            }
+        }
+    }
+    None
 }
 
 /// Walks JPEG segment headers from SOI (`FF D8`) until Start-of-Scan (`FF DA`)
@@ -400,14 +479,23 @@ fn find_marker(buf: &[u8], b0: u8, b1: u8, from: usize) -> Option<usize> {
 }
 
 /// Fast JPEG -> RGB8 decode directly into Slint's SharedPixelBuffer (zero UI-thread copy).
-/// Applies Moonraker webcam flip/rotation and downscales oversized frames (>720px wide).
+/// Uses direct JPEG decoding (zune-jpeg SIMD) and skips CPU downscaling for <= 1280px frames
+/// so 720p streams upload directly to GPU textures at full sharpness and minimal CPU cost.
 /// When `want_fullres` is true (Optical Loupe active), also retains the transformed full-res RGB buffer.
 pub fn decode_rgb8_buffer(
     bytes: &[u8],
     transform: CameraTransform,
     want_fullres: bool,
 ) -> Option<(SharedPixelBuffer<Rgb8Pixel>, Option<Arc<FullResFrame>>)> {
-    let mut img = image::load_from_memory(bytes).ok()?;
+    let mut img = if bytes.starts_with(&[0xFF, 0xD8]) {
+        image::ImageReader::with_format(std::io::Cursor::new(bytes), image::ImageFormat::Jpeg)
+            .decode()
+            .ok()?
+    } else {
+        image::load_from_memory(bytes).ok()?
+    };
+
+    let needs_transform = transform.flip_h || transform.flip_v || (transform.rotation % 360) != 0;
     let full_res = if want_fullres {
         let mut full = img.clone();
         if transform.flip_h {
@@ -422,7 +510,7 @@ pub fn decode_rgb8_buffer(
             270 => full.rotate270(),
             _ => full,
         };
-        let frgb = full.to_rgb8();
+        let frgb = full.into_rgb8();
         let (fw, fh) = frgb.dimensions();
         Some(Arc::new(FullResFrame {
             width: fw,
@@ -433,23 +521,25 @@ pub fn decode_rgb8_buffer(
         None
     };
 
-    if img.width() > 720 {
-        let new_h = ((img.height() as u64 * 720) / img.width().max(1) as u64).max(1) as u32;
-        img = img.resize_exact(720, new_h, image::imageops::FilterType::Triangle);
+    if img.width() > 1280 {
+        let new_h = ((img.height() as u64 * 1280) / img.width().max(1) as u64).max(1) as u32;
+        img = img.resize_exact(1280, new_h, image::imageops::FilterType::Triangle);
     }
-    if transform.flip_h {
-        img = img.fliph();
+    if needs_transform {
+        if transform.flip_h {
+            img = img.fliph();
+        }
+        if transform.flip_v {
+            img = img.flipv();
+        }
+        img = match transform.rotation % 360 {
+            90 => img.rotate90(),
+            180 => img.rotate180(),
+            270 => img.rotate270(),
+            _ => img,
+        };
     }
-    if transform.flip_v {
-        img = img.flipv();
-    }
-    img = match transform.rotation % 360 {
-        90 => img.rotate90(),
-        180 => img.rotate180(),
-        270 => img.rotate270(),
-        _ => img,
-    };
-    let rgb = img.to_rgb8();
+    let rgb = img.into_rgb8();
     let (width, height) = rgb.dimensions();
     let raw = rgb.into_raw();
     Some((
@@ -522,5 +612,42 @@ pub async fn save_native_snapshot(
         .map_err(|e| e.to_string())?
     } else {
         Err("No camera frame available to save".to_string())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn extracts_latest_mjpeg_frame_via_content_length() {
+        let f1 = [0xFF, 0xD8, 0x01, 0x02, 0xFF, 0xD9];
+        let f2 = [0xFF, 0xD8, 0x03, 0x04, 0x05, 0xFF, 0xD9];
+        let mut buf = Vec::new();
+        buf.extend_from_slice(b"--boundary\r\nContent-Type: image/jpeg\r\nContent-Length: 6\r\n\r\n");
+        buf.extend_from_slice(&f1);
+        buf.extend_from_slice(b"\r\n--boundary\r\nContent-Type: image/jpeg\r\nContent-Length: 7\r\n\r\n");
+        buf.extend_from_slice(&f2);
+        // Trailing partial frame header + 2 bytes
+        buf.extend_from_slice(b"\r\n--boundary\r\nContent-Length: 10\r\n\r\n\xFF\xD8");
+
+        let (range, consume_to) = extract_mjpeg_frame_range(&buf);
+        let (s, e) = range.expect("should extract latest complete frame");
+        assert_eq!(&buf[s..e], &f2);
+        assert!(consume_to >= e);
+        assert!(consume_to < buf.len(), "partial third frame must remain buffered");
+    }
+
+    #[test]
+    fn extracts_mjpeg_frame_fallback_without_content_length() {
+        let f1 = [0xFF, 0xD8, 0xFF, 0xDA, 0x00, 0x02, 0xAA, 0xBB, 0xFF, 0xD9];
+        let mut buf = Vec::new();
+        buf.extend_from_slice(b"--boundary\r\nContent-Type: image/jpeg\r\n\r\n");
+        buf.extend_from_slice(&f1);
+
+        let (range, consume_to) = extract_mjpeg_frame_range(&buf);
+        let (s, e) = range.expect("fallback marker scan should extract frame");
+        assert_eq!(&buf[s..e], &f1);
+        assert_eq!(consume_to, buf.len());
     }
 }
