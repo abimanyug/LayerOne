@@ -26,9 +26,16 @@ export component AppWindow inherits Window {
     icon: @image-url("../assets/org.kde.layerone.svg");
     preferred-width: 1280px;
     preferred-height: 820px;
-    min-width: 1080px;
-    min-height: 640px;
+    min-width: 340px;
+    min-height: 520px;
     background: Theme.bg-brush;
+
+    // Adaptive form-factor breakpoints (Phone < 680px, Foldable/Tablet Portrait < 960px, Desktop/Tablet Landscape >= 960px)
+    property <bool> is-compact: root.width < 680px;
+    property <bool> is-mobile-nav: root.width < 960px;
+    in property <bool> is-android: false;
+    in property <length> safe-top-inset: 0px;
+    in property <length> safe-bottom-inset: 0px;
 
     in property <string> window-title: "LayerOne";
     in-out property <bool> show-setup: false;
@@ -708,6 +715,12 @@ export component AppWindow inherits Window {
         width: parent.width;
         height: parent.height;
 
+        // Android status-bar safe-area inset (0px on desktop)
+        if root.safe-top-inset > 0px: Rectangle {
+            height: root.safe-top-inset;
+            background: Theme.topbar;
+        }
+
         // Slim 48px Modern Top Telemetry & Navigation Bar
         Rectangle {
             height: 48px;
@@ -733,7 +746,7 @@ export component AppWindow inherits Window {
                     y: (parent.height - self.height) / 2;
                     background: root.status-dot-color;
                 }
-                Text {
+                if !root.is-compact: Text {
                     horizontal-stretch: 0;
                     text: "LayerOne";
                     font-size: 14.5px;
@@ -760,8 +773,8 @@ export component AppWindow inherits Window {
                 }
             }
 
-            // Center: Navigation Tabs (true horizontal center relative to full window width)
-            SegmentedTrack {
+            // Center: Navigation Tabs (Desktop & Tablet Landscape >= 960px; Phones/Foldables use bottom bar)
+            if !root.is-mobile-nav: SegmentedTrack {
                 width: self.preferred-width;
                 x: (parent.width - self.width) / 2;
                 y: (parent.height - self.height) / 2;
@@ -789,11 +802,11 @@ export component AppWindow inherits Window {
                 if save-config-pending: ModernButton {
                     horizontal-stretch: 0;
                     height: 28px;
-                    label: "Save Config";
+                    label: root.is-compact ? "Save" : "Save Config";
                     variant: "tinted";
                     tint: Theme.warning;
                     enabled: !root.print-active;
-                    pad-x: 11px; pad-y: 0px;
+                    pad-x: root.is-compact ? 9px : 11px; pad-y: 0px;
                     y: (parent.height - self.height) / 2;
                     clicked => { root.request-save-config(); }
                 }
@@ -1285,6 +1298,7 @@ export component AppWindow inherits Window {
             if active-page == 4: FilesPageView {
                 width: parent.width;
                 height: parent.height;
+                is-android: root.is-android;
                 files: root.files;
                 job-queue: root.job-queue;
                 queue-state: root.queue-state;
@@ -1401,6 +1415,7 @@ export component AppWindow inherits Window {
             if active-page == 6: SettingsPageView {
                 width: parent.width;
                 height: parent.height;
+                is-android: root.is-android;
                 profiles: root.profiles;
                 editor-name <=> root.editor-name;
                 editor-url <=> root.editor-url;
@@ -1433,6 +1448,34 @@ export component AppWindow inherits Window {
                 open-setup => { root.open-setup(); }
             }
         }
+
+        // Touch-Friendly Bottom Navigation Bar (Phones, Foldables, and Small Tablets < 960px)
+        if root.is-mobile-nav: Rectangle {
+            height: 54px + root.safe-bottom-inset;
+            background: Theme.topbar;
+            border-width: 1px;
+            border-color: Theme.border;
+            ScrollView {
+                width: parent.width;
+                height: 54px;
+                y: 0px;
+                HorizontalLayout {
+                    width: max(parent.visible-width, self.min-width);
+                    padding-left: 8px;
+                    padding-right: 8px;
+                    padding-top: 7px;
+                    padding-bottom: 7px;
+                    spacing: 4px;
+                    SegBtn { horizontal-stretch: 1; label: "Cockpit"; active: root.active-page == 0; pad-x: 8px; pad-y: 6px; font-sz: 11.5px; clicked => { root.active-page = 0; root.page-selected(0); } }
+                    if mmu-present: SegBtn { horizontal-stretch: 1; label: (mmu-paused || mmu-locked) ? "MMU !" : "MMU"; active: root.active-page == 1; alert: root.mmu-paused || root.mmu-locked; pad-x: 8px; pad-y: 6px; font-sz: 11.5px; clicked => { root.active-page = 1; root.page-selected(1); } }
+                    SegBtn { horizontal-stretch: 1; label: "Calib"; active: root.active-page == 2; pad-x: 8px; pad-y: 6px; font-sz: 11.5px; clicked => { root.active-page = 2; root.page-selected(2); } }
+                    SegBtn { horizontal-stretch: 1; label: "Tuning"; active: root.active-page == 3; pad-x: 8px; pad-y: 6px; font-sz: 11.5px; clicked => { root.active-page = 3; root.page-selected(3); } }
+                    SegBtn { horizontal-stretch: 1; label: "Files"; active: root.active-page == 4; pad-x: 8px; pad-y: 6px; font-sz: 11.5px; clicked => { root.active-page = 4; root.page-selected(4); } }
+                    SegBtn { horizontal-stretch: 1; label: "Machine"; active: root.active-page == 5; pad-x: 8px; pad-y: 6px; font-sz: 11.5px; clicked => { root.active-page = 5; root.page-selected(5); } }
+                    SegBtn { horizontal-stretch: 1; label: "Settings"; active: root.active-page == 6; pad-x: 8px; pad-y: 6px; font-sz: 11.5px; clicked => { root.active-page = 6; root.page-selected(6); } }
+                }
+            }
+        }
     }
 
     // Klipper Interactive Action Prompt Modal (// action:prompt_*)
@@ -1445,7 +1488,7 @@ export component AppWindow inherits Window {
         }
 
         SurfaceCard {
-            width: 480px;
+            width: min(parent.width - 24px, 480px);
             height: min(parent.height - 48px, pcol.preferred-height);
             x: (parent.width - self.width) / 2;
             y: (parent.height - self.height) / 2;
@@ -2455,8 +2498,8 @@ export component AppWindow inherits Window {
             clicked => { root.preflight-visible = false; }
         }
         SurfaceCard {
-            width: 490px;
-            height: pf-col.preferred-height;
+            width: min(parent.width - 24px, 490px);
+            height: min(parent.height - 32px, pf-col.preferred-height);
             x: (parent.width - self.width) / 2;
             y: (parent.height - self.height) / 2;
             TouchArea {}
@@ -2641,8 +2684,8 @@ export component AppWindow inherits Window {
             clicked => { root.z-micrometer-visible = false; }
         }
         SurfaceCard {
-            width: 440px;
-            height: zm-col.preferred-height;
+            width: min(parent.width - 24px, 440px);
+            height: min(parent.height - 32px, zm-col.preferred-height);
             x: (parent.width - self.width) / 2;
             y: (parent.height - self.height) / 2;
             TouchArea {}
@@ -2697,7 +2740,7 @@ export component AppWindow inherits Window {
             clicked => { root.macro-modal-visible = false; }
         }
         SurfaceCard {
-            width: 440px;
+            width: min(parent.width - 24px, 440px);
             height: min(520px, mac-col.preferred-height);
             x: (parent.width - self.width) / 2;
             y: (parent.height - self.height) / 2;

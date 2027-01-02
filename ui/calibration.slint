@@ -185,19 +185,23 @@ export component CalibrationPageView inherits ScrollView {
     callback hm-hover(float, float);      // normalized u, v (negative to clear)
     callback hm-move-to(float, float);    // right-click move nozzle in 2D mode
 
+    property <bool> is-compact: root.width < 680px;
+
     VerticalLayout {
-        padding: 16px;
+        x: 0px;
+        width: root.visible-width;
+        padding: root.is-compact ? 10px : 16px;
         spacing: 14px;
         alignment: start;
 
         // 1. Interactive 3D/2D Bed Mesh Heightmap Viewer
         SurfaceCard {
             VerticalLayout {
-                padding: 16px;
+                padding: root.is-compact ? 12px : 16px;
                 spacing: 10px;
 
                 // Header Row
-                HorizontalLayout {
+                if !root.is-compact: HorizontalLayout {
                     spacing: 8px;
                     SectionTitle { text: "BED MESH HEIGHTMAP"; vertical-alignment: center; }
                     if mesh-delta-baseline != "": StatusPill {
@@ -234,9 +238,36 @@ export component CalibrationPageView inherits ScrollView {
                         StatusPill { horizontal-stretch: 0; label: "RANGE " + mesh-variance; tint: Theme.positive; }
                     }
                 }
+                if root.is-compact: VerticalLayout {
+                    spacing: 6px;
+                    HorizontalLayout {
+                        spacing: 6px;
+                        SectionTitle { text: "BED MESH"; vertical-alignment: center; }
+                        StatusPill {
+                            horizontal-stretch: 0;
+                            label: has-mesh ? mesh-profile : "NO MESH";
+                            tint: has-mesh ? Theme.accent : Theme.text-muted;
+                        }
+                        if has-mesh && mesh-rating != "": StatusPill {
+                            horizontal-stretch: 0;
+                            label: mesh-rating;
+                            tint: mesh-rating-tier == 0 ? Theme.positive
+                                : (mesh-rating-tier == 1 ? Theme.accent
+                                : (mesh-rating-tier == 2 ? Theme.warning : Theme.danger));
+                        }
+                        Rectangle { horizontal-stretch: 1; }
+                    }
+                    if has-mesh: HorizontalLayout {
+                        spacing: 5px;
+                        StatusPill { horizontal-stretch: 0; label: "MIN " + mesh-min; tint: Theme.bed; }
+                        StatusPill { horizontal-stretch: 0; label: "MAX " + mesh-max; tint: Theme.extruder; }
+                        StatusPill { horizontal-stretch: 0; label: "RNG " + mesh-variance; tint: Theme.positive; }
+                        Rectangle { horizontal-stretch: 1; }
+                    }
+                }
 
-                // Interactive CAD-style Controls Toolbar
-                if has-mesh: HorizontalLayout {
+                // Interactive CAD-style Controls Toolbar (Desktop 1-row / Phone 2-row)
+                if has-mesh && !root.is-compact: HorizontalLayout {
                     spacing: 8px;
 
                     SegmentedTrack {
@@ -301,15 +332,70 @@ export component CalibrationPageView inherits ScrollView {
                     }
                 }
 
-                // Colorbar (Left, like Mainsail) + Main Viewport + Right Action Rail
+                if has-mesh && root.is-compact: VerticalLayout {
+                    spacing: 6px;
+                    HorizontalLayout {
+                        spacing: 6px;
+                        SegmentedTrack {
+                            height: 28px;
+                            HorizontalLayout {
+                                padding: 2px; spacing: 2px;
+                                SegBtn { label: "3D"; active: root.hm-is-3d; pad-x: 9px; pad-y: 2px; font-sz: 11px; clicked => { root.hm-set-mode(true); } }
+                                SegBtn { label: "2D"; active: !root.hm-is-3d; pad-x: 9px; pad-y: 2px; font-sz: 11px; clicked => { root.hm-set-mode(false); } }
+                            }
+                        }
+                        if hm-is-3d: SegmentedTrack {
+                            height: 28px;
+                            HorizontalLayout {
+                                padding: 2px; spacing: 2px;
+                                SegBtn { label: "Iso"; pad-x: 7px; pad-y: 2px; font-sz: 10px; clicked => { root.hm-preset-camera("iso"); } }
+                                SegBtn { label: "Front"; pad-x: 7px; pad-y: 2px; font-sz: 10px; clicked => { root.hm-preset-camera("front"); } }
+                                SegBtn { label: "Side"; pad-x: 7px; pad-y: 2px; font-sz: 10px; clicked => { root.hm-preset-camera("side"); } }
+                            }
+                        }
+                        Rectangle { horizontal-stretch: 1; }
+                        if hm-is-3d: SegmentedTrack {
+                            height: 28px;
+                            HorizontalLayout {
+                                padding: 2px; spacing: 2px;
+                                SegBtn { label: "Z−"; pad-x: 6px; pad-y: 2px; font-sz: 10px; clicked => { root.hm-adjust-z-scale(-0.25); } }
+                                Text { text: hm-z-scale-str; font-size: 10px; font-weight: 700; font-family: "monospace"; color: Theme.text; vertical-alignment: center; width: 28px; horizontal-alignment: center; }
+                                SegBtn { label: "Z+"; pad-x: 6px; pad-y: 2px; font-sz: 10px; clicked => { root.hm-adjust-z-scale(0.25); } }
+                            }
+                        }
+                    }
+                    HorizontalLayout {
+                        spacing: 6px;
+                        SegmentedTrack {
+                            height: 28px;
+                            HorizontalLayout {
+                                padding: 2px; spacing: 2px;
+                                SegBtn { label: "Grid"; active: root.hm-wireframe; pad-x: 7px; pad-y: 2px; font-sz: 10px; clicked => { root.hm-toggle-wireframe(); } }
+                                SegBtn { label: "Z=0"; active: root.hm-zero-plane; pad-x: 7px; pad-y: 2px; font-sz: 10px; clicked => { root.hm-toggle-zero-plane(); } }
+                                SegBtn { label: "Contours"; active: root.hm-contours; pad-x: 7px; pad-y: 2px; font-sz: 10px; clicked => { root.hm-toggle-contours(); } }
+                                if !hm-is-3d: SegBtn { label: "Vals"; active: root.hm-values; pad-x: 7px; pad-y: 2px; font-sz: 10px; clicked => { root.hm-toggle-values(); } }
+                            }
+                        }
+                        Rectangle { horizontal-stretch: 1; }
+                        if mesh-has-interpolated: ModernButton {
+                            horizontal-stretch: 0; height: 28px;
+                            label: hm-use-interpolated ? "Interp" : "Probed";
+                            variant: "tinted"; tint: Theme.positive;
+                            pad-x: 8px; pad-y: 0px; font-sz: 10px;
+                            clicked => { root.hm-toggle-matrix-source(); }
+                        }
+                    }
+                }
+
+                // Colorbar + Main Viewport (+ Right Action Rail on Desktop; stacked below on Phone)
                 HorizontalLayout {
-                    spacing: 12px;
+                    spacing: root.is-compact ? 8px : 12px;
 
                     // Vertical RdYlBu Colorbar Legend Strip (Left of 3D Viewport)
                     if has-mesh: HorizontalLayout {
-                        width: 66px;
-                        height: 430px;
-                        spacing: 6px;
+                        width: root.is-compact ? 48px : 66px;
+                        height: root.is-compact ? 250px : 430px;
+                        spacing: 4px;
                         Rectangle {
                             width: 14px;
                             height: parent.height;
@@ -338,7 +424,7 @@ export component CalibrationPageView inherits ScrollView {
                         horizontal-stretch: 1;
                         min-width: 0px;
                         preferred-width: 0px;
-                        height: 430px;
+                        height: root.is-compact ? 250px : 430px;
                         clip: true;
                         background: Theme.dark-mode ? #16181c : #f4f6fa;
 
@@ -452,7 +538,7 @@ export component CalibrationPageView inherits ScrollView {
                         if has-mesh: Rectangle {
                             x: 10px;
                             y: parent.height - 34px;
-                            width: hud-txt.preferred-width + 20px;
+                            width: min(parent.width - 20px, hud-txt.preferred-width + 20px);
                             height: 24px;
                             border-radius: 7px;
                             background: Theme.dark-mode ? #0b0f16d8 : #ffffffe0;
@@ -460,17 +546,21 @@ export component CalibrationPageView inherits ScrollView {
                             border-color: mesh-hover-str != "" ? Theme.accent.with-alpha(0.6) : Theme.border;
                             hud-txt := Text {
                                 x: 10px;
+                                width: parent.width - 20px;
                                 height: parent.height;
                                 text: mesh-hover-str != ""
                                     ? mesh-hover-str
-                                    : (hm-is-3d
-                                        ? "Drag to orbit  ·  Hover to inspect point  ·  Scroll for Z-scale"
-                                        : "Hover to inspect (X, Y, Z)  ·  Right-click to move nozzle  ·  Red = Peak · Blue = Valley");
-                                font-size: 11px;
+                                    : (root.is-compact
+                                        ? (hm-is-3d ? "Drag to orbit" : "Tap to inspect")
+                                        : (hm-is-3d
+                                            ? "Drag to orbit  ·  Hover to inspect point  ·  Scroll for Z-scale"
+                                            : "Hover to inspect (X, Y, Z)  ·  Right-click to move nozzle  ·  Red = Peak · Blue = Valley"));
+                                font-size: 10.5px;
                                 font-family: "monospace";
                                 font-weight: mesh-hover-str != "" ? 700 : 500;
                                 color: mesh-hover-str != "" ? Theme.text : Theme.text-muted;
                                 vertical-alignment: center;
+                                overflow: elide;
                             }
                         }
 
@@ -513,8 +603,8 @@ export component CalibrationPageView inherits ScrollView {
                         }
                     }
 
-                    // Right Action Rail
-                    VerticalLayout {
+                    // Right Action Rail (Desktop only; stacked below on Phone)
+                    if !root.is-compact: VerticalLayout {
                         width: 204px;
                         height: 430px;
                         spacing: 7px;
@@ -647,8 +737,42 @@ export component CalibrationPageView inherits ScrollView {
                     }
                 }
 
-                // Actionable Bed Diagnostics Row
-                if has-mesh: HorizontalLayout {
+                // Mobile Stacked Bed Mesh Actions & Profiles
+                if root.is-compact: VerticalLayout {
+                    spacing: 7px;
+                    HorizontalLayout {
+                        spacing: 6px;
+                        ModernInput {
+                            horizontal-stretch: 1;
+                            height: 30px;
+                            text <=> root.mesh-name-input;
+                            placeholder: "Profile name (optional)";
+                            font-sz: 11px;
+                        }
+                        ModernButton {
+                            horizontal-stretch: 0;
+                            label: "Calibrate";
+                            variant: "primary";
+                            enabled: !root.is-printing;
+                            pad-x: 12px; pad-y: 6px; font-sz: 11px;
+                            clicked => { root.mesh-action("calibrate", root.mesh-name-input); }
+                        }
+                    }
+                    HorizontalLayout {
+                        spacing: 6px;
+                        ModernButton { horizontal-stretch: 1; label: "Save Profile"; variant: "tinted"; tint: Theme.positive; enabled: !root.is-printing && root.has-mesh; pad-y: 6px; font-sz: 11px; clicked => { root.mesh-action("save", root.mesh-name-input != "" ? root.mesh-name-input : "default"); } }
+                        ModernButton { horizontal-stretch: 1; label: "Clear"; variant: "secondary"; enabled: !root.is-printing && root.has-mesh; pad-y: 6px; font-sz: 11px; clicked => { root.send-gcode("BED_MESH_CLEAR"); } }
+                        ModernButton { horizontal-stretch: 1; label: "Save Config"; variant: "secondary"; enabled: !root.is-printing; pad-y: 6px; font-sz: 11px; clicked => { root.request-save-config(); } }
+                    }
+                    if has-z-tilt || has-qgl: HorizontalLayout {
+                        spacing: 6px;
+                        if has-z-tilt: ModernButton { horizontal-stretch: 1; label: z-tilt-applied ? "Z-Tilt ✓" : "Z-Tilt Adjust"; variant: "tinted"; tint: z-tilt-applied ? Theme.positive : Theme.accent; enabled: !root.is-printing; pad-y: 6px; font-sz: 11px; clicked => { root.send-gcode("Z_TILT_ADJUST"); } }
+                        if has-qgl: ModernButton { horizontal-stretch: 1; label: qgl-applied ? "QGL ✓" : "Quad Gantry Level"; variant: "tinted"; tint: qgl-applied ? Theme.positive : Theme.accent; enabled: !root.is-printing; pad-y: 6px; font-sz: 11px; clicked => { root.send-gcode("QUAD_GANTRY_LEVEL"); } }
+                    }
+                }
+
+                // Actionable Bed Diagnostics Row (Desktop 4-col / Phone 2x2)
+                if has-mesh && !root.is-compact: HorizontalLayout {
                     spacing: 8px;
                     MeshDiagTile {
                         label: "MEAN · STD DEV";
@@ -675,11 +799,24 @@ export component CalibrationPageView inherits ScrollView {
                         accent: Theme.extruder;
                     }
                 }
+                if has-mesh && root.is-compact: VerticalLayout {
+                    spacing: 6px;
+                    HorizontalLayout {
+                        spacing: 6px;
+                        MeshDiagTile { label: "MEAN · STD DEV"; value: mesh-mean-str; sub: mesh-stddev-str; accent: Theme.text; }
+                        MeshDiagTile { label: "X-TILT"; value: mesh-tilt-x-str; sub: mesh-tilt-x-hint; accent: mesh-tilt-x-warn ? Theme.warning : Theme.positive; }
+                    }
+                    HorizontalLayout {
+                        spacing: 6px;
+                        MeshDiagTile { label: "Y-TILT"; value: mesh-tilt-y-str; sub: mesh-tilt-y-hint; accent: mesh-tilt-y-warn ? Theme.warning : Theme.positive; }
+                        MeshDiagTile { label: "PEAK / VALLEY"; value: mesh-peak-str; sub: mesh-valley-str; accent: Theme.extruder; }
+                    }
+                }
             }
         }
 
-        // 2. Bottom Row: Visual Screws Tilt Helper + Exclude Object
-        HorizontalLayout {
+        // 2. Bottom Row: Visual Screws Tilt Helper + Exclude Object (Desktop side-by-side)
+        if !root.is-compact: HorizontalLayout {
             spacing: 14px;
 
             // Visual Screws Tilt Helper (shown when [screws_tilt_adjust] is configured)
@@ -756,7 +893,7 @@ export component CalibrationPageView inherits ScrollView {
                                     alignment: center;
                                     spacing: 2px;
                                     Text {
-                                        text: sc.is-base ? "● BASE" : (sc.direction == "CW" ? "↻ CW" : "↺ CCW");
+                                        text: sc.is-base ? "● BASE" : (sc.direction == "CW" ? "CW" : "CCW");
                                         font-size: 13px;
                                         font-weight: 800;
                                         color: sc.is-base ? Theme.positive : (sc.direction == "CW" ? Theme.accent : Theme.warning);
@@ -796,7 +933,7 @@ export component CalibrationPageView inherits ScrollView {
                                 height: 22px;
                                 label: sc.is-base ? "BASE"
                                     : sc.in-tolerance ? ("✓ OK (" + sc.amount + ")")
-                                    : ((sc.direction == "CW" ? "↻ CW " : "↺ CCW ") + sc.amount);
+                                    : ((sc.direction == "CW" ? "CW " : "CCW ") + sc.amount);
                                 tint: (sc.is-base || sc.in-tolerance) ? Theme.positive
                                     : (sc.direction == "CW" ? Theme.accent : Theme.warning);
                                 y: (parent.height - self.height) / 2;
@@ -946,8 +1083,88 @@ export component CalibrationPageView inherits ScrollView {
                 }
             }
         }
+
+        // 2B. Mobile Stacked Screws Tilt + Exclude Object (< 680px)
+        if root.is-compact && has-screws-tilt: SurfaceCard {
+            VerticalLayout {
+                padding: 12px;
+                spacing: 8px;
+                HorizontalLayout {
+                    spacing: 6px;
+                    SectionTitle { text: "SCREWS TILT"; vertical-alignment: center; }
+                    if !screws-tilt-error && screws-tilt.length > 0: StatusPill {
+                        horizontal-stretch: 0; height: 20px;
+                        label: screws-tilt-leveled ? "✓ LEVEL" : "ADJUST";
+                        tint: screws-tilt-leveled ? Theme.positive : Theme.warning;
+                        y: (parent.height - self.height) / 2;
+                    }
+                    Rectangle { horizontal-stretch: 1; }
+                    ModernButton {
+                        horizontal-stretch: 0;
+                        label: screws-tilt.length > 0 ? "Re-Check" : "Run";
+                        variant: (screws-tilt.length > 0 && !screws-tilt-leveled) ? "primary" : "tinted";
+                        tint: Theme.accent;
+                        enabled: !root.is-printing;
+                        pad-x: 10px; pad-y: 5px; font-sz: 11px;
+                        clicked => { root.run-screws-tilt(); }
+                    }
+                }
+                if screws-tilt.length == 0: Text {
+                    text: "Run SCREWS_TILT_CALCULATE to measure bed screw adjustments.";
+                    font-size: 11.5px; color: Theme.text-muted; wrap: word-wrap;
+                }
+                for sc in screws-tilt: Rectangle {
+                    height: 38px; border-radius: 9px;
+                    background: Theme.card-elevated;
+                    border-width: 1px;
+                    border-color: (sc.is-base || sc.in-tolerance) ? Theme.positive.with-alpha(0.38) : Theme.border;
+                    HorizontalLayout {
+                        padding-left: 10px; padding-right: 10px; alignment: space-between;
+                        Text { text: sc.name; font-size: 12px; font-weight: 600; color: Theme.text; vertical-alignment: center; }
+                        StatusPill {
+                            height: 20px;
+                            label: sc.is-base ? "BASE"
+                                : sc.in-tolerance ? ("✓ OK (" + sc.amount + ")")
+                                : ((sc.direction == "CW" ? "CW " : "CCW ") + sc.amount);
+                            tint: (sc.is-base || sc.in-tolerance) ? Theme.positive : (sc.direction == "CW" ? Theme.accent : Theme.warning);
+                            y: (parent.height - self.height) / 2;
+                        }
+                    }
+                }
+            }
+        }
+        if root.is-compact && exclude-objects.length > 0: SurfaceCard {
+            VerticalLayout {
+                padding: 12px;
+                spacing: 8px;
+                HorizontalLayout {
+                    alignment: space-between;
+                    SectionTitle { text: "EXCLUDE OBJECT"; vertical-alignment: center; }
+                    StatusPill { label: exclude-objects.length + " OBJECTS"; tint: Theme.accent; }
+                }
+                for obj in exclude-objects: Rectangle {
+                    height: 36px; border-radius: 9px; background: Theme.card-elevated;
+                    HorizontalLayout {
+                        padding-left: 10px; padding-right: 8px; spacing: 8px;
+                        Text {
+                            text: obj.name; font-size: 12px; font-weight: obj.current ? 700 : 500;
+                            color: obj.excluded ? Theme.text-dim : (obj.current ? Theme.accent : Theme.text);
+                            vertical-alignment: center; horizontal-stretch: 1; overflow: elide;
+                        }
+                        if obj.excluded: StatusPill { height: 20px; label: "EXCLUDED"; tint: Theme.danger; y: (parent.height - self.height) / 2; }
+                        if !obj.excluded: ModernButton {
+                            height: 24px; label: "Exclude"; variant: "danger"; pad-x: 9px; pad-y: 0px; font-sz: 11px;
+                            y: (parent.height - self.height) / 2;
+                            clicked => { root.request-exclude-object(obj.name); }
+                        }
+                    }
+                }
+            }
+        }
         // 3. Guided Interactive Probe & Tap Calibration Studio
         if probe-present: ProbeCalibrationStudio {
+            max-width: root.visible-width - (root.is-compact ? 20px : 32px);
+            clip: true;
             probe-label: root.probe-label;
             probe-kind: root.probe-kind;
             probe-chip-name: root.probe-chip-name;
@@ -1045,7 +1262,7 @@ export component CalibrationPageView inherits ScrollView {
         }
 
         // 5. Shake&Tune / Stock Klipper Input Shaper (when installed)
-        if has-shaketune || has-resonance-tester: SurfaceCard {
+        if (has-shaketune || has-resonance-tester) && !root.is-compact: SurfaceCard {
             HorizontalLayout {
                 padding: 14px;
                 spacing: 8px;
@@ -1059,6 +1276,28 @@ export component CalibrationPageView inherits ScrollView {
                 if !has-shaketune && has-resonance-tester: ModernButton { label: "Shaper Calibrate"; variant: "primary"; enabled: !root.is-printing; pad-y: 6px; clicked => { root.send-gcode("SHAPER_CALIBRATE"); } }
                 if !has-shaketune && has-resonance-tester: ModernButton { label: "Test X"; variant: "secondary"; enabled: !root.is-printing; pad-y: 6px; clicked => { root.send-gcode("TEST_RESONANCES AXIS=X"); } }
                 if !has-shaketune && has-resonance-tester: ModernButton { label: "Test Y"; variant: "secondary"; enabled: !root.is-printing; pad-y: 6px; clicked => { root.send-gcode("TEST_RESONANCES AXIS=Y"); } }
+            }
+        }
+        if (has-shaketune || has-resonance-tester) && root.is-compact: SurfaceCard {
+            VerticalLayout {
+                padding: 12px;
+                spacing: 8px;
+                SectionTitle { text: has-shaketune ? "SHAKE&TUNE · INPUT SHAPER" : "KLIPPER INPUT SHAPER"; }
+                if has-shaketune: HorizontalLayout {
+                    spacing: 6px;
+                    ModernButton { horizontal-stretch: 1; label: "Axes Shaper"; variant: "secondary"; enabled: !root.is-printing; pad-y: 6px; font-sz: 11px; clicked => { root.send-gcode("AXES_SHAPER_CALIBRATION"); } }
+                    ModernButton { horizontal-stretch: 1; label: "Compare Belts"; variant: "secondary"; enabled: !root.is-printing; pad-y: 6px; font-sz: 11px; clicked => { root.send-gcode("COMPARE_BELTS_RESPONSES"); } }
+                }
+                if has-shaketune: HorizontalLayout {
+                    spacing: 6px;
+                    ModernButton { horizontal-stretch: 1; label: "Vibrations"; variant: "secondary"; enabled: !root.is-printing; pad-y: 6px; font-sz: 11px; clicked => { root.send-gcode("CREATE_VIBRATIONS_PROFILE"); } }
+                    ModernButton { horizontal-stretch: 1; label: "Latest Plot"; variant: "tinted"; tint: Theme.accent; pad-y: 6px; font-sz: 11px; clicked => { root.open-latest-shaketune(); } }
+                }
+                if !has-shaketune && has-resonance-tester: HorizontalLayout {
+                    spacing: 6px;
+                    ModernButton { horizontal-stretch: 1; label: "Shaper Calibrate"; variant: "primary"; enabled: !root.is-printing; pad-y: 6px; font-sz: 11px; clicked => { root.send-gcode("SHAPER_CALIBRATE"); } }
+                    ModernButton { horizontal-stretch: 1; label: "Measure Noise"; variant: "secondary"; enabled: !root.is-printing; pad-y: 6px; font-sz: 11px; clicked => { root.send-gcode("MEASURE_AXES_NOISE"); } }
+                }
             }
         }
     }

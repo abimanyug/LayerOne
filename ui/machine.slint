@@ -103,6 +103,8 @@ export component MachinePageView inherits Rectangle {
     callback save-config-file(bool);
     callback open-config-warning(string);
 
+    property <bool> is-compact: root.width < 680px;
+
     background: transparent;
 
     VerticalLayout {
@@ -185,11 +187,12 @@ export component MachinePageView inherits Rectangle {
             save-file(r) => { root.save-config-file(r); }
         }
 
-        if sub-tab == 0: ScrollView {
+        if sub-tab == 0: machine-scroll := ScrollView {
             vertical-stretch: 1;
             VerticalLayout {
-                padding-left: 16px;
-                padding-right: 16px;
+                width: machine-scroll.visible-width;
+                padding-left: root.is-compact ? 10px : 16px;
+                padding-right: root.is-compact ? 10px : 16px;
                 padding-bottom: 16px;
                 spacing: 14px;
                 alignment: start;
@@ -307,10 +310,10 @@ export component MachinePageView inherits Rectangle {
         // 0b. On-Demand MCU Health Strip (auto-hidden if empty)
         if mcu-health.length > 0: SurfaceCard {
             VerticalLayout {
-                padding: 14px;
+                padding: root.is-compact ? 12px : 14px;
                 spacing: 8px;
                 SectionTitle { text: "MCU HEALTH (" + mcu-health.length + ")"; }
-                HorizontalLayout {
+                if !root.is-compact: HorizontalLayout {
                     spacing: 10px;
                     for m in mcu-health: Well {
                         horizontal-stretch: 1;
@@ -335,6 +338,30 @@ export component MachinePageView inherits Rectangle {
                             }
                             HorizontalLayout {
                                 spacing: 10px;
+                                Text { text: m.retransmit-str; font-size: 10.5px; font-family: "monospace"; color: m.tier > 0 ? Theme.warning : Theme.text-muted; }
+                                if m.version != "": Text { text: m.version; font-size: 10px; font-family: "monospace"; color: Theme.text-dim; horizontal-stretch: 1; overflow: elide; }
+                            }
+                        }
+                    }
+                }
+                if root.is-compact: VerticalLayout {
+                    spacing: 6px;
+                    for m in mcu-health: Well {
+                        VerticalLayout {
+                            padding: 9px;
+                            spacing: 4px;
+                            HorizontalLayout {
+                                spacing: 8px;
+                                Text { text: m.name; font-size: 12px; font-weight: 700; color: Theme.text; vertical-alignment: center; horizontal-stretch: 1; overflow: elide; }
+                                StatusPill {
+                                    horizontal-stretch: 0; height: 20px;
+                                    label: m.awake-str;
+                                    tint: m.tier == 0 ? Theme.positive : (m.tier == 1 ? Theme.warning : Theme.danger);
+                                    y: (parent.height - self.height) / 2;
+                                }
+                            }
+                            HorizontalLayout {
+                                spacing: 8px;
                                 Text { text: m.retransmit-str; font-size: 10.5px; font-family: "monospace"; color: m.tier > 0 ? Theme.warning : Theme.text-muted; }
                                 if m.version != "": Text { text: m.version; font-size: 10px; font-family: "monospace"; color: Theme.text-dim; horizontal-stretch: 1; overflow: elide; }
                             }
@@ -390,8 +417,8 @@ export component MachinePageView inherits Rectangle {
             }
         }
 
-        // 1. Host Health & Services + Update Manager
-        HorizontalLayout {
+        // 1. Host Health & Services + Update Manager (Desktop 2-col / Phone stacked)
+        if !root.is-compact: HorizontalLayout {
             spacing: 14px;
 
             // Host Telemetry & Services
@@ -404,27 +431,31 @@ export component MachinePageView inherits Rectangle {
                     spacing: 10px;
 
                     HorizontalLayout {
+                        vertical-stretch: 0;
                         alignment: space-between;
                         SectionTitle { text: "HOST HEALTH & SERVICES"; vertical-alignment: center; }
                         HorizontalLayout {
                             spacing: 6px;
-                            ModernButton { label: "Save klippy.log"; variant: "secondary"; enabled: root.connected; pad-y: 4px; font-sz: 11px; clicked => { root.save-klippy-log(); } }
-                            ModernButton { label: "Refresh"; variant: "secondary"; pad-y: 4px; font-sz: 11px; clicked => { root.refresh-machine(); } }
+                            ModernButton { horizontal-stretch: 0; height: 28px; label: "Save klippy.log"; variant: "secondary"; enabled: root.connected; pad-y: 0px; font-sz: 11px; y: (parent.height - self.height) / 2; clicked => { root.save-klippy-log(); } }
+                            ModernButton { horizontal-stretch: 0; height: 28px; label: "Refresh"; variant: "secondary"; pad-y: 0px; font-sz: 11px; y: (parent.height - self.height) / 2; clicked => { root.refresh-machine(); } }
                         }
                     }
 
                     HorizontalLayout {
-                        spacing: 12px;
+                        vertical-stretch: 0;
+                        height: 68px;
+                        spacing: 10px;
                         Well {
                             horizontal-stretch: 1;
                             min-width: 0px;
                             preferred-width: 0px;
                             VerticalLayout {
-                                padding: 10px;
-                                spacing: 5px;
+                                padding: 9px;
+                                spacing: 4px;
+                                alignment: center;
                                 HorizontalLayout {
                                     alignment: space-between;
-                                    Text { text: "CPU"; font-size: 11px; color: Theme.text-muted; }
+                                    Text { text: "CPU"; font-size: 10.5px; color: Theme.text-muted; }
                                     Text { text: cpu-str; font-size: 12px; font-weight: 700; font-family: "monospace"; color: Theme.accent; }
                                 }
                                 ModernProgress { value: root.cpu-pct / 100.0; fill-color: Theme.accent; }
@@ -435,34 +466,32 @@ export component MachinePageView inherits Rectangle {
                             min-width: 0px;
                             preferred-width: 0px;
                             VerticalLayout {
-                                padding: 10px;
-                                spacing: 5px;
-                                HorizontalLayout {
-                                    alignment: space-between;
-                                    Text { text: "Memory"; font-size: 11px; color: Theme.text-muted; }
-                                    Text { text: mem-str; font-size: 11.5px; font-weight: 700; font-family: "monospace"; color: Theme.positive; }
-                                }
+                                padding: 9px;
+                                spacing: 3px;
+                                alignment: center;
+                                Text { text: "Memory"; font-size: 10.5px; color: Theme.text-muted; }
+                                Text { text: mem-str; font-size: 11px; font-weight: 700; font-family: "monospace"; color: Theme.positive; overflow: elide; }
                                 ModernProgress { value: root.mem-frac; fill-color: Theme.positive; }
                             }
                         }
                         Well {
-                            width: 96px;
+                            width: 88px;
                             VerticalLayout {
-                                padding: 10px;
+                                padding: 9px;
                                 alignment: center;
                                 spacing: 2px;
-                                Text { text: "Host Temp"; font-size: 10.5px; color: Theme.text-muted; horizontal-alignment: center; }
-                                Text { text: host-temp-str; font-size: 14px; font-weight: 700; font-family: "monospace"; color: Theme.text; horizontal-alignment: center; }
+                                Text { text: "Host Temp"; font-size: 10px; color: Theme.text-muted; horizontal-alignment: center; }
+                                Text { text: host-temp-str; font-size: 13.5px; font-weight: 700; font-family: "monospace"; color: Theme.text; horizontal-alignment: center; }
                             }
                         }
                     }
 
-                    SectionTitle { text: "SERVICES"; }
+                    SectionTitle { text: "SERVICES (CLICK TO RESTART)"; }
                     HorizontalLayout {
                         spacing: 7px;
                         for svc in available-services: ModernButton {
                             horizontal-stretch: 1;
-                            label: "↻ " + svc;
+                            label: svc;
                             variant: "secondary";
                             enabled: !root.is-printing;
                             pad-y: 6px;
@@ -555,13 +584,126 @@ export component MachinePageView inherits Rectangle {
             }
         }
 
+        // 1B. Phone Stacked Host Health & Services + Update Manager
+        if root.is-compact: VerticalLayout {
+            spacing: 12px;
+
+            SurfaceCard {
+                VerticalLayout {
+                    padding: 12px;
+                    spacing: 10px;
+
+                    HorizontalLayout {
+                        spacing: 6px;
+                        SectionTitle { text: "HOST HEALTH"; vertical-alignment: center; }
+                        Rectangle { horizontal-stretch: 1; }
+                        ModernButton { horizontal-stretch: 0; height: 28px; label: "Refresh"; variant: "secondary"; pad-x: 10px; pad-y: 0px; font-sz: 11px; y: (parent.height - self.height) / 2; clicked => { root.refresh-machine(); } }
+                    }
+
+                    HorizontalLayout {
+                        spacing: 8px;
+                        Well {
+                            horizontal-stretch: 1; min-width: 0px; preferred-width: 0px;
+                            VerticalLayout {
+                                padding: 9px; spacing: 4px;
+                                Text { text: "CPU"; font-size: 10.5px; color: Theme.text-muted; }
+                                Text { text: cpu-str; font-size: 13px; font-weight: 700; font-family: "monospace"; color: Theme.accent; }
+                                ModernProgress { value: root.cpu-pct / 100.0; fill-color: Theme.accent; }
+                            }
+                        }
+                        Well {
+                            horizontal-stretch: 1; min-width: 0px; preferred-width: 0px;
+                            VerticalLayout {
+                                padding: 9px; spacing: 4px;
+                                Text { text: "Host Temp"; font-size: 10.5px; color: Theme.text-muted; }
+                                Text { text: host-temp-str; font-size: 13px; font-weight: 700; font-family: "monospace"; color: Theme.text; }
+                            }
+                        }
+                    }
+                    Well {
+                        VerticalLayout {
+                            padding: 9px; spacing: 4px;
+                            HorizontalLayout {
+                                alignment: space-between;
+                                Text { text: "Memory"; font-size: 10.5px; color: Theme.text-muted; }
+                                Text { text: mem-str; font-size: 11.5px; font-weight: 700; font-family: "monospace"; color: Theme.positive; }
+                            }
+                            ModernProgress { value: root.mem-frac; fill-color: Theme.positive; }
+                        }
+                    }
+
+                    SectionTitle { text: "RESTART SERVICE"; }
+                    VerticalLayout {
+                        spacing: 6px;
+                        for svc in available-services: ModernButton {
+                            label: "Restart " + svc;
+                            variant: "secondary";
+                            enabled: !root.is-printing;
+                            pad-y: 6px;
+                            font-sz: 11.5px;
+                            clicked => { root.restart-service(svc); }
+                        }
+                    }
+
+                    HorizontalLayout {
+                        spacing: 6px;
+                        ModernButton { horizontal-stretch: 1; label: "Reboot Host"; variant: "danger"; enabled: !root.is-printing; pad-y: 6px; font-sz: 11.5px; clicked => { root.request-reboot(); } }
+                        ModernButton { horizontal-stretch: 1; label: "Shutdown Host"; variant: "danger"; enabled: !root.is-printing; pad-y: 6px; font-sz: 11.5px; clicked => { root.request-shutdown(); } }
+                    }
+                }
+            }
+
+            SurfaceCard {
+                VerticalLayout {
+                    padding: 12px;
+                    spacing: 9px;
+                    HorizontalLayout {
+                        alignment: space-between;
+                        SectionTitle { text: "UPDATE MANAGER"; vertical-alignment: center; }
+                        ModernButton {
+                            horizontal-stretch: 0; height: 28px;
+                            label: "Update All"; variant: "primary"; enabled: !root.is-printing;
+                            pad-x: 11px; pad-y: 0px; font-sz: 11px;
+                            y: (parent.height - self.height) / 2;
+                            clicked => { root.trigger-update("all"); }
+                        }
+                    }
+                    if updates.length == 0: Well {
+                        height: 64px;
+                        VerticalLayout {
+                            alignment: center;
+                            Text { text: "No update manager data available."; font-size: 11.5px; color: Theme.text-muted; horizontal-alignment: center; }
+                        }
+                    }
+                    for u in updates: Rectangle {
+                        height: 40px; border-radius: 9px; background: Theme.card-elevated;
+                        HorizontalLayout {
+                            padding-left: 10px; padding-right: 8px; spacing: 8px;
+                            VerticalLayout {
+                                horizontal-stretch: 1; min-width: 0px; alignment: center; spacing: 1px;
+                                Text { text: u.name; font-size: 12px; font-weight: 600; color: Theme.text; overflow: elide; }
+                                Text { text: u.current + (u.needs-update ? (" → " + u.remote) : ""); font-size: 10px; font-family: "monospace"; color: u.needs-update ? Theme.warning : Theme.text-muted; overflow: elide; }
+                            }
+                            if !u.needs-update: StatusPill { horizontal-stretch: 0; height: 20px; label: "OK"; tint: Theme.positive; y: (parent.height - self.height) / 2; }
+                            if u.needs-update: ModernButton {
+                                horizontal-stretch: 0; height: 24px; label: "Update"; variant: "tinted"; tint: Theme.warning;
+                                enabled: !root.is-printing; pad-x: 9px; pad-y: 0px; font-sz: 10.5px;
+                                y: (parent.height - self.height) / 2;
+                                clicked => { root.trigger-update(u.name); }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
         // 2. Print History & Visual Analytics
         SurfaceCard {
             VerticalLayout {
-                padding: 16px;
+                padding: root.is-compact ? 12px : 16px;
                 spacing: 12px;
 
-                HorizontalLayout {
+                if !root.is-compact: HorizontalLayout {
                     spacing: 8px;
                     SectionTitle { text: "PRINT HISTORY & ANALYTICS"; vertical-alignment: center; }
                     StatusPill { horizontal-stretch: 0; label: total-jobs-str + " JOBS"; tint: Theme.accent; }
@@ -593,9 +735,37 @@ export component MachinePageView inherits Rectangle {
                         clicked => { root.export-history-csv(); }
                     }
                 }
+                if root.is-compact: VerticalLayout {
+                    spacing: 8px;
+                    HorizontalLayout {
+                        spacing: 6px;
+                        SectionTitle { text: "PRINT HISTORY"; vertical-alignment: center; }
+                        StatusPill { horizontal-stretch: 0; label: total-jobs-str + " JOBS"; tint: Theme.accent; }
+                        StatusPill { horizontal-stretch: 0; label: success-rate-str + " OK"; tint: Theme.positive; }
+                        Rectangle { horizontal-stretch: 1; }
+                    }
+                    HorizontalLayout {
+                        spacing: 6px;
+                        SegmentedTrack {
+                            horizontal-stretch: 0; height: 28px;
+                            HorizontalLayout {
+                                padding: 2px; spacing: 2px;
+                                SegBtn { label: "All"; active: root.history-filter-mode == 0; pad-x: 6px; pad-y: 2px; font-sz: 10px; clicked => { root.history-filter-mode = 0; root.history-filter-changed(0); } }
+                                SegBtn { label: "OK"; active: root.history-filter-mode == 1; pad-x: 6px; pad-y: 2px; font-sz: 10px; clicked => { root.history-filter-mode = 1; root.history-filter-changed(1); } }
+                                SegBtn { label: "Can"; active: root.history-filter-mode == 2; pad-x: 6px; pad-y: 2px; font-sz: 10px; clicked => { root.history-filter-mode = 2; root.history-filter-changed(2); } }
+                                SegBtn { label: "Err"; active: root.history-filter-mode == 3; pad-x: 6px; pad-y: 2px; font-sz: 10px; clicked => { root.history-filter-mode = 3; root.history-filter-changed(3); } }
+                            }
+                        }
+                        ModernInput {
+                            horizontal-stretch: 1; height: 28px;
+                            text <=> root.history-search; placeholder: "Filter…"; font-sz: 11px;
+                            edited(q) => { root.history-search-changed(q); }
+                        }
+                    }
+                }
 
-                // 4 KPI Summary Tiles
-                if history-jobs.length > 0: HorizontalLayout {
+                // 4 KPI Summary Tiles (Desktop 4-col / Phone 2x2)
+                if history-jobs.length > 0 && !root.is-compact: HorizontalLayout {
                     spacing: 10px;
                     for kpi in [
                         { label: "SUCCESS RATE", val: root.success-rate-str, sub: root.hist-completed-cnt + " ok · " + root.hist-cancelled-cnt + " cancel · " + root.hist-error-cnt + " err", c: Theme.positive },
@@ -622,8 +792,35 @@ export component MachinePageView inherits Rectangle {
                     }
                 }
 
+                // 4 KPI Summary Tiles (Phone 2x2)
+                if history-jobs.length > 0 && root.is-compact: VerticalLayout {
+                    spacing: 6px;
+                    for row in [
+                        [
+                            { label: "SUCCESS RATE", val: root.success-rate-str, sub: root.hist-completed-cnt + " ok · " + root.hist-cancelled-cnt + " can", c: Theme.positive },
+                            { label: "PRINT TIME", val: root.total-hours-str, sub: "Avg " + root.hist-avg-time-str, c: Theme.accent },
+                        ],
+                        [
+                            { label: "FILAMENT USED", val: root.total-filament-str, sub: root.hist-filament-kg-str, c: Theme.bed },
+                            { label: "LONGEST", val: root.hist-longest-str, sub: root.history-jobs.length + " jobs", c: Theme.extruder },
+                        ],
+                    ]: HorizontalLayout {
+                        spacing: 6px;
+                        for kpi in row: Rectangle {
+                            horizontal-stretch: 1; min-width: 0px; preferred-width: 0px; height: 56px;
+                            border-radius: 10px; background: Theme.card-elevated; border-width: 1px; border-color: Theme.border;
+                            VerticalLayout {
+                                padding-left: 10px; padding-right: 10px; alignment: center; spacing: 2px;
+                                Text { text: kpi.label; font-size: 9px; font-weight: 700; color: Theme.text-muted; overflow: elide; }
+                                Text { text: kpi.val; font-size: 14.5px; font-weight: 800; font-family: "monospace"; color: kpi.c; overflow: elide; }
+                                if kpi.sub != "": Text { text: kpi.sub; font-size: 9.5px; color: Theme.text-dim; overflow: elide; }
+                            }
+                        }
+                    }
+                }
+
                 // 2-Column Visual Charts: Outcome Breakdown + Recent Print Durations Bar Chart
-                if history-jobs.length > 0: HorizontalLayout {
+                if history-jobs.length > 0 && !root.is-compact: HorizontalLayout {
                     spacing: 12px;
 
                     // Left: Outcome Breakdown Stacked Bar + Legend
@@ -744,6 +941,58 @@ export component MachinePageView inherits Rectangle {
                     }
                 }
 
+                // Phone Stacked Visual Charts: Outcome Breakdown + Recent Print Durations
+                if history-jobs.length > 0 && root.is-compact: VerticalLayout {
+                    spacing: 10px;
+                    Well {
+                        VerticalLayout {
+                            padding: 10px;
+                            spacing: 8px;
+                            Text { text: "OUTCOME BREAKDOWN"; font-size: 9.5px; font-weight: 700; letter-spacing: 0.6px; color: Theme.text-muted; }
+                            Rectangle {
+                                height: 14px; border-radius: 7px; background: Theme.card-elevated; clip: true;
+                                Rectangle { x: 0px; y: 0px; width: parent.width * root.hist-completed-frac; height: parent.height; background: Theme.positive; }
+                                Rectangle { x: parent.width * root.hist-completed-frac; y: 0px; width: parent.width * root.hist-cancelled-frac; height: parent.height; background: Theme.warning; }
+                                Rectangle { x: parent.width * (root.hist-completed-frac + root.hist-cancelled-frac); y: 0px; width: parent.width * root.hist-error-frac; height: parent.height; background: Theme.danger; }
+                            }
+                            HorizontalLayout {
+                                spacing: 10px;
+                                for row in [
+                                    { label: "OK", cnt: root.hist-completed-cnt, pct: Math.round(root.hist-completed-frac * 100), c: Theme.positive },
+                                    { label: "Can", cnt: root.hist-cancelled-cnt, pct: Math.round(root.hist-cancelled-frac * 100), c: Theme.warning },
+                                    { label: "Err", cnt: root.hist-error-cnt, pct: Math.round(root.hist-error-frac * 100), c: Theme.danger },
+                                ]: HorizontalLayout {
+                                    horizontal-stretch: 1; spacing: 4px;
+                                    Rectangle { width: 7px; height: 7px; border-radius: 4px; y: (parent.height - self.height) / 2; background: row.c; }
+                                    Text { text: row.label + " " + row.pct + "%"; font-size: 10.5px; font-weight: 700; font-family: "monospace"; color: row.c; vertical-alignment: center; }
+                                }
+                            }
+                        }
+                    }
+                    Well {
+                        height: 112px;
+                        VerticalLayout {
+                            padding: 10px;
+                            spacing: 5px;
+                            Text { text: "RECENT PRINT DURATIONS"; font-size: 9.5px; font-weight: 700; letter-spacing: 0.6px; color: Theme.text-muted; }
+                            HorizontalLayout {
+                                vertical-stretch: 1;
+                                spacing: 4px;
+                                for bar in hist-bars: VerticalLayout {
+                                    horizontal-stretch: 1; min-width: 0px; preferred-width: 0px;
+                                    alignment: end; spacing: 2px;
+                                    Rectangle {
+                                        height: max(5px, 48px * bar.norm-h);
+                                        border-radius: 3px;
+                                        background: bar.status == 0 ? Theme.positive : (bar.status == 1 ? Theme.warning : Theme.danger);
+                                    }
+                                    Text { text: bar.label; font-size: 8px; color: Theme.text-dim; horizontal-alignment: center; overflow: elide; }
+                                }
+                            }
+                        }
+                    }
+                }
+
                 if history-jobs.length == 0: Well {
                     height: 90px;
                     VerticalLayout {
@@ -752,43 +1001,82 @@ export component MachinePageView inherits Rectangle {
                     }
                 }
 
-                for job in history-jobs: Rectangle {
-                    height: 44px;
-                    border-radius: 10px;
-                    background: Theme.card-elevated;
-                    HorizontalLayout {
-                        padding-left: 12px;
-                        padding-right: 10px;
-                        spacing: 10px;
-                        VerticalLayout {
-                            horizontal-stretch: 1;
-                            min-width: 0px;
-                            alignment: center;
-                            spacing: 2px;
-                            Text { text: job.filename; font-size: 13px; font-weight: 600; color: Theme.text; overflow: elide; }
-                            Text {
-                                text: job.duration-str + "  ·  " + job.filament-str + "  ·  " + job.date-str;
-                                font-size: 11px;
-                                color: Theme.text-muted;
+                if !root.is-compact: VerticalLayout {
+                    spacing: 8px;
+                    for job in history-jobs: Rectangle {
+                        height: 44px;
+                        border-radius: 10px;
+                        background: Theme.card-elevated;
+                        HorizontalLayout {
+                            padding-left: 12px;
+                            padding-right: 10px;
+                            spacing: 10px;
+                            VerticalLayout {
+                                horizontal-stretch: 1;
+                                min-width: 0px;
+                                alignment: center;
+                                spacing: 2px;
+                                Text { text: job.filename; font-size: 13px; font-weight: 600; color: Theme.text; overflow: elide; }
+                                Text {
+                                    text: job.duration-str + "  ·  " + job.filament-str + "  ·  " + job.date-str;
+                                    font-size: 11px;
+                                    color: Theme.text-muted;
+                                }
+                            }
+                            StatusPill {
+                                horizontal-stretch: 0;
+                                height: 22px;
+                                label: job.status;
+                                tint: job.status == "COMPLETED" ? Theme.positive
+                                    : job.status == "CANCELLED" ? Theme.warning
+                                    : Theme.danger;
+                                y: (parent.height - self.height) / 2;
+                            }
+                            ModernButton {
+                                height: 26px;
+                                label: "Reprint";
+                                variant: "secondary";
+                                enabled: root.connected && !root.is-printing;
+                                pad-x: 11px; pad-y: 0px; font-sz: 11.5px;
+                                y: (parent.height - self.height) / 2;
+                                clicked => { root.request-reprint(job.filename); }
                             }
                         }
-                        StatusPill {
-                            horizontal-stretch: 0;
-                            height: 22px;
-                            label: job.status;
-                            tint: job.status == "COMPLETED" ? Theme.positive
-                                : job.status == "CANCELLED" ? Theme.warning
-                                : Theme.danger;
-                            y: (parent.height - self.height) / 2;
-                        }
-                        ModernButton {
-                            height: 26px;
-                            label: "Reprint";
-                            variant: "secondary";
-                            enabled: root.connected && !root.is-printing;
-                            pad-x: 11px; pad-y: 0px; font-sz: 11.5px;
-                            y: (parent.height - self.height) / 2;
-                            clicked => { root.request-reprint(job.filename); }
+                    }
+                }
+                if root.is-compact: VerticalLayout {
+                    spacing: 8px;
+                    for job in history-jobs: Rectangle {
+                        border-radius: 10px;
+                        background: Theme.card-elevated;
+                        VerticalLayout {
+                            padding: 10px;
+                            spacing: 6px;
+                            Text { text: job.filename; font-size: 12.5px; font-weight: 600; color: Theme.text; overflow: elide; }
+                            HorizontalLayout {
+                                spacing: 6px;
+                                Text {
+                                    horizontal-stretch: 1; min-width: 0px;
+                                    text: job.duration-str + " · " + job.filament-str;
+                                    font-size: 10.5px; color: Theme.text-muted; vertical-alignment: center; overflow: elide;
+                                }
+                                StatusPill {
+                                    horizontal-stretch: 0; height: 20px;
+                                    label: job.status;
+                                    tint: job.status == "COMPLETED" ? Theme.positive
+                                        : job.status == "CANCELLED" ? Theme.warning
+                                        : Theme.danger;
+                                    y: (parent.height - self.height) / 2;
+                                }
+                                ModernButton {
+                                    horizontal-stretch: 0; height: 24px;
+                                    label: "Reprint"; variant: "secondary";
+                                    enabled: root.connected && !root.is-printing;
+                                    pad-x: 9px; pad-y: 0px; font-sz: 10.5px;
+                                    y: (parent.height - self.height) / 2;
+                                    clicked => { root.request-reprint(job.filename); }
+                                }
+                            }
                         }
                     }
                 }

@@ -178,12 +178,29 @@ impl Default for AppConfig {
     }
 }
 
+static DATA_DIR_OVERRIDE: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+
+#[cfg_attr(not(target_os = "android"), allow(dead_code))]
+pub fn set_data_dir(dir: PathBuf) {
+    let _ = DATA_DIR_OVERRIDE.set(dir);
+}
+
 impl AppConfig {
     pub fn config_path() -> PathBuf {
-        dirs::config_dir()
-            .unwrap_or_else(|| PathBuf::from("."))
-            .join("layerone")
-            .join("config.json")
+        if let Some(dir) = DATA_DIR_OVERRIDE.get() {
+            return dir.join("config.json");
+        }
+        #[cfg(not(target_os = "android"))]
+        {
+            dirs::config_dir()
+                .unwrap_or_else(|| PathBuf::from("."))
+                .join("layerone")
+                .join("config.json")
+        }
+        #[cfg(target_os = "android")]
+        {
+            PathBuf::from("/data/local/tmp/layerone/config.json")
+        }
     }
 
     pub fn load() -> Self {

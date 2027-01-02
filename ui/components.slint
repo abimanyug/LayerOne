@@ -684,8 +684,14 @@ export component CircularJogDial inherits Rectangle {
             animate background { duration: 100ms; }
             HorizontalLayout {
                 alignment: center;
-                spacing: 2px;
-                Text { text: "◄"; font-size: 10px; color: ta-xm.has-hover ? Theme.accent : Theme.text; vertical-alignment: center; }
+                spacing: 3px;
+                Path {
+                    width: 6px; height: 8px;
+                    y: (parent.height - self.height) / 2;
+                    viewbox-x: 0; viewbox-y: 0; viewbox-width: 6; viewbox-height: 8;
+                    fill: ta-xm.has-hover ? Theme.accent : Theme.text;
+                    commands: "M 6 0 L 0 4 L 6 8 Z";
+                }
                 Text { text: "X-"; font-size: 9.5px; font-weight: 700; color: ta-xm.has-hover ? Theme.accent : Theme.text-muted; vertical-alignment: center; }
             }
             ta-xm := TouchArea { mouse-cursor: pointer; clicked => { root.jog("X", -root.step-size); } }
@@ -698,9 +704,15 @@ export component CircularJogDial inherits Rectangle {
             animate background { duration: 100ms; }
             HorizontalLayout {
                 alignment: center;
-                spacing: 2px;
+                spacing: 3px;
                 Text { text: "X+"; font-size: 9.5px; font-weight: 700; color: ta-xp.has-hover ? Theme.accent : Theme.text-muted; vertical-alignment: center; }
-                Text { text: "►"; font-size: 10px; color: ta-xp.has-hover ? Theme.accent : Theme.text; vertical-alignment: center; }
+                Path {
+                    width: 6px; height: 8px;
+                    y: (parent.height - self.height) / 2;
+                    viewbox-x: 0; viewbox-y: 0; viewbox-width: 6; viewbox-height: 8;
+                    fill: ta-xp.has-hover ? Theme.accent : Theme.text;
+                    commands: "M 0 0 L 6 4 L 0 8 Z";
+                }
             }
             ta-xp := TouchArea { mouse-cursor: pointer; clicked => { root.jog("X", root.step-size); } }
         }
@@ -1413,8 +1425,8 @@ export component ZMicrometerDrum inherits Rectangle {
             }
 
             // Directional legends on left/right edges
-            Text { x: 8px; y: 22px; text: "◀ ↓ Closer"; font-size: 9px; font-weight: 700; color: Theme.warning.with-alpha(0.85); }
-            Text { x: parent.width - self.width - 8px; y: 22px; text: "Higher ↑ ▶"; font-size: 9px; font-weight: 700; color: Theme.accent.with-alpha(0.85); }
+            Text { x: 8px; y: 22px; text: "« Closer"; font-size: 9px; font-weight: 700; color: Theme.warning.with-alpha(0.85); }
+            Text { x: parent.width - self.width - 8px; y: 22px; text: "Higher »"; font-size: 9px; font-weight: 700; color: Theme.accent.with-alpha(0.85); }
 
             // Fixed glowing center hairline indicator
             Rectangle {

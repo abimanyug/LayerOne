@@ -113,6 +113,8 @@ export component CockpitView inherits Rectangle {
     property <bool> cam-loupe-hover: false;
     property <length> cam-loupe-px: 0px;
     property <length> cam-loupe-py: 0px;
+    property <bool> is-narrow: root.width < 960px;
+    property <bool> is-phone: root.width < 640px;
     property <string> cam-tip: "";
     function set-cam-tip(h: bool, msg: string) {
         if h { root.cam-tip = msg; } else if root.cam-tip == msg { root.cam-tip = ""; }
@@ -155,12 +157,6 @@ export component CockpitView inherits Rectangle {
     property <bool> chart-hovering: false;
     property <length> chart-hover-x: 0px;
     in property <int> console-scroll-seq: 0;
-
-    changed console-scroll-seq => {
-        if root.console-auto-scroll {
-            console_scroll.content-y = min(0px, console_scroll.visible-height - console_scroll.content-height);
-        }
-    }
 
     // Callbacks
     callback reconnect();
@@ -356,8 +352,8 @@ export component CockpitView inherits Rectangle {
             }
         }
 
-        // 2. Full-Width Glass Job Progress Ribbon
-        SurfaceCard {
+        // 2. Full-Width Glass Job Progress Ribbon (Desktop 1-row / Mobile 2-row)
+        if !root.is-narrow: SurfaceCard {
             height: 62px;
             HorizontalLayout {
                 padding-left: has-job-thumbnail ? 10px : 16px;
@@ -531,8 +527,372 @@ export component CockpitView inherits Rectangle {
             }
         }
 
-        // 3. Main 2-Column Cockpit Workspace (scrolls vertically only on very short windows with banners open)
-        cockpit_scroll := ScrollView {
+        // 2B. Compact Mobile Job Progress Ribbon (< 960px, 2-row with Pause/Cancel/Print File)
+        if root.is-narrow: SurfaceCard {
+            vertical-stretch: 0;
+            VerticalLayout {
+                padding-left: 10px;
+                padding-right: 10px;
+                padding-top: 8px;
+                padding-bottom: 8px;
+                spacing: 6px;
+
+                HorizontalLayout {
+                    spacing: 8px;
+                    if has-job-thumbnail: Rectangle {
+                        horizontal-stretch: 0;
+                        width: 36px;
+                        height: 36px;
+                        border-radius: 7px;
+                        background: Theme.well;
+                        border-width: 1px;
+                        border-color: Theme.border;
+                        clip: true;
+                        y: (parent.height - self.height) / 2;
+                        Image {
+                            width: parent.width;
+                            height: parent.height;
+                            source: root.job-thumbnail;
+                            image-fit: contain;
+                        }
+                    }
+                    VerticalLayout {
+                        horizontal-stretch: 1;
+                        min-width: 0px;
+                        spacing: 3px;
+                        alignment: center;
+                        HorizontalLayout {
+                            spacing: 6px;
+                            Text {
+                                horizontal-stretch: 1;
+                                min-width: 0px;
+                                text: job-title;
+                                font-size: 12.5px;
+                                font-weight: 700;
+                                color: Theme.text;
+                                vertical-alignment: center;
+                                overflow: elide;
+                            }
+                            StatusPill {
+                                horizontal-stretch: 0;
+                                height: 20px;
+                                label: print-state;
+                                tint: state-color;
+                                show-dot: print-state == "PRINTING";
+                                y: (parent.height - self.height) / 2;
+                            }
+                        }
+                        if print-state == "PRINTING" || print-state == "PAUSED": HorizontalLayout {
+                            spacing: 6px;
+                            Text { text: progress-pct; font-size: 11.5px; font-weight: 700; font-family: "monospace"; color: state-color; vertical-alignment: center; }
+                            Text { text: "·"; font-size: 11px; color: Theme.text-dim; vertical-alignment: center; }
+                            Text { text: layer-str; font-size: 11px; font-family: "monospace"; color: Theme.text-muted; vertical-alignment: center; }
+                            Text { text: "·"; font-size: 11px; color: Theme.text-dim; vertical-alignment: center; }
+                            Text { text: "Rem " + remaining-str; font-size: 11px; font-family: "monospace"; color: Theme.text-muted; vertical-alignment: center; overflow: elide; }
+                            Rectangle { horizontal-stretch: 1; }
+                        }
+                    }
+                }
+
+                ModernProgress {
+                    value: root.progress;
+                    fill-color: state-color;
+                }
+
+                HorizontalLayout {
+                    height: 30px;
+                    spacing: 6px;
+                    if print-state == "PRINTING": ModernButton { horizontal-stretch: 1; height: 30px; label: "Pause"; variant: "secondary"; pad-y: 0px; font-sz: 11.5px; clicked => { root.pause-print(); } }
+                    if print-state == "PRINTING" && exclude-object-count > 1: ModernButton { horizontal-stretch: 1; height: 30px; label: "Exclude (" + exclude-object-count + ")"; variant: "tinted"; tint: Theme.warning; pad-y: 0px; font-sz: 11.5px; clicked => { root.open-exclude-modal(); } }
+                    if print-state == "PRINTING": ModernButton { horizontal-stretch: 1; height: 30px; label: "Cancel"; variant: "danger"; pad-y: 0px; font-sz: 11.5px; clicked => { root.request-cancel-print(); } }
+                    if print-state == "PAUSED" && mmu-locked: ModernButton { horizontal-stretch: 1; height: 30px; label: mmu-busy ? "Unlocking…" : "Unlock MMU"; variant: "danger-solid"; enabled: !root.mmu-busy; pad-y: 0px; font-sz: 11.5px; clicked => { root.send-gcode("MMU_UNLOCK"); } }
+                    if print-state == "PAUSED": ModernButton { horizontal-stretch: 1; height: 30px; label: "Resume"; variant: "primary"; enabled: !root.mmu-busy; pad-y: 0px; font-sz: 11.5px; clicked => { root.resume-print(); } }
+                    if print-state == "PAUSED": ModernButton { horizontal-stretch: 1; height: 30px; label: "Cancel"; variant: "danger"; pad-y: 0px; font-sz: 11.5px; clicked => { root.request-cancel-print(); } }
+                    if print-state != "PRINTING" && print-state != "PAUSED" && root.can-reprint: ModernButton { horizontal-stretch: 1; height: 30px; label: "Reprint"; variant: "tinted"; tint: Theme.accent; enabled: root.connected; pad-y: 0px; font-sz: 11.5px; clicked => { root.reprint-last-job(); } }
+                    if print-state != "PRINTING" && print-state != "PAUSED": ModernButton { horizontal-stretch: 1; height: 30px; label: "Print File"; variant: "primary"; enabled: root.connected; pad-y: 0px; font-sz: 11.5px; clicked => { root.open-page(4); } }
+                }
+            }
+        }
+
+        // 3A. Adaptive Single-Column Mobile / Foldable / Tablet Portrait Workspace (< 960px)
+        if root.is-narrow: mobile_scroll := ScrollView {
+            vertical-stretch: 1;
+            VerticalLayout {
+                width: mobile_scroll.visible-width;
+                spacing: 10px;
+                padding-bottom: 12px;
+
+                // Camera / Bed Stage (top priority on mobile)
+                SurfaceCard {
+                    height: root.is-phone ? 215px : 265px;
+                    clip: true;
+
+                    if !show-gantry && cam-live: Image {
+                        width: parent.width;
+                        height: parent.height;
+                        source: root.cam-image;
+                        image-fit: root.cam-fill ? cover : contain;
+                        TouchArea {
+                            clicked => { root.toggle-cam-fullscreen(); }
+                        }
+                    }
+                    if !show-gantry && !cam-live: VerticalLayout {
+                        width: parent.width; height: parent.height; alignment: center; spacing: 8px;
+                        Text { text: cam-status; font-size: 12px; color: Theme.text-muted; horizontal-alignment: center; }
+                        HorizontalLayout { alignment: center; ModernButton { label: "Retry Stream"; variant: "secondary"; pad-y: 5px; clicked => { root.retry-camera(); } } }
+                    }
+                    if show-gantry && root.has-nozzle-scope: Image {
+                        width: parent.width; height: parent.height;
+                        source: root.nozzle-scope-image;
+                        image-fit: contain;
+                    }
+                    HorizontalLayout {
+                        x: 8px; y: 8px; width: parent.width - 16px; height: 26px; spacing: 5px;
+                        Rectangle {
+                            min-width: 0px; horizontal-stretch: 0; border-radius: 999px;
+                            background: #090c12bb; border-width: 1px; border-color: #ffffff20;
+                            HorizontalLayout {
+                                padding-left: 8px; padding-right: 8px; spacing: 5px;
+                                if !show-gantry && cam-live: Rectangle { width: 7px; height: 7px; border-radius: 4px; y: (parent.height - self.height) / 2; background: Theme.positive; }
+                                Text {
+                                    min-width: 0px;
+                                    text: !show-gantry ? (cam-fps-str != "" ? (webcam-name + " · " + cam-fps-str) : webcam-name) : "NOZZLE SCOPE";
+                                    font-size: 10px; font-weight: 700; font-family: "monospace"; color: #f1f5fb;
+                                    vertical-alignment: center; overflow: elide;
+                                }
+                            }
+                        }
+                        Rectangle { horizontal-stretch: 1; min-width: 0px; }
+                        SegmentedTrack {
+                            horizontal-stretch: 0; height: 26px;
+                            background: Theme.dark-mode ? #090c12cc : #ffffffdd;
+                            HorizontalLayout {
+                                padding: 2px; spacing: 2px;
+                                SegBtn { label: "Cam"; active: !root.show-gantry; pad-x: 8px; pad-y: 2px; font-sz: 10px; clicked => { root.show-gantry = false; root.stage-changed(false); } }
+                                SegBtn { label: "Bed"; active: root.show-gantry; pad-x: 8px; pad-y: 2px; font-sz: 10px; clicked => { root.show-gantry = true; root.stage-changed(true); } }
+                            }
+                        }
+                        if !show-gantry && cam-live: ModernButton {
+                            horizontal-stretch: 0; height: 26px; label: "Full"; variant: "secondary";
+                            pad-x: 8px; pad-y: 0px; font-sz: 10px;
+                            clicked => { root.toggle-cam-fullscreen(); }
+                        }
+                    }
+                }
+
+                // Thermal Cluster (Twin Arc Gauges + Presets + Sparkline)
+                SurfaceCard {
+                    VerticalLayout {
+                        padding: 10px; spacing: 8px;
+                        HorizontalLayout {
+                            spacing: 6px;
+                            SectionTitle { text: "THERMALS"; vertical-alignment: center; }
+                            if root.soak-visible: ModernButton {
+                                horizontal-stretch: 0; height: 22px;
+                                label: root.soak-label; variant: "tinted";
+                                tint: root.soak-ready ? Theme.positive : Theme.warning;
+                                pad-x: 7px; pad-y: 0px; font-sz: 9.5px;
+                                y: (parent.height - self.height) / 2;
+                                clicked => { root.toggle-soak-notify(); }
+                            }
+                            Rectangle { horizontal-stretch: 1; }
+                            ModernButton { horizontal-stretch: 0; label: "Off"; variant: "secondary"; enabled: !root.motion-locked; pad-x: 7px; pad-y: 3px; font-sz: 10px; clicked => { root.cooldown(); } }
+                            ModernButton { horizontal-stretch: 0; label: "PLA"; variant: "secondary"; enabled: !root.jog-locked; pad-x: 7px; pad-y: 3px; font-sz: 10px; clicked => { root.apply-preset(210, 60); } }
+                            ModernButton { horizontal-stretch: 0; label: "PETG"; variant: "secondary"; enabled: !root.jog-locked; pad-x: 7px; pad-y: 3px; font-sz: 10px; clicked => { root.apply-preset(235, 80); } }
+                            ModernButton { horizontal-stretch: 0; label: "ASA"; variant: "secondary"; enabled: !root.jog-locked; pad-x: 7px; pad-y: 3px; font-sz: 10px; clicked => { root.apply-preset(245, 105); } }
+                        }
+                        HorizontalLayout {
+                            spacing: 8px;
+                            ThermalArcGauge {
+                                horizontal-stretch: 1; label: "EXTRUDER";
+                                temp: root.ext-temp; target: root.ext-target; max-temp: root.ext-max-temp;
+                                temp-str: root.ext-temp-str; target-str: root.ext-target-str;
+                                power: root.ext-power; power-str: root.ext-power-str;
+                                tint: Theme.extruder; input-text <=> root.ext-input;
+                                apply-target(v) => { root.apply-ext-target(v); }
+                            }
+                            ThermalArcGauge {
+                                horizontal-stretch: 1; label: "HEATED BED";
+                                temp: root.bed-temp; target: root.bed-target; max-temp: root.bed-max-temp;
+                                temp-str: root.bed-temp-str; target-str: root.bed-target-str;
+                                power: root.bed-power; power-str: root.bed-power-str;
+                                tint: Theme.bed; input-text <=> root.bed-input;
+                                apply-target(v) => { root.apply-bed-target(v); }
+                            }
+                        }
+                    }
+                }
+
+                // Happy Hare Spool Bay (when present)
+                if mmu-present: SurfaceCard {
+                    VerticalLayout {
+                        padding: 10px; spacing: 8px;
+                        HorizontalLayout {
+                            spacing: 6px;
+                            SectionTitle { text: "HAPPY HARE"; vertical-alignment: center; }
+                            StatusPill { horizontal-stretch: 0; height: 20px; label: mmu-tool-badge; tint: mmu-active-color; show-dot: true; dot-color: mmu-swatch-color; y: (parent.height - self.height) / 2; }
+                            Rectangle { horizontal-stretch: 1; }
+                            ModernButton { horizontal-stretch: 0; label: "Load"; variant: "tinted"; tint: Theme.accent; enabled: root.mmu-can-send && root.mmu-filament-pos == 0; pad-x: 8px; pad-y: 4px; font-sz: 10.5px; clicked => { root.send-gcode("MMU_LOAD"); } }
+                            ModernButton { horizontal-stretch: 0; label: "Unload"; variant: "secondary"; enabled: root.mmu-can-send && root.mmu-filament-pos > 0; pad-x: 8px; pad-y: 4px; font-sz: 10.5px; clicked => { root.send-gcode("MMU_UNLOAD"); } }
+                            ModernButton { horizontal-stretch: 0; label: "MMU ›"; variant: "tinted"; pad-x: 8px; pad-y: 4px; font-sz: 10.5px; clicked => { root.open-page(1); } }
+                        }
+                        MmuFilamentPathView { filament-pos: root.mmu-filament-pos; bowden-progress: root.mmu-bowden-progress; active-color: root.mmu-active-color; paused: root.mmu-paused; }
+                        ScrollView {
+                            height: 68px;
+                            HorizontalLayout {
+                                spacing: 7px; alignment: start;
+                                for g in mmu-gates: SpoolCartridge {
+                                    width: 132px; label: g.label; tool-label: g.tool-label; material: g.material;
+                                    badge: g.temp > 0 ? (g.temp + "°") : "";
+                                    sub-label: g.name != "" ? g.name : g.status-label;
+                                    has-color: g.has-color; spool-color: g.color; legible-color: g.legible-color;
+                                    active: g.active; empty: g.status == 0; enabled: root.mmu-can-send;
+                                    clicked => { if root.mmu-can-send { root.send-gcode(g.active ? "MMU_LOAD" : ("MMU_CHANGE_TOOL GATE=" + g.index)); } }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // Motion & Controls Card (Touch-friendly)
+                SurfaceCard {
+                    VerticalLayout {
+                        padding: 12px; spacing: 10px;
+                        HorizontalLayout {
+                            spacing: 8px;
+                            SectionTitle { text: "MOTION & CONTROLS"; vertical-alignment: center; }
+                            Rectangle { horizontal-stretch: 1; }
+                            StatusPill { horizontal-stretch: 0; height: 20px; label: homed-str; tint: is-homed ? Theme.positive : Theme.warning; show-dot: true; y: (parent.height - self.height) / 2; }
+                        }
+                        HorizontalLayout {
+                            alignment: center;
+                            CircularJogDial {
+                                step-size: root.step-size;
+                                homed-xy: root.homed-x && root.homed-y;
+                                homed-z: root.homed-z;
+                                enabled: !root.jog-locked;
+                                home-enabled: !root.motion-locked;
+                                jog(axis, delta) => { root.jog-axis(axis, delta); }
+                                home-xy => { root.home-axes("X Y"); }
+                                home-z => { root.home-axes("Z"); }
+                            }
+                        }
+                        SegmentedTrack {
+                            height: 28px;
+                            HorizontalLayout {
+                                padding: 2px; spacing: 2px;
+                                for s in [0.1, 1.0, 10.0, 50.0, 100.0]: SegBtn {
+                                    horizontal-stretch: 1;
+                                    label: s == 0.1 ? "0.1" : s == 1.0 ? "1" : s == 10.0 ? "10" : s == 50.0 ? "50" : "100";
+                                    active: Math.abs(root.step-size - s) < 0.01;
+                                    pad-x: 4px; pad-y: 3px; font-sz: 10.5px;
+                                    clicked => { root.step-size = s; }
+                                }
+                            }
+                        }
+                        HorizontalLayout {
+                            spacing: 6px;
+                            ModernButton { horizontal-stretch: 1; label: "Home All"; variant: "primary"; enabled: !root.motion-locked; pad-y: 7px; clicked => { root.home-axes(""); } }
+                            ModernButton { horizontal-stretch: 1; label: "Center"; variant: "secondary"; enabled: !root.jog-locked && root.is-homed; pad-y: 7px; clicked => { root.center-bed(); } }
+                            ModernButton { horizontal-stretch: 1; label: "Motors Off"; variant: "secondary"; enabled: !root.motion-locked && (root.steppers-enabled || root.is-homed); pad-y: 7px; clicked => { root.disable-steppers(); } }
+                        }
+                        // Live X / Y / Z Position Strip
+                        Well {
+                            height: 30px;
+                            HorizontalLayout {
+                                padding-left: 10px; padding-right: 10px; spacing: 10px;
+                                Text { horizontal-stretch: 1; text: "X " + pos-x-str; font-size: 11px; font-weight: 700; font-family: "monospace"; color: homed-x ? Theme.text : Theme.text-muted; horizontal-alignment: center; vertical-alignment: center; }
+                                Text { horizontal-stretch: 1; text: "Y " + pos-y-str; font-size: 11px; font-weight: 700; font-family: "monospace"; color: homed-y ? Theme.text : Theme.text-muted; horizontal-alignment: center; vertical-alignment: center; }
+                                Text { horizontal-stretch: 1; text: "Z " + pos-z-str; font-size: 11px; font-weight: 700; font-family: "monospace"; color: homed-z ? Theme.text : Theme.text-muted; horizontal-alignment: center; vertical-alignment: center; }
+                            }
+                        }
+                        // Part Cooling Fan Control
+                        HorizontalLayout {
+                            spacing: 6px;
+                            Text { text: "Part Fan"; font-size: 11px; color: Theme.text-muted; vertical-alignment: center; }
+                            Text { text: Math.round(root.fan-pct) + "%"; font-size: 11px; font-weight: 700; font-family: "monospace"; color: Theme.accent; vertical-alignment: center; width: 34px; }
+                            ModernSlider {
+                                horizontal-stretch: 1;
+                                value <=> root.fan-pct;
+                                minimum: 0; maximum: 100;
+                                tint: Theme.accent;
+                                released(v) => { root.set-fan(v); }
+                            }
+                            ModernButton { horizontal-stretch: 0; label: "0%"; variant: "secondary"; pad-x: 7px; pad-y: 4px; font-sz: 10px; clicked => { root.fan-pct = 0; root.set-fan(0); } }
+                            ModernButton { horizontal-stretch: 0; label: "100%"; variant: "secondary"; pad-x: 7px; pad-y: 4px; font-sz: 10px; clicked => { root.fan-pct = 100; root.set-fan(100); } }
+                        }
+                        HorizontalLayout {
+                            spacing: 6px;
+                            Text { text: "Z-Offset"; font-size: 11px; color: Theme.text-muted; vertical-alignment: center; }
+                            ModernButton {
+                                horizontal-stretch: 0;
+                                label: z-offset-str;
+                                variant: "tinted";
+                                tint: root.z-offset-active ? Theme.warning : Theme.accent;
+                                enabled: root.connected;
+                                pad-x: 10px; pad-y: 5px; font-sz: 11px;
+                                clicked => { root.open-z-micrometer(); }
+                            }
+                            Rectangle { horizontal-stretch: 1; }
+                            ModernButton { horizontal-stretch: 0; label: "-0.01"; variant: "secondary"; enabled: root.connected; pad-x: 8px; pad-y: 5px; font-sz: 11px; clicked => { root.adjust-z-offset(-0.01); } }
+                            ModernButton { horizontal-stretch: 0; label: "+0.01"; variant: "secondary"; enabled: root.connected; pad-x: 8px; pad-y: 5px; font-sz: 11px; clicked => { root.adjust-z-offset(0.01); } }
+                            ModernButton { horizontal-stretch: 0; label: "Apply"; variant: "tinted"; tint: Theme.positive; enabled: root.connected && root.z-offset-active; pad-x: 9px; pad-y: 5px; font-sz: 11px; clicked => { root.save-z-offset(); } }
+                        }
+                    }
+                }
+
+                // Compact Live Console
+                SurfaceCard {
+                    height: 200px;
+                    VerticalLayout {
+                        padding: 10px; spacing: 6px;
+                        HorizontalLayout {
+                            spacing: 6px;
+                            SectionTitle { text: "CONSOLE"; vertical-alignment: center; }
+                            Rectangle { horizontal-stretch: 1; }
+                            ModernButton { horizontal-stretch: 0; label: "Clear"; variant: "secondary"; pad-x: 8px; pad-y: 3px; font-sz: 10px; clicked => { root.clear-console(); } }
+                        }
+                        mob-con-scroll := ScrollView {
+                            vertical-stretch: 1;
+                            property <int> seq: root.console-scroll-seq;
+                            changed seq => {
+                                self.content-y = min(0px, self.visible-height - self.content-height);
+                            }
+                            VerticalLayout {
+                                x: 0px;
+                                width: mob-con-scroll.visible-width;
+                                spacing: 2px; alignment: start;
+                                for line in console-lines: Text {
+                                    width: parent.width;
+                                    text: line.time + "  " + line.text;
+                                    font-size: 10.5px; font-family: "monospace";
+                                    horizontal-alignment: left;
+                                    color: line.kind == 1 ? Theme.danger : line.kind == 2 ? Theme.accent : line.kind == 3 ? Theme.positive : Theme.text-muted;
+                                    wrap: word-wrap;
+                                }
+                            }
+                        }
+                        HorizontalLayout {
+                            spacing: 6px;
+                            ModernInput {
+                                horizontal-stretch: 1; text <=> root.console-input;
+                                placeholder: "Send G-code…";
+                                accepted(t) => { if t != "" { root.send-gcode(t); root.console-input = ""; } }
+                            }
+                            ModernButton {
+                                horizontal-stretch: 0; label: "Send"; variant: "primary";
+                                enabled: root.connected && root.console-input != "";
+                                pad-x: 12px; pad-y: 6px;
+                                clicked => { if root.console-input != "" { root.send-gcode(root.console-input); root.console-input = ""; } }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // 3B. Desktop & Tablet Landscape 2-Column Cockpit Workspace (>= 960px, scrolls only on short windows)
+        if !root.is-narrow: cockpit_scroll := ScrollView {
             vertical-stretch: 1;
             HorizontalLayout {
                 width: cockpit_scroll.visible-width;
@@ -918,6 +1278,12 @@ export component CockpitView inherits Rectangle {
                             console_scroll := ScrollView {
                                 width: parent.width;
                                 height: parent.height;
+                                property <int> seq: root.console-scroll-seq;
+                                changed seq => {
+                                    if root.console-auto-scroll {
+                                        self.content-y = min(0px, self.visible-height - self.content-height);
+                                    }
+                                }
                                 changed content-height => {
                                     let prev-bot = min(0px, self.visible-height - root.prev-console-h);
                                     if root.console-auto-scroll || self.content-y <= prev-bot + 24px {

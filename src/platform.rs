@@ -227,6 +227,7 @@ fn parse_rgb_triplet(s: &str) -> Option<[u8; 3]> {
 
 /// Sends a native desktop notification (Linux D-Bus, Windows Toast, macOS Notification Center)
 /// using a single bounded worker thread so rapid alerts never spawn unbounded OS threads.
+#[cfg(not(target_os = "android"))]
 pub fn send_notification(title: &str, body: &str, icon: &str, critical: bool) {
     static TX: std::sync::OnceLock<std::sync::mpsc::SyncSender<(String, String, String, bool)>> =
         std::sync::OnceLock::new();
@@ -252,6 +253,63 @@ pub fn send_notification(title: &str, body: &str, icon: &str, critical: bool) {
         tx
     });
     let _ = tx.try_send((title.to_string(), body.to_string(), icon.to_string(), critical));
+}
+
+#[cfg(target_os = "android")]
+pub fn send_notification(_title: &str, _body: &str, _icon: &str, _critical: bool) {}
+
+/// Cross-platform native file picker helpers (rfd on desktop, graceful None on Android).
+pub fn pick_file_dialog(
+    title: &str,
+    filters: &[(&str, &[&str])],
+) -> Option<std::path::PathBuf> {
+    #[cfg(not(target_os = "android"))]
+    {
+        let mut dlg = rfd::FileDialog::new().set_title(title);
+        for (name, exts) in filters {
+            dlg = dlg.add_filter(*name, exts);
+        }
+        dlg.pick_file()
+    }
+    #[cfg(target_os = "android")]
+    {
+        let _ = (title, filters);
+        None
+    }
+}
+
+pub fn pick_folder_dialog(title: &str) -> Option<std::path::PathBuf> {
+    #[cfg(not(target_os = "android"))]
+    {
+        rfd::FileDialog::new().set_title(title).pick_folder()
+    }
+    #[cfg(target_os = "android")]
+    {
+        let _ = title;
+        None
+    }
+}
+
+pub fn save_file_dialog(
+    title: &str,
+    default_name: &str,
+    filter: Option<(&str, &[&str])>,
+) -> Option<std::path::PathBuf> {
+    #[cfg(not(target_os = "android"))]
+    {
+        let mut dlg = rfd::FileDialog::new()
+            .set_title(title)
+            .set_file_name(default_name);
+        if let Some((name, exts)) = filter {
+            dlg = dlg.add_filter(name, exts);
+        }
+        dlg.save_file()
+    }
+    #[cfg(target_os = "android")]
+    {
+        let _ = (title, default_name, filter);
+        None
+    }
 }
 
 // =========================================================================

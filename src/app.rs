@@ -15,7 +15,10 @@ use crate::heightmap::{
     compute_mesh_delta, hit_test_exclude_object, map_2d_uv_to_bed_xy, render_colorbar,
     render_exclude_map, render_heightmap_interactive, HeightmapOptions, HeightmapView,
 };
-use crate::platform::{detect_system_theme, send_notification, SystemThemeInfo, TrayHandle};
+use crate::platform::{
+    detect_system_theme, pick_file_dialog, pick_folder_dialog, save_file_dialog,
+    send_notification, SystemThemeInfo, TrayHandle,
+};
 use crate::moonraker::{probe_profile_status, spawn_worker, MoonrakerCommand, MoonrakerEvent};
 use crate::state::{
     format_bytes, format_duration, format_eta, is_temp_spam_line, CanbusStat, ConnectionState,
@@ -4075,6 +4078,12 @@ pub fn run(
     #[cfg(target_os = "linux")]
     let _ = slint::set_xdg_app_id("org.kde.layerone");
     let win = AppWindow::new()?;
+    #[cfg(target_os = "android")]
+    {
+        win.set_is_android(true);
+        win.set_safe_top_inset(40.0);
+        win.set_safe_bottom_inset(18.0);
+    }
     win.set_config_path(AppConfig::config_path().display().to_string().into());
     win.set_show_setup(show_setup);
     if (0..=6).contains(&initial_page) {
@@ -4325,15 +4334,13 @@ pub fn run(
             };
             let w2 = w.clone();
             std::thread::spawn(move || {
-                if let Some(local_path) = rfd::FileDialog::new()
-                    .set_title("Upload File to Klipper Config")
-                    .add_filter(
-                        "Config & Images",
-                        &["cfg", "conf", "txt", "png", "jpg", "jpeg", "json"],
-                    )
-                    .add_filter("All Files", &["*"])
-                    .pick_file()
-                {
+                if let Some(local_path) = pick_file_dialog(
+                    "Upload File to Klipper Config",
+                    &[
+                        ("Config & Images", &["cfg", "conf", "txt", "png", "jpg", "jpeg", "json"]),
+                        ("All Files", &["*"]),
+                    ],
+                ) {
                     let name = local_path
                         .file_name()
                         .and_then(|n| n.to_str())
@@ -4376,11 +4383,7 @@ pub fn run(
             };
             let w2 = w.clone();
             std::thread::spawn(move || {
-                if let Some(dest) = rfd::FileDialog::new()
-                    .set_title("Save Config File")
-                    .set_file_name(&filename)
-                    .save_file()
-                {
+                if let Some(dest) = save_file_dialog("Save Config File", &filename, None) {
                     let res = if is_img {
                         if let Some(bytes) = img_bytes {
                             std::fs::write(&dest, bytes)
@@ -5655,12 +5658,11 @@ pub fn run(
             };
             let w_done = w.clone();
             std::thread::spawn(move || {
-                if let Some(dest) = rfd::FileDialog::new()
-                    .set_title("Export Print History CSV")
-                    .set_file_name(&default_file)
-                    .add_filter("CSV", &["csv"])
-                    .save_file()
-                {
+                if let Some(dest) = save_file_dialog(
+                    "Export Print History CSV",
+                    &default_file,
+                    Some(("CSV", &["csv"])),
+                ) {
                     let msg = match std::fs::write(&dest, csv) {
                         Ok(()) => format!("Exported {count} history jobs to CSV"),
                         Err(e) => format!("CSV export failed: {e}"),
@@ -5683,12 +5685,11 @@ pub fn run(
             let tx = c.borrow().cmd_tx.clone();
             let w_done = w.clone();
             std::thread::spawn(move || {
-                if let Some(dest) = rfd::FileDialog::new()
-                    .set_title("Save klippy.log")
-                    .set_file_name(&default_file)
-                    .add_filter("Log Files", &["log", "txt"])
-                    .save_file()
-                {
+                if let Some(dest) = save_file_dialog(
+                    "Save klippy.log",
+                    &default_file,
+                    Some(("Log Files", &["log", "txt"])),
+                ) {
                     let _ = tx.send(MoonrakerCommand::DownloadKlippyLog(dest));
                     let _ = slint::invoke_from_event_loop(move || {
                         if let Some(win) = w_done.upgrade() {
@@ -6090,11 +6091,10 @@ pub fn run(
             let tx = c.borrow().cmd_tx.clone();
             let w2 = w.clone();
             std::thread::spawn(move || {
-                if let Some(path) = rfd::FileDialog::new()
-                    .add_filter("G-Code", &["gcode", "gco", "g"])
-                    .set_title("Upload G-Code to Moonraker")
-                    .pick_file()
-                {
+                if let Some(path) = pick_file_dialog(
+                    "Upload G-Code to Moonraker",
+                    &[("G-Code", &["gcode", "gco", "g"])],
+                ) {
                     let _ = tx.send(MoonrakerCommand::UploadGcode {
                         local_path: path,
                         start_print: false,
@@ -7158,9 +7158,7 @@ pub fn run(
         win.on_browse_slicer_watch_dir(move || {
             let slot = Arc::clone(&pending_dir);
             std::thread::spawn(move || {
-                let picked = rfd::FileDialog::new()
-                    .set_title("Select Slicer Export Folder to Watch")
-                    .pick_folder();
+                let picked = pick_folder_dialog("Select Slicer Export Folder to Watch");
                 if let Some(dir) = picked {
                     if let Ok(mut guard) = slot.lock() {
                         *guard = Some(dir.to_string_lossy().to_string());
@@ -7187,10 +7185,10 @@ pub fn run(
         win.on_inspect_local_gcode(move || {
             let slot = Arc::clone(&pending_pf);
             std::thread::spawn(move || {
-                let picked = rfd::FileDialog::new()
-                    .add_filter("G-Code", &["gcode", "gco", "g"])
-                    .set_title("Inspect Local .gcode (Footprint-on-Mesh X-Ray)")
-                    .pick_file();
+                let picked = pick_file_dialog(
+                    "Inspect Local .gcode (Footprint-on-Mesh X-Ray)",
+                    &[("G-Code", &["gcode", "gco", "g"])],
+                );
                 if let Some(path) = picked {
                     if let Ok(mut guard) = slot.lock() {
                         *guard = Some(path);
@@ -7253,12 +7251,11 @@ pub fn run(
             let rt_handle = tokio::runtime::Handle::current();
             let w_done = w.clone();
             std::thread::spawn(move || {
-                if let Some(dest) = rfd::FileDialog::new()
-                    .set_title("Save Camera Snapshot")
-                    .set_file_name(&default_file)
-                    .add_filter("PNG Image", &["png"])
-                    .save_file()
-                {
+                if let Some(dest) = save_file_dialog(
+                    "Save Camera Snapshot",
+                    &default_file,
+                    Some(("PNG Image", &["png"])),
+                ) {
                     let w_start = w_done.clone();
                     let _ = slint::invoke_from_event_loop(move || {
                         if let Some(win) = w_start.upgrade() {
@@ -7360,12 +7357,11 @@ pub fn run(
             };
             let w_done = w.clone();
             std::thread::spawn(move || {
-                if let Some(dest) = rfd::FileDialog::new()
-                    .set_title("Save Console Log")
-                    .set_file_name(&default_file)
-                    .add_filter("Text Log", &["txt", "log"])
-                    .save_file()
-                {
+                if let Some(dest) = save_file_dialog(
+                    "Save Console Log",
+                    &default_file,
+                    Some(("Text Log", &["txt", "log"])),
+                ) {
                     let msg = match std::fs::write(&dest, out) {
                         Ok(()) => format!("Saved console log ({count} lines)"),
                         Err(e) => format!("Failed to save log: {e}"),
@@ -7587,11 +7583,10 @@ pub fn run(
             let tx = c.borrow().cmd_tx.clone();
             let w_done = w.clone();
             std::thread::spawn(move || {
-                if let Some(path) = rfd::FileDialog::new()
-                    .set_title("Upload & Print G-Code")
-                    .add_filter("G-code Files", &["gcode", "gco", "g"])
-                    .pick_file()
-                {
+                if let Some(path) = pick_file_dialog(
+                    "Upload & Print G-Code",
+                    &[("G-code Files", &["gcode", "gco", "g"])],
+                ) {
                     let fname = path
                         .file_name()
                         .map(|s| s.to_string_lossy().to_string())
