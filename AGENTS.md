@@ -13,8 +13,9 @@ description: Project rules, user preferences, architecture pointers, and Slint/A
 
 ## Non-Negotiable Scope & Design Decisions
 
-1. **Stack**: Pure **Rust + Slint** (`slint`, `tokio`, `tokio-tungstenite`, `reqwest`, `image`; desktop adds `ksni`, `notify-rust`, `rfd`, `dirs`, `clap`; Android uses `slint 1.19` `backend-android-activity-06` + `rustls`).
+1. **Stack**: **100% Pure Native Rust + Slint** — **NOT Electron**, no Chromium, no WebView, no JavaScript/Node.js runtime (`slint`, `tokio`, `tokio-tungstenite`, `reqwest`, `image`; desktop adds `ksni`, `notify-rust`, `rfd`, `dirs`, `clap`; Android uses `slint 1.19` `backend-android-activity-06` + `rustls`).
 2. **Explicitly Excluded Features** (do NOT add these):
+   - No **Electron / Chromium / WebView / HTML wrapper** — all UI is compiled natively via Slint.
    - No **Spoolman** integration.
    - No **Timelapse** viewer/manager.
    - No **Demo Mode**.

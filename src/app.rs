@@ -4080,6 +4080,7 @@ pub fn run(
     let win = AppWindow::new()?;
     #[cfg(target_os = "android")]
     {
+        Theme::get(&win).set_touch_mode(true);
         win.set_is_android(true);
         win.set_safe_top_inset(40.0);
         win.set_safe_bottom_inset(18.0);

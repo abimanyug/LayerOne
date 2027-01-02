@@ -27,15 +27,15 @@ component StepDot inherits Rectangle {
     animate background, border-color { duration: 180ms; }
 
     HorizontalLayout {
-        padding-left: 8px;
-        padding-right: 8px;
+        padding-left: Theme.touch-mode ? 4px : 8px;
+        padding-right: Theme.touch-mode ? 4px : 8px;
         spacing: 7px;
-        alignment: start;
+        alignment: Theme.touch-mode ? center : start;
 
         Rectangle {
-            width: 20px;
-            height: 20px;
-            border-radius: 10px;
+            width: 22px;
+            height: 22px;
+            border-radius: 11px;
             y: (parent.height - self.height) / 2;
             property <color> dot-bg: done ? Theme.positive
                 : active ? Theme.accent
@@ -44,14 +44,14 @@ component StepDot inherits Rectangle {
             background: dot-bg;
             Text {
                 text: done ? "✓" : (num + "");
-                font-size: 10.5px;
+                font-size: 11px;
                 font-weight: 800;
                 color: (done || active) ? (dot-is-light ? #0b1018 : #ffffff) : Theme.text-muted;
                 horizontal-alignment: center;
                 vertical-alignment: center;
             }
         }
-        Text {
+        if !Theme.touch-mode: Text {
             horizontal-stretch: 1;
             min-width: 0px;
             text: root.title;
@@ -160,15 +160,16 @@ export component ProbeCalibrationStudio inherits SurfaceCard {
 
     property <bool> show-eddy-waves: (probe-kind == "eddy" || probe-kind == "eddy_ng" || probe-kind == "beacon" || probe-kind == "cartographer")
         && (manual-probe-active || mode == 2 || mode == 1);
+    property <bool> is-compact: root.width < 680px;
 
     VerticalLayout {
-        padding: 16px;
-        spacing: 12px;
+        padding: root.is-compact ? 12px : 16px;
+        spacing: 10px;
 
         // =================================================================
         // HEADER: Title + Detected Probe Badges + Guided Mode Selector
         // =================================================================
-        HorizontalLayout {
+        if !root.is-compact: HorizontalLayout {
             spacing: 8px;
             SectionTitle { text: "GUIDED PROBE CALIBRATION STUDIO"; vertical-alignment: center; }
             StatusPill {
@@ -233,12 +234,36 @@ export component ProbeCalibrationStudio inherits SurfaceCard {
                 }
             }
         }
+        if root.is-compact: VerticalLayout {
+            spacing: 8px;
+            HorizontalLayout {
+                spacing: 6px;
+                SectionTitle { text: "PROBE STUDIO"; vertical-alignment: center; }
+                StatusPill { horizontal-stretch: 0; height: 20px; label: probe-label; tint: Theme.accent; show-dot: true; y: (parent.height - self.height) / 2; }
+                Rectangle { horizontal-stretch: 1; }
+                if probe-has-temp-probe && probe-coil-temp-str != "": StatusPill {
+                    horizontal-stretch: 0; height: 20px; label: "COIL " + probe-coil-temp-str; tint: Theme.extruder;
+                    y: (parent.height - self.height) / 2;
+                }
+            }
+            SegmentedTrack {
+                height: 32px;
+                HorizontalLayout {
+                    padding: 2px;
+                    spacing: 2px;
+                    if probe-kind != "eddy" && probe-kind != "eddy_ng": SegBtn { horizontal-stretch: 1; label: "Z-Off"; active: root.mode == 0; pad-x: 6px; pad-y: 2px; font-sz: 10.5px; clicked => { root.mode = 0; root.step = 0; } }
+                    if probe-kind == "eddy" || probe-kind == "eddy_ng": SegBtn { horizontal-stretch: 1; label: "Eddy"; active: root.mode == 2; pad-x: 6px; pad-y: 2px; font-sz: 10.5px; clicked => { root.mode = 2; root.step = 0; } }
+                    if probe-supports-tap: SegBtn { horizontal-stretch: 1; label: "Tap"; active: root.mode == 3; pad-x: 6px; pad-y: 2px; font-sz: 10.5px; clicked => { root.mode = 3; root.step = 0; } }
+                    SegBtn { horizontal-stretch: 1; label: "Accuracy"; active: root.mode == 1; pad-x: 6px; pad-y: 2px; font-sz: 10.5px; clicked => { root.mode = 1; root.step = 0; } }
+                    if probe-kind == "bltouch": SegBtn { horizontal-stretch: 1; label: "BLT"; active: root.mode == 4; pad-x: 6px; pad-y: 2px; font-sz: 10.5px; clicked => { root.mode = 4; root.step = 0; } }
+                }
+            }
+        }
 
         // =================================================================
         // CALIBRATION STATUS STRIP: What's already calibrated vs pending
-        // (Click any card to jump directly to that calibration wizard step)
         // =================================================================
-        if cal-status-items.length > 0: HorizontalLayout {
+        if cal-status-items.length > 0 && !root.is-compact: HorizontalLayout {
             spacing: 7px;
             for item in cal-status-items: Rectangle {
                 horizontal-stretch: 1;
@@ -311,14 +336,60 @@ export component ProbeCalibrationStudio inherits SurfaceCard {
             }
         }
 
+        if cal-status-items.length > 0 && root.is-compact: VerticalLayout {
+            spacing: 6px;
+            for item in cal-status-items: Rectangle {
+                height: 40px;
+                border-radius: 9px;
+                background: item.calibrated ? Theme.positive.with-alpha(0.08) : Theme.well;
+                border-width: 1px;
+                border-color: item.calibrated ? Theme.positive.with-alpha(0.38) : Theme.warning.with-alpha(0.40);
+                HorizontalLayout {
+                    padding-left: 10px; padding-right: 10px; spacing: 8px;
+                    Rectangle {
+                        width: 7px; height: 7px; border-radius: 3.5px;
+                        y: (parent.height - self.height) / 2;
+                        background: item.calibrated ? Theme.positive : Theme.warning;
+                    }
+                    Text {
+                        horizontal-stretch: 1; min-width: 0px;
+                        text: item.title;
+                        font-size: 11px; font-weight: 700; color: Theme.text-muted;
+                        vertical-alignment: center; overflow: elide;
+                    }
+                    Text {
+                        text: item.value;
+                        font-size: 11px; font-weight: 700; font-family: "monospace";
+                        color: item.calibrated ? Theme.text : Theme.warning;
+                        vertical-alignment: center;
+                    }
+                    Text {
+                        text: item.calibrated ? "✓" : "›";
+                        font-size: 11px; font-weight: 800;
+                        color: item.calibrated ? Theme.positive : Theme.warning;
+                        vertical-alignment: center;
+                    }
+                }
+                TouchArea {
+                    enabled: item.target-mode >= 0;
+                    clicked => {
+                        if item.target-mode >= 0 {
+                            root.mode = item.target-mode;
+                            root.step = item.target-step;
+                        }
+                    }
+                }
+            }
+        }
+
         // =================================================================
-        // MAIN 2-COLUMN STUDIO: Animated Hardware Stage | Guided Wizard
+        // MAIN 2-COLUMN STUDIO: Animated Hardware Stage (Desktop) | Guided Wizard
         // =================================================================
         HorizontalLayout {
-            spacing: 14px;
+            spacing: root.is-compact ? 0px : 14px;
 
-            // LEFT: Animated Nozzle / Probe <-> Bed Schematic + Live Readouts
-            Well {
+            // LEFT: Animated Nozzle / Probe <-> Bed Schematic (hidden on compact phone so wizard gets 100% width)
+            if !root.is-compact: Well {
                 width: 268px;
                 height: 274px;
                 clip: true;

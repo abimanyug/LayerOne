@@ -186,16 +186,29 @@ export component CalibrationPageView inherits ScrollView {
     callback hm-move-to(float, float);    // right-click move nozzle in 2D mode
 
     property <bool> is-compact: root.width < 680px;
+    property <int> mobile-tab: 0; // 0=Bed Mesh, 1=Probe, 2=Level & Shaper
 
     VerticalLayout {
         x: 0px;
         width: root.visible-width;
         padding: root.is-compact ? 10px : 16px;
-        spacing: 14px;
+        spacing: 12px;
         alignment: start;
 
+        // Phone 3-Tab Calibration Switcher (Bed Mesh | Probe | Level & Shaper)
+        if root.is-compact: SegmentedTrack {
+            height: Theme.touch-mode ? 36px : 32px;
+            HorizontalLayout {
+                padding: 3px;
+                spacing: 3px;
+                SegBtn { horizontal-stretch: 1; label: "Bed Mesh"; active: root.mobile-tab == 0; pad-x: 6px; pad-y: 3px; font-sz: 11px; clicked => { root.mobile-tab = 0; } }
+                if probe-present: SegBtn { horizontal-stretch: 1; label: "Probe"; active: root.mobile-tab == 1; pad-x: 6px; pad-y: 3px; font-sz: 11px; clicked => { root.mobile-tab = 1; } }
+                SegBtn { horizontal-stretch: 1; label: "Level & Shaper"; active: root.mobile-tab == 2; pad-x: 6px; pad-y: 3px; font-sz: 11px; clicked => { root.mobile-tab = 2; } }
+            }
+        }
+
         // 1. Interactive 3D/2D Bed Mesh Heightmap Viewer
-        SurfaceCard {
+        if !root.is-compact || root.mobile-tab == 0: SurfaceCard {
             VerticalLayout {
                 padding: root.is-compact ? 12px : 16px;
                 spacing: 10px;
@@ -348,9 +361,10 @@ export component CalibrationPageView inherits ScrollView {
                             height: 28px;
                             HorizontalLayout {
                                 padding: 2px; spacing: 2px;
-                                SegBtn { label: "Iso"; pad-x: 7px; pad-y: 2px; font-sz: 10px; clicked => { root.hm-preset-camera("iso"); } }
-                                SegBtn { label: "Front"; pad-x: 7px; pad-y: 2px; font-sz: 10px; clicked => { root.hm-preset-camera("front"); } }
-                                SegBtn { label: "Side"; pad-x: 7px; pad-y: 2px; font-sz: 10px; clicked => { root.hm-preset-camera("side"); } }
+                                SegBtn { label: "«"; pad-x: 6px; pad-y: 2px; font-sz: 11px; clicked => { root.hm-orbit(-28, 0); } }
+                                SegBtn { label: "Iso"; pad-x: 6px; pad-y: 2px; font-sz: 10px; clicked => { root.hm-preset-camera("iso"); } }
+                                SegBtn { label: "Front"; pad-x: 6px; pad-y: 2px; font-sz: 10px; clicked => { root.hm-preset-camera("front"); } }
+                                SegBtn { label: "»"; pad-x: 6px; pad-y: 2px; font-sz: 11px; clicked => { root.hm-orbit(28, 0); } }
                             }
                         }
                         Rectangle { horizontal-stretch: 1; }
@@ -737,26 +751,31 @@ export component CalibrationPageView inherits ScrollView {
                     }
                 }
 
-                // Mobile Stacked Bed Mesh Actions & Profiles
+                // Mobile Stacked Bed Mesh Actions & Saved Profiles
                 if root.is-compact: VerticalLayout {
-                    spacing: 7px;
+                    spacing: 8px;
                     HorizontalLayout {
                         spacing: 6px;
                         ModernInput {
                             horizontal-stretch: 1;
-                            height: 30px;
+                            height: 36px;
                             text <=> root.mesh-name-input;
                             placeholder: "Profile name (optional)";
-                            font-sz: 11px;
+                            font-sz: 11.5px;
                         }
                         ModernButton {
                             horizontal-stretch: 0;
                             label: "Calibrate";
                             variant: "primary";
                             enabled: !root.is-printing;
-                            pad-x: 12px; pad-y: 6px; font-sz: 11px;
+                            pad-x: 14px; pad-y: 7px; font-sz: 11.5px;
                             clicked => { root.mesh-action("calibrate", root.mesh-name-input); }
                         }
+                    }
+                    if probe-supports-rapid-scan && (probe-kind == "eddy" || probe-kind == "eddy_ng"): HorizontalLayout {
+                        spacing: 6px;
+                        ModernButton { horizontal-stretch: 1; label: "Eddy Scan"; variant: "tinted"; tint: Theme.accent; enabled: !root.is-printing; pad-y: 7px; font-sz: 11.5px; clicked => { root.mesh-action("scan", root.mesh-name-input); } }
+                        ModernButton { horizontal-stretch: 1; label: "Rapid Scan"; variant: "secondary"; enabled: !root.is-printing; pad-y: 7px; font-sz: 11.5px; clicked => { root.mesh-action("rapid_scan", root.mesh-name-input); } }
                     }
                     HorizontalLayout {
                         spacing: 6px;
@@ -764,10 +783,38 @@ export component CalibrationPageView inherits ScrollView {
                         ModernButton { horizontal-stretch: 1; label: "Clear"; variant: "secondary"; enabled: !root.is-printing && root.has-mesh; pad-y: 6px; font-sz: 11px; clicked => { root.send-gcode("BED_MESH_CLEAR"); } }
                         ModernButton { horizontal-stretch: 1; label: "Save Config"; variant: "secondary"; enabled: !root.is-printing; pad-y: 6px; font-sz: 11px; clicked => { root.request-save-config(); } }
                     }
-                    if has-z-tilt || has-qgl: HorizontalLayout {
+                    if mesh-profiles.length > 0: VerticalLayout {
+                        padding-top: 4px;
                         spacing: 6px;
-                        if has-z-tilt: ModernButton { horizontal-stretch: 1; label: z-tilt-applied ? "Z-Tilt ✓" : "Z-Tilt Adjust"; variant: "tinted"; tint: z-tilt-applied ? Theme.positive : Theme.accent; enabled: !root.is-printing; pad-y: 6px; font-sz: 11px; clicked => { root.send-gcode("Z_TILT_ADJUST"); } }
-                        if has-qgl: ModernButton { horizontal-stretch: 1; label: qgl-applied ? "QGL ✓" : "Quad Gantry Level"; variant: "tinted"; tint: qgl-applied ? Theme.positive : Theme.accent; enabled: !root.is-printing; pad-y: 6px; font-sz: 11px; clicked => { root.send-gcode("QUAD_GANTRY_LEVEL"); } }
+                        SectionTitle { text: "SAVED PROFILES (" + mesh-profiles.length + ")"; }
+                        for prof in mesh-profiles: HorizontalLayout {
+                            spacing: 6px;
+                            ModernButton {
+                                horizontal-stretch: 1;
+                                label: (prof == mesh-profile && has-mesh && !mesh-is-preview ? "● " : "") + prof;
+                                variant: (prof == mesh-profile && has-mesh) ? "tinted" : "secondary";
+                                tint: mesh-is-preview ? Theme.warning : Theme.accent;
+                                enabled: !root.is-printing;
+                                pad-y: 6px; font-sz: 11.5px;
+                                clicked => { root.mesh-action("load", prof); }
+                            }
+                            if mesh-profiles.length >= 2 && has-mesh && prof != mesh-profile: ModernButton {
+                                horizontal-stretch: 0;
+                                label: "Δ";
+                                variant: prof == mesh-delta-baseline ? "tinted" : "secondary";
+                                tint: Theme.warning;
+                                pad-x: 10px; pad-y: 6px; font-sz: 11.5px;
+                                clicked => { root.mesh-toggle-delta(prof == mesh-delta-baseline ? "" : prof); }
+                            }
+                            ModernButton {
+                                horizontal-stretch: 0;
+                                label: "×";
+                                variant: "danger";
+                                enabled: !root.is-printing;
+                                pad-x: 10px; pad-y: 6px; font-sz: 11.5px;
+                                clicked => { root.request-remove-mesh(prof); }
+                            }
+                        }
                     }
                 }
 
@@ -1084,8 +1131,36 @@ export component CalibrationPageView inherits ScrollView {
             }
         }
 
-        // 2B. Mobile Stacked Screws Tilt + Exclude Object (< 680px)
-        if root.is-compact && has-screws-tilt: SurfaceCard {
+        // 2B. Mobile Level & Shaper Tab: Gantry Leveling + Screws Tilt + Exclude Object
+        if root.is-compact && root.mobile-tab == 2 && (has-z-tilt || has-qgl): SurfaceCard {
+            VerticalLayout {
+                padding: 12px;
+                spacing: 8px;
+                SectionTitle { text: "GANTRY LEVELING"; }
+                HorizontalLayout {
+                    spacing: 8px;
+                    if has-z-tilt: ModernButton {
+                        horizontal-stretch: 1;
+                        label: z-tilt-applied ? "Z-Tilt Adjust ✓" : "Z-Tilt Adjust";
+                        variant: "tinted";
+                        tint: z-tilt-applied ? Theme.positive : Theme.accent;
+                        enabled: !root.is-printing;
+                        pad-y: 8px; font-sz: 12px;
+                        clicked => { root.send-gcode("Z_TILT_ADJUST"); }
+                    }
+                    if has-qgl: ModernButton {
+                        horizontal-stretch: 1;
+                        label: qgl-applied ? "QGL ✓" : "Quad Gantry Level";
+                        variant: "tinted";
+                        tint: qgl-applied ? Theme.positive : Theme.accent;
+                        enabled: !root.is-printing;
+                        pad-y: 8px; font-sz: 12px;
+                        clicked => { root.send-gcode("QUAD_GANTRY_LEVEL"); }
+                    }
+                }
+            }
+        }
+        if root.is-compact && root.mobile-tab == 2 && has-screws-tilt: SurfaceCard {
             VerticalLayout {
                 padding: 12px;
                 spacing: 8px;
@@ -1133,7 +1208,7 @@ export component CalibrationPageView inherits ScrollView {
                 }
             }
         }
-        if root.is-compact && exclude-objects.length > 0: SurfaceCard {
+        if root.is-compact && root.mobile-tab == 2 && exclude-objects.length > 0: SurfaceCard {
             VerticalLayout {
                 padding: 12px;
                 spacing: 8px;
@@ -1161,8 +1236,8 @@ export component CalibrationPageView inherits ScrollView {
                 }
             }
         }
-        // 3. Guided Interactive Probe & Tap Calibration Studio
-        if probe-present: ProbeCalibrationStudio {
+        // 3. Guided Interactive Probe & Tap Calibration Studio (Dedicated Probe tab on phone)
+        if probe-present && (!root.is-compact || root.mobile-tab == 1): ProbeCalibrationStudio {
             max-width: root.visible-width - (root.is-compact ? 20px : 32px);
             clip: true;
             probe-label: root.probe-label;
@@ -1208,7 +1283,7 @@ export component CalibrationPageView inherits ScrollView {
         }
 
         // 4. Manual Bed Screws ([bed_screws]) & Axis Twist Compensation ([axis_twist_compensation])
-        if has-bed-screws || has-axis-twist: HorizontalLayout {
+        if (has-bed-screws || has-axis-twist) && !root.is-compact: HorizontalLayout {
             spacing: 14px;
 
             if has-bed-screws: SurfaceCard {
@@ -1261,6 +1336,43 @@ export component CalibrationPageView inherits ScrollView {
             }
         }
 
+        // 4B. Mobile Manual Bed Screws & Axis Twist (Level & Shaper tab)
+        if root.is-compact && root.mobile-tab == 2 && has-bed-screws: SurfaceCard {
+            VerticalLayout {
+                padding: 12px;
+                spacing: 8px;
+                HorizontalLayout {
+                    spacing: 8px;
+                    SectionTitle { text: "MANUAL BED SCREWS"; vertical-alignment: center; }
+                    if bed-screws-active: StatusPill { horizontal-stretch: 0; height: 20px; label: "ACTIVE"; tint: Theme.warning; y: (parent.height - self.height) / 2; }
+                    Rectangle { horizontal-stretch: 1; }
+                }
+                if !bed-screws-active: ModernButton { label: "Start Bed Screws Adjust"; variant: "tinted"; tint: Theme.accent; enabled: !root.is-printing; pad-y: 7px; clicked => { root.send-gcode("BED_SCREWS_ADJUST"); } }
+                if bed-screws-active: Text {
+                    text: bed-screws-info != "" ? bed-screws-info : "Adjust the current screw with paper test, then tap Accept or Adjusted.";
+                    font-size: 11.5px; color: Theme.text-muted; wrap: word-wrap;
+                }
+                if bed-screws-active: HorizontalLayout {
+                    spacing: 6px;
+                    ModernButton { horizontal-stretch: 1; label: "Accept"; variant: "primary"; enabled: !root.is-printing; pad-y: 7px; clicked => { root.send-gcode("ACCEPT"); } }
+                    ModernButton { horizontal-stretch: 1; label: "Adjusted"; variant: "tinted"; tint: Theme.warning; enabled: !root.is-printing; pad-y: 7px; clicked => { root.send-gcode("ADJUSTED"); } }
+                    ModernButton { horizontal-stretch: 1; label: "Abort"; variant: "danger"; enabled: !root.is-printing; pad-y: 7px; clicked => { root.send-gcode("ABORT"); } }
+                }
+            }
+        }
+        if root.is-compact && root.mobile-tab == 2 && has-axis-twist: SurfaceCard {
+            VerticalLayout {
+                padding: 12px;
+                spacing: 8px;
+                SectionTitle { text: "AXIS TWIST COMPENSATION"; }
+                HorizontalLayout {
+                    spacing: 6px;
+                    ModernButton { horizontal-stretch: 1; label: "Calibrate X"; variant: "tinted"; tint: Theme.accent; enabled: !root.is-printing; pad-y: 7px; clicked => { root.send-gcode("AXIS_TWIST_COMPENSATION_CALIBRATE AXIS=X"); } }
+                    ModernButton { horizontal-stretch: 1; label: "Calibrate Y"; variant: "secondary"; enabled: !root.is-printing; pad-y: 7px; clicked => { root.send-gcode("AXIS_TWIST_COMPENSATION_CALIBRATE AXIS=Y"); } }
+                }
+            }
+        }
+
         // 5. Shake&Tune / Stock Klipper Input Shaper (when installed)
         if (has-shaketune || has-resonance-tester) && !root.is-compact: SurfaceCard {
             HorizontalLayout {
@@ -1278,7 +1390,7 @@ export component CalibrationPageView inherits ScrollView {
                 if !has-shaketune && has-resonance-tester: ModernButton { label: "Test Y"; variant: "secondary"; enabled: !root.is-printing; pad-y: 6px; clicked => { root.send-gcode("TEST_RESONANCES AXIS=Y"); } }
             }
         }
-        if (has-shaketune || has-resonance-tester) && root.is-compact: SurfaceCard {
+        if (has-shaketune || has-resonance-tester) && root.is-compact && root.mobile-tab == 2: SurfaceCard {
             VerticalLayout {
                 padding: 12px;
                 spacing: 8px;

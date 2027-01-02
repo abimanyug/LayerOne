@@ -924,12 +924,25 @@ export component MacrosPageView inherits ScrollView {
     callback macro-search-changed(string);
 
     property <bool> is-compact: root.width < 680px;
+    property <int> mobile-tab: 0; // 0=Tuning, 1=Hardware, 2=Macros
 
     VerticalLayout {
+        x: 0px;
         width: root.visible-width;
         padding: root.is-compact ? 10px : 16px;
-        spacing: 14px;
+        spacing: 12px;
         alignment: start;
+
+        // Compact phone section tabs (prevents endless scrolling past 9 sliders & 60+ macros)
+        if root.is-compact: SegmentedTrack {
+            height: Theme.touch-mode ? 36px : 32px;
+            HorizontalLayout {
+                padding: 3px; spacing: 3px;
+                SegBtn { horizontal-stretch: 1; label: "Tuning"; active: root.mobile-tab == 0; pad-x: 6px; pad-y: 3px; font-sz: 11px; clicked => { root.mobile-tab = 0; } }
+                SegBtn { horizontal-stretch: 1; label: "Hardware"; active: root.mobile-tab == 1; pad-x: 6px; pad-y: 3px; font-sz: 11px; clicked => { root.mobile-tab = 1; } }
+                SegBtn { horizontal-stretch: 1; label: "Macros (" + macros.length + ")"; active: root.mobile-tab == 2; pad-x: 6px; pad-y: 3px; font-sz: 11px; clicked => { root.mobile-tab = 2; } }
+            }
+        }
 
         // 2-Column Balanced Tuning Workspace (Desktop >= 680px)
         if !root.is-compact: HorizontalLayout {
@@ -1367,7 +1380,7 @@ export component MacrosPageView inherits ScrollView {
         }
 
         // Single-Column Stacked Tuning Workspace (Phone < 680px)
-        if root.is-compact: VerticalLayout {
+        if root.is-compact && root.mobile-tab == 0: VerticalLayout {
             spacing: 12px;
 
             // Filament Control
@@ -1381,7 +1394,7 @@ export component MacrosPageView inherits ScrollView {
                         Text { text: nozzle-temp-str + (can-extrude ? " · Ready" : " · Cold"); font-size: 11px; color: can-extrude ? Theme.positive : Theme.text-muted; vertical-alignment: center; }
                     }
                     SegmentedTrack {
-                        height: 28px;
+                        height: 32px;
                         HorizontalLayout {
                             padding: 2px; spacing: 2px;
                             for len in [5.0, 10.0, 25.0, 50.0]: SegBtn {
@@ -1401,7 +1414,7 @@ export component MacrosPageView inherits ScrollView {
                 }
             }
 
-            // Speed / Flow / Limits / PA / Retraction (1-column sliders)
+            // Speed / Flow / Limits / PA / Retraction (with deliberate - / + steppers!)
             SurfaceCard {
                 VerticalLayout {
                     padding: 12px;
@@ -1415,7 +1428,12 @@ export component MacrosPageView inherits ScrollView {
                             Text { text: "Speed (M220)"; font-size: 11.5px; color: Theme.text-muted; }
                             Text { text: Math.round(speed-pct) + "%"; font-size: 11.5px; font-weight: 700; color: Theme.accent; }
                         }
-                        ModernSlider { value <=> root.speed-pct; minimum: 20; maximum: 200; step: 5; tint: Theme.accent; released(v) => { root.set-speed(v); } }
+                        HorizontalLayout {
+                            spacing: 6px;
+                            ModernButton { horizontal-stretch: 0; height: 34px; label: "−"; variant: "secondary"; pad-x: 11px; pad-y: 0px; font-sz: 14px; clicked => { root.speed-pct = max(20, root.speed-pct - 5); root.set-speed(root.speed-pct); } }
+                            ModernSlider { horizontal-stretch: 1; value <=> root.speed-pct; minimum: 20; maximum: 200; step: 5; tint: Theme.accent; released(v) => { root.set-speed(v); } }
+                            ModernButton { horizontal-stretch: 0; height: 34px; label: "+"; variant: "secondary"; pad-x: 11px; pad-y: 0px; font-sz: 14px; clicked => { root.speed-pct = min(200, root.speed-pct + 5); root.set-speed(root.speed-pct); } }
+                        }
                     }
                     VerticalLayout {
                         spacing: 3px;
@@ -1424,7 +1442,12 @@ export component MacrosPageView inherits ScrollView {
                             Text { text: "Flow (M221)"; font-size: 11.5px; color: Theme.text-muted; }
                             Text { text: Math.round(flow-pct) + "%"; font-size: 11.5px; font-weight: 700; color: Theme.positive; }
                         }
-                        ModernSlider { value <=> root.flow-pct; minimum: 75; maximum: 125; step: 1; tint: Theme.positive; released(v) => { root.set-flow(v); } }
+                        HorizontalLayout {
+                            spacing: 6px;
+                            ModernButton { horizontal-stretch: 0; height: 34px; label: "−"; variant: "secondary"; pad-x: 11px; pad-y: 0px; font-sz: 14px; clicked => { root.flow-pct = max(75, root.flow-pct - 1); root.set-flow(root.flow-pct); } }
+                            ModernSlider { horizontal-stretch: 1; value <=> root.flow-pct; minimum: 75; maximum: 125; step: 1; tint: Theme.positive; released(v) => { root.set-flow(v); } }
+                            ModernButton { horizontal-stretch: 0; height: 34px; label: "+"; variant: "secondary"; pad-x: 11px; pad-y: 0px; font-sz: 14px; clicked => { root.flow-pct = min(125, root.flow-pct + 1); root.set-flow(root.flow-pct); } }
+                        }
                     }
                     VerticalLayout {
                         spacing: 3px;
@@ -1433,7 +1456,12 @@ export component MacrosPageView inherits ScrollView {
                             Text { text: "Max Velocity"; font-size: 11.5px; color: Theme.text-muted; }
                             Text { text: Math.round(max-velocity) + " mm/s"; font-size: 11.5px; font-weight: 700; color: Theme.accent; }
                         }
-                        ModernSlider { value <=> root.max-velocity; minimum: 50; maximum: max(300, root.cfg-max-velocity); step: 10; tint: Theme.accent; released(v) => { root.set-velocity-limit("vel", v); } }
+                        HorizontalLayout {
+                            spacing: 6px;
+                            ModernButton { horizontal-stretch: 0; height: 34px; label: "−"; variant: "secondary"; pad-x: 11px; pad-y: 0px; font-sz: 14px; clicked => { root.max-velocity = max(50, root.max-velocity - 10); root.set-velocity-limit("vel", root.max-velocity); } }
+                            ModernSlider { horizontal-stretch: 1; value <=> root.max-velocity; minimum: 50; maximum: max(300, root.cfg-max-velocity); step: 10; tint: Theme.accent; released(v) => { root.set-velocity-limit("vel", v); } }
+                            ModernButton { horizontal-stretch: 0; height: 34px; label: "+"; variant: "secondary"; pad-x: 11px; pad-y: 0px; font-sz: 14px; clicked => { root.max-velocity = min(max(300, root.cfg-max-velocity), root.max-velocity + 10); root.set-velocity-limit("vel", root.max-velocity); } }
+                        }
                     }
                     VerticalLayout {
                         spacing: 3px;
@@ -1442,7 +1470,12 @@ export component MacrosPageView inherits ScrollView {
                             Text { text: "Max Accel"; font-size: 11.5px; color: Theme.text-muted; }
                             Text { text: Math.round(max-accel) + " mm/s²"; font-size: 11.5px; font-weight: 700; color: Theme.accent; }
                         }
-                        ModernSlider { value <=> root.max-accel; minimum: 500; maximum: max(5000, root.cfg-max-accel); step: 250; tint: Theme.accent; released(v) => { root.set-velocity-limit("accel", v); } }
+                        HorizontalLayout {
+                            spacing: 6px;
+                            ModernButton { horizontal-stretch: 0; height: 34px; label: "−"; variant: "secondary"; pad-x: 11px; pad-y: 0px; font-sz: 14px; clicked => { root.max-accel = max(500, root.max-accel - 250); root.set-velocity-limit("accel", root.max-accel); } }
+                            ModernSlider { horizontal-stretch: 1; value <=> root.max-accel; minimum: 500; maximum: max(5000, root.cfg-max-accel); step: 250; tint: Theme.accent; released(v) => { root.set-velocity-limit("accel", v); } }
+                            ModernButton { horizontal-stretch: 0; height: 34px; label: "+"; variant: "secondary"; pad-x: 11px; pad-y: 0px; font-sz: 14px; clicked => { root.max-accel = min(max(5000, root.cfg-max-accel), root.max-accel + 250); root.set-velocity-limit("accel", root.max-accel); } }
+                        }
                     }
                     VerticalLayout {
                         spacing: 3px;
@@ -1469,7 +1502,12 @@ export component MacrosPageView inherits ScrollView {
                             Text { text: "Pressure Advance"; font-size: 11.5px; color: Theme.text-muted; }
                             Text { text: Math.round(pressure-advance * 1000) / 1000.0; font-size: 11.5px; font-weight: 700; color: Theme.extruder; }
                         }
-                        ModernSlider { value <=> root.pressure-advance; minimum: 0.0; maximum: 1.0; step: 0.005; tint: Theme.extruder; released(v) => { root.set-pa(v); } }
+                        HorizontalLayout {
+                            spacing: 6px;
+                            ModernButton { horizontal-stretch: 0; height: 34px; label: "−"; variant: "secondary"; pad-x: 11px; pad-y: 0px; font-sz: 14px; clicked => { root.pressure-advance = max(0.0, root.pressure-advance - 0.005); root.set-pa(root.pressure-advance); } }
+                            ModernSlider { horizontal-stretch: 1; value <=> root.pressure-advance; minimum: 0.0; maximum: 1.0; step: 0.005; tint: Theme.extruder; released(v) => { root.set-pa(v); } }
+                            ModernButton { horizontal-stretch: 0; height: 34px; label: "+"; variant: "secondary"; pad-x: 11px; pad-y: 0px; font-sz: 14px; clicked => { root.pressure-advance = min(1.0, root.pressure-advance + 0.005); root.set-pa(root.pressure-advance); } }
+                        }
                     }
                     if has-firmware-retraction: VerticalLayout {
                         spacing: 3px;
@@ -1510,6 +1548,11 @@ export component MacrosPageView inherits ScrollView {
                     }
                 }
             }
+        }
+
+        // Hardware Accessories Sub-Tab (Phone < 680px)
+        if root.is-compact && root.mobile-tab == 1: VerticalLayout {
+            spacing: 12px;
 
             // Stealthburner LEDs
             if has-sb-leds: SurfaceCard {
@@ -1598,8 +1641,8 @@ export component MacrosPageView inherits ScrollView {
             }
         }
 
-        // Searchable Klipper Macros
-        SurfaceCard {
+        // Searchable Klipper Macros (always visible on desktop; dedicated Macros tab on phone)
+        if !root.is-compact || root.mobile-tab == 2: SurfaceCard {
             VerticalLayout {
                 padding: root.is-compact ? 12px : 16px;
                 spacing: 10px;
@@ -1756,11 +1799,19 @@ export component FilesPageView inherits Rectangle {
                 }
                 ModernInput {
                     horizontal-stretch: 1;
-                    height: 30px;
+                    height: Theme.touch-mode ? 36px : 30px;
                     text <=> root.search-query;
                     placeholder: "Filter files…";
                     font-sz: 11.5px;
                     edited(q) => { root.search-changed(q); }
+                }
+                if root.search-query != "": ModernButton {
+                    horizontal-stretch: 0;
+                    height: Theme.touch-mode ? 36px : 30px;
+                    label: "✕";
+                    variant: "secondary";
+                    pad-x: 10px; pad-y: 0px; font-sz: 11px;
+                    clicked => { root.search-query = ""; root.search-changed(""); }
                 }
             }
         }
@@ -1825,10 +1876,10 @@ export component FilesPageView inherits Rectangle {
                                 Text { text: f.size-str + "  ·  " + f.date-str; font-size: 11px; color: Theme.text-muted; }
                             }
                             HorizontalLayout {
-                                spacing: 6px;
-                                ModernButton { horizontal-stretch: 1; label: "Print"; variant: "primary"; enabled: root.can-print; pad-y: 5px; font-sz: 11.5px; clicked => { root.request-start-print(f.path); } }
-                                ModernButton { horizontal-stretch: 1; label: "+ Queue"; variant: "secondary"; pad-y: 5px; font-sz: 11.5px; clicked => { root.enqueue-file(f.path); } }
-                                ModernButton { horizontal-stretch: 1; label: "Delete"; variant: "danger"; enabled: !root.is-printing; pad-y: 5px; font-sz: 11.5px; clicked => { root.request-delete-file(f.path); } }
+                                spacing: 8px;
+                                ModernButton { horizontal-stretch: 2; label: "Print"; variant: "primary"; enabled: root.can-print; pad-y: 7px; font-sz: 12px; clicked => { root.request-start-print(f.path); } }
+                                ModernButton { horizontal-stretch: 1; label: "+ Queue"; variant: "secondary"; pad-y: 7px; font-sz: 11.5px; clicked => { root.enqueue-file(f.path); } }
+                                ModernButton { horizontal-stretch: 1; label: "Delete"; variant: "danger"; enabled: !root.is-printing; pad-y: 7px; font-sz: 11.5px; clicked => { root.request-delete-file(f.path); } }
                             }
                         }
                     }
@@ -1905,13 +1956,16 @@ export component SettingsPageView inherits ScrollView {
     callback open-setup();
 
     property <bool> is-compact: root.width < 680px;
+    property <int> mobile-tab: 0; // 0=Tuning, 1=Hardware, 2=Macros
 
     VerticalLayout {
+        x: 0px;
         width: root.visible-width;
         padding: root.is-compact ? 10px : 16px;
-        spacing: 14px;
+        spacing: 12px;
         alignment: start;
 
+        // Compact phone section tabs removed from Settings
         HorizontalLayout {
             alignment: space-between;
             Text { text: "Settings"; font-size: root.is-compact ? 18px : 20px; font-weight: 700; color: Theme.text; vertical-alignment: center; }

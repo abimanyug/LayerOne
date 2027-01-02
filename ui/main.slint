@@ -21,6 +21,64 @@ export {
     ExtraFanItem, ControlledThermalItem, CanbusStatItem, AnnouncementItem, McuHealthItem, HistoryJobItem, HistoryChartBar, UpdateItem, FilamentSensorItem, QueuedJobItem
 }
 
+component NavTabBtn inherits Rectangle {
+    in property <string> label;
+    in property <string> icon-path;
+    in property <bool> active: false;
+    in property <bool> alert: false;
+    callback clicked();
+
+    horizontal-stretch: 1;
+    min-width: 48px;
+    height: 52px;
+    border-radius: 10px;
+    background: active ? Theme.accent.with-alpha(0.16)
+        : alert ? Theme.danger.with-alpha(0.18)
+        : ta.pressed ? Theme.pressed
+        : transparent;
+    border-width: active ? 1px : 0px;
+    border-color: active ? Theme.accent.with-alpha(0.42) : transparent;
+    animate background { duration: 120ms; }
+
+    VerticalLayout {
+        padding-top: 6px;
+        padding-bottom: 5px;
+        spacing: 3px;
+        alignment: center;
+
+        Rectangle {
+            height: 20px;
+            background: transparent;
+            Path {
+                width: 19px;
+                height: 19px;
+                x: (parent.width - self.width) / 2;
+                y: (parent.height - self.height) / 2;
+                viewbox-x: 0; viewbox-y: 0; viewbox-width: 24; viewbox-height: 24;
+                stroke: alert && !active ? Theme.danger : active ? Theme.accent : Theme.text-muted;
+                stroke-width: active ? 2.1px : 1.8px;
+                stroke-line-cap: round;
+                stroke-line-join: round;
+                fill: transparent;
+                commands: root.icon-path;
+            }
+        }
+        Text {
+            text: root.label;
+            font-size: 9.5px;
+            font-weight: active ? 700 : 500;
+            color: alert && !active ? Theme.danger : active ? Theme.text : Theme.text-muted;
+            horizontal-alignment: center;
+            overflow: elide;
+        }
+    }
+
+    ta := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+}
+
 export component AppWindow inherits Window {
     title: window-title;
     icon: @image-url("../assets/org.kde.layerone.svg");
@@ -1449,30 +1507,64 @@ export component AppWindow inherits Window {
             }
         }
 
-        // Touch-Friendly Bottom Navigation Bar (Phones, Foldables, and Small Tablets < 960px)
+        // Touch-Friendly Icon Bottom Navigation Bar (Phones, Foldables, and Small Tablets < 960px)
         if root.is-mobile-nav: Rectangle {
-            height: 54px + root.safe-bottom-inset;
+            height: 62px + root.safe-bottom-inset;
             background: Theme.topbar;
             border-width: 1px;
             border-color: Theme.border;
-            ScrollView {
-                width: parent.width;
-                height: 54px;
+            HorizontalLayout {
+                x: 0px;
                 y: 0px;
-                HorizontalLayout {
-                    width: max(parent.visible-width, self.min-width);
-                    padding-left: 8px;
-                    padding-right: 8px;
-                    padding-top: 7px;
-                    padding-bottom: 7px;
-                    spacing: 4px;
-                    SegBtn { horizontal-stretch: 1; label: "Cockpit"; active: root.active-page == 0; pad-x: 8px; pad-y: 6px; font-sz: 11.5px; clicked => { root.active-page = 0; root.page-selected(0); } }
-                    if mmu-present: SegBtn { horizontal-stretch: 1; label: (mmu-paused || mmu-locked) ? "MMU !" : "MMU"; active: root.active-page == 1; alert: root.mmu-paused || root.mmu-locked; pad-x: 8px; pad-y: 6px; font-sz: 11.5px; clicked => { root.active-page = 1; root.page-selected(1); } }
-                    SegBtn { horizontal-stretch: 1; label: "Calib"; active: root.active-page == 2; pad-x: 8px; pad-y: 6px; font-sz: 11.5px; clicked => { root.active-page = 2; root.page-selected(2); } }
-                    SegBtn { horizontal-stretch: 1; label: "Tuning"; active: root.active-page == 3; pad-x: 8px; pad-y: 6px; font-sz: 11.5px; clicked => { root.active-page = 3; root.page-selected(3); } }
-                    SegBtn { horizontal-stretch: 1; label: "Files"; active: root.active-page == 4; pad-x: 8px; pad-y: 6px; font-sz: 11.5px; clicked => { root.active-page = 4; root.page-selected(4); } }
-                    SegBtn { horizontal-stretch: 1; label: "Machine"; active: root.active-page == 5; pad-x: 8px; pad-y: 6px; font-sz: 11.5px; clicked => { root.active-page = 5; root.page-selected(5); } }
-                    SegBtn { horizontal-stretch: 1; label: "Settings"; active: root.active-page == 6; pad-x: 8px; pad-y: 6px; font-sz: 11.5px; clicked => { root.active-page = 6; root.page-selected(6); } }
+                width: parent.width;
+                height: 62px;
+                padding-left: 6px;
+                padding-right: 6px;
+                padding-top: 5px;
+                padding-bottom: 5px;
+                spacing: 3px;
+                NavTabBtn {
+                    label: "Cockpit";
+                    icon-path: "M 3 13 A 9 9 0 1 1 21 13 M 12 13 L 16 9 M 12 13 L 12 13.1";
+                    active: root.active-page == 0;
+                    clicked => { root.active-page = 0; root.page-selected(0); }
+                }
+                if mmu-present: NavTabBtn {
+                    label: (mmu-paused || mmu-locked) ? "MMU !" : "MMU";
+                    icon-path: "M 12 3 L 21 8 L 12 13 L 3 8 Z M 3 12.5 L 12 17.5 L 21 12.5 M 3 16.5 L 12 21.5 L 21 16.5";
+                    active: root.active-page == 1;
+                    alert: root.mmu-paused || root.mmu-locked;
+                    clicked => { root.active-page = 1; root.page-selected(1); }
+                }
+                NavTabBtn {
+                    label: "Calib";
+                    icon-path: "M 3 3 L 21 3 L 21 21 L 3 21 Z M 3 9 L 21 9 M 3 15 L 21 15 M 9 3 L 9 21 M 15 3 L 15 21";
+                    active: root.active-page == 2;
+                    clicked => { root.active-page = 2; root.page-selected(2); }
+                }
+                NavTabBtn {
+                    label: "Tuning";
+                    icon-path: "M 4 6 L 20 6 M 4 12 L 20 12 M 4 18 L 20 18 M 9 3.5 L 9 8.5 M 15 9.5 L 15 14.5 M 11 15.5 L 11 20.5";
+                    active: root.active-page == 3;
+                    clicked => { root.active-page = 3; root.page-selected(3); }
+                }
+                NavTabBtn {
+                    label: "Files";
+                    icon-path: "M 3 7 A 2 2 0 0 1 5 5 L 10 5 L 12 7.5 L 19 7.5 A 2 2 0 0 1 21 9.5 L 21 18 A 2 2 0 0 1 19 20 L 5 20 A 2 2 0 0 1 3 18 Z";
+                    active: root.active-page == 4;
+                    clicked => { root.active-page = 4; root.page-selected(4); }
+                }
+                NavTabBtn {
+                    label: "Machine";
+                    icon-path: "M 7 7 L 17 7 L 17 17 L 7 17 Z M 10 10 L 14 10 L 14 14 L 10 14 Z M 9 3 L 9 7 M 15 3 L 15 7 M 9 17 L 9 21 M 15 17 L 15 21 M 3 9 L 7 9 M 3 15 L 7 15 M 17 9 L 21 9 M 17 15 L 21 15";
+                    active: root.active-page == 5;
+                    clicked => { root.active-page = 5; root.page-selected(5); }
+                }
+                NavTabBtn {
+                    label: "Settings";
+                    icon-path: "M 12 8.5 A 3.5 3.5 0 1 0 12 15.5 A 3.5 3.5 0 1 0 12 8.5 M 12 3 L 12 5.5 M 12 18.5 L 12 21 M 3 12 L 5.5 12 M 18.5 12 L 21 12 M 5.6 5.6 L 7.4 7.4 M 16.6 16.6 L 18.4 18.4 M 18.4 5.6 L 16.6 7.4 M 7.4 16.6 L 5.6 18.4";
+                    active: root.active-page == 6;
+                    clicked => { root.active-page = 6; root.page-selected(6); }
                 }
             }
         }
@@ -1750,8 +1842,8 @@ export component AppWindow inherits Window {
         }
 
         SurfaceCard {
-            width: 520px;
-            height: gcol.preferred-height;
+            width: min(parent.width - 20px, 520px);
+            height: min(parent.height - 48px - root.safe-top-inset - root.safe-bottom-inset, gcol.preferred-height);
             x: (parent.width - self.width) / 2;
             y: (parent.height - self.height) / 2;
             TouchArea {}
@@ -1981,10 +2073,10 @@ export component AppWindow inherits Window {
             clicked => { root.cam-fullscreen = false; }
         }
         fs-stage := Rectangle {
-            x: 24px;
-            y: 56px;
-            width: parent.width - 48px;
-            height: parent.height - 120px;
+            x: root.is-compact ? 8px : 24px;
+            y: 56px + root.safe-top-inset;
+            width: parent.width - (root.is-compact ? 16px : 48px);
+            height: parent.height - 120px - root.safe-top-inset - root.safe-bottom-inset;
             background: transparent;
             clip: true;
 
@@ -2060,9 +2152,10 @@ export component AppWindow inherits Window {
         }
         // Top Bar (Camera Switcher, Snap, Close)
         HorizontalLayout {
-            x: 28px; y: 16px;
-            width: parent.width - 56px;
-            height: 30px;
+            x: root.is-compact ? 12px : 28px;
+            y: 16px + root.safe-top-inset;
+            width: parent.width - (root.is-compact ? 24px : 56px);
+            height: 32px;
             spacing: 8px;
             Rectangle {
                 border-radius: 999px;
@@ -2267,8 +2360,8 @@ export component AppWindow inherits Window {
         }
 
         SurfaceCard {
-            width: 680px;
-            height: 452px;
+            width: min(parent.width - 20px, 680px);
+            height: min(parent.height - 48px - root.safe-top-inset - root.safe-bottom-inset, 452px);
             x: (parent.width - self.width) / 2;
             y: (parent.height - self.height) / 2;
             TouchArea {}

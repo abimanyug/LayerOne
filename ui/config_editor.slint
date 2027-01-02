@@ -34,6 +34,8 @@ export component ConfigEditorView inherits Rectangle {
     property <bool> sections-open: false;
     property <bool> new-file-open: false;
     property <string> new-file-input: "";
+    property <bool> is-compact: root.width < 720px;
+    property <bool> mobile-show-tree: true;
 
     callback refresh-files();
     callback upload-file();
@@ -59,16 +61,17 @@ export component ConfigEditorView inherits Rectangle {
     background: transparent;
 
     HorizontalLayout {
-        padding-left: 16px;
-        padding-right: 16px;
-        padding-bottom: 16px;
+        padding-left: root.is-compact ? 10px : 16px;
+        padding-right: root.is-compact ? 10px : 16px;
+        padding-bottom: root.is-compact ? 10px : 16px;
         spacing: 12px;
 
         // =================================================================
         // LEFT SIDEBAR: Collapsible Moonraker Config Folder Tree
         // =================================================================
-        SurfaceCard {
-            width: 300px;
+        if !root.is-compact || root.mobile-show-tree: SurfaceCard {
+            width: root.is-compact ? (parent.width - 20px) : 300px;
+            horizontal-stretch: root.is-compact ? 1 : 0;
             VerticalLayout {
                 padding: 12px;
                 spacing: 9px;
@@ -87,16 +90,16 @@ export component ConfigEditorView inherits Rectangle {
                             root.new-file-input = "";
                         }
                     }
-                    ModernButton {
+                    if !Theme.touch-mode: ModernButton {
                         label: "Upload";
                         variant: "primary";
                         pad-x: 8px; pad-y: 4px; font-sz: 10.5px;
                         clicked => { root.upload-file(); }
                     }
                     ModernButton {
-                        label: "↻";
+                        label: Theme.touch-mode ? "Reload" : "↻";
                         variant: "secondary";
-                        pad-x: 7px; pad-y: 4px; font-sz: 11px;
+                        pad-x: 7px; pad-y: 4px; font-sz: 10.5px;
                         clicked => { root.refresh-files(); }
                     }
                 }
@@ -184,7 +187,7 @@ export component ConfigEditorView inherits Rectangle {
                             }
 
                             for item in files: Rectangle {
-                                height: 30px;
+                                height: Theme.touch-mode ? 40px : 30px;
                                 border-radius: 7px;
                                 background: item.active
                                     ? Theme.accent.with-alpha(0.18)
@@ -202,8 +205,8 @@ export component ConfigEditorView inherits Rectangle {
                                     Text {
                                         width: 14px;
                                         text: item.is-dir
-                                            ? (item.expanded ? "▾" : "▸")
-                                            : (item.is-image ? "▣" : "·");
+                                            ? (item.expanded ? "v" : "›")
+                                            : (item.is-image ? "IMG" : "·");
                                         font-size: item.is-dir ? 12px : 11px;
                                         font-weight: 700;
                                         color: item.is-dir ? Theme.warning
@@ -260,6 +263,9 @@ export component ConfigEditorView inherits Rectangle {
                                             root.toggle-dir(item.path);
                                         } else {
                                             root.open-file(item.path);
+                                            if root.is-compact {
+                                                root.mobile-show-tree = false;
+                                            }
                                         }
                                     }
                                 }
@@ -273,7 +279,7 @@ export component ConfigEditorView inherits Rectangle {
         // =================================================================
         // RIGHT PANE: Image Viewer OR Syntax-Highlighted / Line-Numbered Editor
         // =================================================================
-        SurfaceCard {
+        if !root.is-compact || !root.mobile-show-tree: SurfaceCard {
             horizontal-stretch: 1;
             min-width: 0px;
             preferred-width: 0px;
@@ -285,6 +291,15 @@ export component ConfigEditorView inherits Rectangle {
                 // Toolbar
                 HorizontalLayout {
                     spacing: 7px;
+
+                    if root.is-compact: ModernButton {
+                        horizontal-stretch: 0;
+                        label: "← Files";
+                        variant: "tinted";
+                        tint: Theme.accent;
+                        pad-x: 9px; pad-y: 4px; font-sz: 11px;
+                        clicked => { root.sections-open = false; root.mobile-show-tree = true; }
+                    }
 
                     if root.can-go-back: ModernButton {
                         horizontal-stretch: 0;

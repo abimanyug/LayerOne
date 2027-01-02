@@ -95,6 +95,7 @@ export component ModernButton inherits Rectangle {
 
     border-radius: 9px;
     clip: true;
+    min-height: (Theme.touch-mode && pad-y > 0px) ? 36px : 0px;
     opacity: (enabled || busy) ? 1.0 : (Theme.dark-mode ? 0.55 : 0.85);
     property <bool> tint-is-light: (tint.red * 299 + tint.green * 587 + tint.blue * 114) > 165000;
 
@@ -261,18 +262,21 @@ export component ModernSlider inherits Rectangle {
     callback released(float);
 
     in property <bool> enabled: true;
-    height: 24px;
+    height: Theme.touch-mode ? 36px : 24px;
     opacity: enabled ? 1.0 : 0.45;
     background: transparent;
 
     property <float> ratio: max(0.0, min(1.0, (value - minimum) / max(0.001, maximum - minimum)));
+    property <length> thumb-sz: Theme.touch-mode ? 20px : 14px;
+    property <length> track-h: Theme.touch-mode ? 8px : 6px;
+    property <length> edge-pad: Theme.touch-mode ? 12px : 8px;
 
     Rectangle {
-        x: 8px;
-        y: (parent.height - 6px) / 2;
-        width: max(0px, parent.width - 16px);
-        height: 6px;
-        border-radius: 3px;
+        x: root.edge-pad;
+        y: (parent.height - root.track-h) / 2;
+        width: max(0px, parent.width - root.edge-pad * 2);
+        height: root.track-h;
+        border-radius: root.track-h / 2;
         background: Theme.well;
         border-width: 1px;
         border-color: Theme.border;
@@ -282,27 +286,27 @@ export component ModernSlider inherits Rectangle {
             y: 0;
             width: parent.width * root.ratio;
             height: parent.height;
-            border-radius: 3px;
+            border-radius: root.track-h / 2;
             background: @linear-gradient(90deg, root.tint.darker(0.1) 0%, root.tint.brighter(0.15) 100%);
         }
     }
 
     Rectangle {
-        property <length> halo-sz: ta.pressed ? 22px : (ta.has-hover ? 19px : 0px);
+        property <length> halo-sz: ta.pressed ? (root.thumb-sz + 10px) : (ta.has-hover ? (root.thumb-sz + 6px) : 0px);
         width: halo-sz;
         height: halo-sz;
         border-radius: halo-sz / 2;
-        x: 8px + (parent.width - 16px) * root.ratio - self.width / 2;
+        x: root.edge-pad + (parent.width - root.edge-pad * 2) * root.ratio - self.width / 2;
         y: (parent.height - self.height) / 2;
         background: root.tint.with-alpha(0.28);
         animate width, height { duration: 120ms; easing: ease-out; }
     }
 
     Rectangle {
-        width: 14px;
-        height: 14px;
-        border-radius: 7px;
-        x: 8px + (parent.width - 16px) * root.ratio - self.width / 2;
+        width: root.thumb-sz;
+        height: root.thumb-sz;
+        border-radius: root.thumb-sz / 2;
+        x: root.edge-pad + (parent.width - root.edge-pad * 2) * root.ratio - self.width / 2;
         y: (parent.height - self.height) / 2;
         background: #ffffff;
         border-width: 2.5px;
@@ -347,7 +351,7 @@ export component ModernInput inherits Rectangle {
     callback accepted(string);
     callback edited(string);
 
-    height: 34px;
+    height: Theme.touch-mode ? 40px : 34px;
     border-radius: 9px;
     opacity: enabled ? 1.0 : 0.45;
     background: Theme.well;
@@ -393,17 +397,17 @@ export component ToggleSwitch inherits Rectangle {
     in property <bool> enabled: true;
     callback toggled(bool);
 
-    width: 42px;
-    height: 22px;
-    border-radius: 11px;
+    width: Theme.touch-mode ? 48px : 42px;
+    height: Theme.touch-mode ? 26px : 22px;
+    border-radius: self.height / 2;
     opacity: enabled ? 1.0 : 0.45;
     background: checked ? @linear-gradient(90deg, Theme.accent.darker(0.1) 0%, Theme.accent.brighter(0.15) 100%) : Theme.text.with-alpha(0.15);
     animate background { duration: 160ms; easing: ease-out; }
 
     Rectangle {
-        width: 16px;
-        height: 16px;
-        border-radius: 8px;
+        width: parent.height - 6px;
+        height: parent.height - 6px;
+        border-radius: self.height / 2;
         x: checked ? parent.width - self.width - 3px : 3px;
         y: 3px;
         background: #ffffff;
@@ -622,18 +626,20 @@ export component CircularJogDial inherits Rectangle {
     callback home-xy();
     callback home-z();
 
-    width: 196px;
-    height: 140px;
+    property <float> sc: Theme.touch-mode ? 1.32 : 1.0;
+
+    width: 196px * sc;
+    height: 140px * sc;
     opacity: enabled ? 1.0 : 0.42;
     background: transparent;
 
-    // Sculpted circular XY dial (left, 138x138)
+    // Sculpted circular XY dial (left, 138x138 * sc)
     Rectangle {
         x: 0;
-        y: 1px;
-        width: 138px;
-        height: 138px;
-        border-radius: 69px;
+        y: 1px * root.sc;
+        width: 138px * root.sc;
+        height: 138px * root.sc;
+        border-radius: 69px * root.sc;
         background: @radial-gradient(circle, Theme.card-elevated 0%, Theme.well 100%);
         border-width: 1.5px;
         border-color: homed-xy ? Theme.accent.with-alpha(0.42) : Theme.rim-border;
@@ -643,7 +649,7 @@ export component CircularJogDial inherits Rectangle {
 
         // Subtle inner ring guide
         Rectangle {
-            x: 22px; y: 22px; width: 94px; height: 94px; border-radius: 47px;
+            x: 22px * root.sc; y: 22px * root.sc; width: 94px * root.sc; height: 94px * root.sc; border-radius: 47px * root.sc;
             background: transparent;
             border-width: 1px;
             border-color: Theme.text.with-alpha(0.06);
@@ -651,63 +657,63 @@ export component CircularJogDial inherits Rectangle {
 
         // Y+ (Top)
         Rectangle {
-            x: 45px; y: 5px; width: 48px; height: 34px; border-radius: 14px;
+            x: 45px * root.sc; y: 5px * root.sc; width: 48px * root.sc; height: 34px * root.sc; border-radius: 14px * root.sc;
             background: ta-yp.pressed ? Theme.accent.with-alpha(0.34) : ta-yp.has-hover ? Theme.text.with-alpha(0.11) : transparent;
             animate background { duration: 100ms; }
             VerticalLayout {
                 alignment: center;
                 spacing: 0px;
-                Text { text: "▲"; font-size: 10px; color: ta-yp.has-hover ? Theme.accent : Theme.text; horizontal-alignment: center; }
-                Text { text: "Y+"; font-size: 9.5px; font-weight: 700; color: ta-yp.has-hover ? Theme.accent : Theme.text-muted; horizontal-alignment: center; }
+                Text { text: "▲"; font-size: 10px * root.sc; color: ta-yp.has-hover ? Theme.accent : Theme.text; horizontal-alignment: center; }
+                Text { text: "Y+"; font-size: 9.5px * root.sc; font-weight: 700; color: ta-yp.has-hover ? Theme.accent : Theme.text-muted; horizontal-alignment: center; }
             }
             ta-yp := TouchArea { mouse-cursor: pointer; clicked => { root.jog("Y", root.step-size); } }
         }
 
         // Y- (Bottom)
         Rectangle {
-            x: 45px; y: 99px; width: 48px; height: 34px; border-radius: 14px;
+            x: 45px * root.sc; y: 99px * root.sc; width: 48px * root.sc; height: 34px * root.sc; border-radius: 14px * root.sc;
             background: ta-ym.pressed ? Theme.accent.with-alpha(0.34) : ta-ym.has-hover ? Theme.text.with-alpha(0.11) : transparent;
             animate background { duration: 100ms; }
             VerticalLayout {
                 alignment: center;
                 spacing: 0px;
-                Text { text: "Y-"; font-size: 9.5px; font-weight: 700; color: ta-ym.has-hover ? Theme.accent : Theme.text-muted; horizontal-alignment: center; }
-                Text { text: "▼"; font-size: 10px; color: ta-ym.has-hover ? Theme.accent : Theme.text; horizontal-alignment: center; }
+                Text { text: "Y-"; font-size: 9.5px * root.sc; font-weight: 700; color: ta-ym.has-hover ? Theme.accent : Theme.text-muted; horizontal-alignment: center; }
+                Text { text: "▼"; font-size: 10px * root.sc; color: ta-ym.has-hover ? Theme.accent : Theme.text; horizontal-alignment: center; }
             }
             ta-ym := TouchArea { mouse-cursor: pointer; clicked => { root.jog("Y", -root.step-size); } }
         }
 
         // X- (Left)
         Rectangle {
-            x: 5px; y: 45px; width: 34px; height: 48px; border-radius: 14px;
+            x: 5px * root.sc; y: 45px * root.sc; width: 34px * root.sc; height: 48px * root.sc; border-radius: 14px * root.sc;
             background: ta-xm.pressed ? Theme.accent.with-alpha(0.34) : ta-xm.has-hover ? Theme.text.with-alpha(0.11) : transparent;
             animate background { duration: 100ms; }
             HorizontalLayout {
                 alignment: center;
                 spacing: 3px;
                 Path {
-                    width: 6px; height: 8px;
+                    width: 6px * root.sc; height: 8px * root.sc;
                     y: (parent.height - self.height) / 2;
                     viewbox-x: 0; viewbox-y: 0; viewbox-width: 6; viewbox-height: 8;
                     fill: ta-xm.has-hover ? Theme.accent : Theme.text;
                     commands: "M 6 0 L 0 4 L 6 8 Z";
                 }
-                Text { text: "X-"; font-size: 9.5px; font-weight: 700; color: ta-xm.has-hover ? Theme.accent : Theme.text-muted; vertical-alignment: center; }
+                Text { text: "X-"; font-size: 9.5px * root.sc; font-weight: 700; color: ta-xm.has-hover ? Theme.accent : Theme.text-muted; vertical-alignment: center; }
             }
             ta-xm := TouchArea { mouse-cursor: pointer; clicked => { root.jog("X", -root.step-size); } }
         }
 
         // X+ (Right)
         Rectangle {
-            x: 99px; y: 45px; width: 34px; height: 48px; border-radius: 14px;
+            x: 99px * root.sc; y: 45px * root.sc; width: 34px * root.sc; height: 48px * root.sc; border-radius: 14px * root.sc;
             background: ta-xp.pressed ? Theme.accent.with-alpha(0.34) : ta-xp.has-hover ? Theme.text.with-alpha(0.11) : transparent;
             animate background { duration: 100ms; }
             HorizontalLayout {
                 alignment: center;
                 spacing: 3px;
-                Text { text: "X+"; font-size: 9.5px; font-weight: 700; color: ta-xp.has-hover ? Theme.accent : Theme.text-muted; vertical-alignment: center; }
+                Text { text: "X+"; font-size: 9.5px * root.sc; font-weight: 700; color: ta-xp.has-hover ? Theme.accent : Theme.text-muted; vertical-alignment: center; }
                 Path {
-                    width: 6px; height: 8px;
+                    width: 6px * root.sc; height: 8px * root.sc;
                     y: (parent.height - self.height) / 2;
                     viewbox-x: 0; viewbox-y: 0; viewbox-width: 6; viewbox-height: 8;
                     fill: ta-xp.has-hover ? Theme.accent : Theme.text;
@@ -719,7 +725,7 @@ export component CircularJogDial inherits Rectangle {
 
         // Glowing Center Home XY Hub
         Rectangle {
-            x: 45px; y: 45px; width: 48px; height: 48px; border-radius: 24px;
+            x: 45px * root.sc; y: 45px * root.sc; width: 48px * root.sc; height: 48px * root.sc; border-radius: 24px * root.sc;
             background: ta-home.pressed ? Theme.accent.darker(0.15)
                 : ta-home.has-hover ? @linear-gradient(180deg, Theme.accent.brighter(0.15) 0%, Theme.accent 100%)
                 : homed-xy ? @linear-gradient(180deg, Theme.positive.with-alpha(0.28) 0%, Theme.positive.with-alpha(0.14) 100%)
@@ -734,7 +740,7 @@ export component CircularJogDial inherits Rectangle {
             opacity: root.home-enabled ? 1.0 : 0.42;
             Text {
                 text: "XY";
-                font-size: 12px;
+                font-size: 12px * root.sc;
                 font-weight: 700;
                 color: (ta-home.has-hover && root.home-enabled) ? (accent-is-light ? #0b1018 : #ffffff) : (homed-xy ? Theme.positive : Theme.accent);
                 horizontal-alignment: center;
@@ -748,36 +754,36 @@ export component CircularJogDial inherits Rectangle {
         }
     }
 
-    // Vertical Z Rocker Pill (right, 48x138)
+    // Vertical Z Rocker Pill (right, 48x138 * sc)
     Rectangle {
-        x: 148px;
-        y: 1px;
-        width: 48px;
-        height: 138px;
-        border-radius: 24px;
+        x: 148px * root.sc;
+        y: 1px * root.sc;
+        width: 48px * root.sc;
+        height: 138px * root.sc;
+        border-radius: 24px * root.sc;
         background: @linear-gradient(180deg, Theme.card-elevated 0%, Theme.well 100%);
         border-width: 1.5px;
         border-color: homed-z ? Theme.bed.with-alpha(0.45) : Theme.rim-border;
 
         VerticalLayout {
-            padding: 4px;
-            spacing: 4px;
+            padding: 4px * root.sc;
+            spacing: 4px * root.sc;
 
             Rectangle {
                 vertical-stretch: 1;
-                border-radius: 19px;
+                border-radius: 19px * root.sc;
                 background: ta-zp.pressed ? Theme.bed.with-alpha(0.34) : ta-zp.has-hover ? Theme.text.with-alpha(0.11) : transparent;
                 animate background { duration: 100ms; }
                 VerticalLayout {
                     alignment: center;
-                    Text { text: "▲"; font-size: 9px; color: ta-zp.has-hover ? Theme.bed : Theme.text; horizontal-alignment: center; }
-                    Text { text: "Z+"; font-size: 10.5px; font-weight: 700; color: ta-zp.has-hover ? Theme.bed : Theme.text-muted; horizontal-alignment: center; }
+                    Text { text: "▲"; font-size: 9px * root.sc; color: ta-zp.has-hover ? Theme.bed : Theme.text; horizontal-alignment: center; }
+                    Text { text: "Z+"; font-size: 10.5px * root.sc; font-weight: 700; color: ta-zp.has-hover ? Theme.bed : Theme.text-muted; horizontal-alignment: center; }
                 }
                 ta-zp := TouchArea { mouse-cursor: pointer; clicked => { root.jog("Z", root.step-size); } }
             }
             Rectangle {
-                height: 30px;
-                border-radius: 15px;
+                height: 30px * root.sc;
+                border-radius: 15px * root.sc;
                 opacity: root.home-enabled ? 1.0 : 0.42;
                 background: (ta-z0.has-hover && root.home-enabled) ? Theme.bed.with-alpha(0.30)
                     : homed-z ? Theme.positive.with-alpha(0.20)
@@ -786,7 +792,7 @@ export component CircularJogDial inherits Rectangle {
                 border-color: homed-z ? Theme.positive.with-alpha(0.55) : Theme.bed.with-alpha(0.42);
                 Text {
                     text: "Z0";
-                    font-size: 10.5px;
+                    font-size: 10.5px * root.sc;
                     font-weight: 700;
                     color: homed-z ? Theme.positive : Theme.bed;
                     horizontal-alignment: center;
@@ -800,13 +806,13 @@ export component CircularJogDial inherits Rectangle {
             }
             Rectangle {
                 vertical-stretch: 1;
-                border-radius: 19px;
+                border-radius: 19px * root.sc;
                 background: ta-zm.pressed ? Theme.bed.with-alpha(0.34) : ta-zm.has-hover ? Theme.text.with-alpha(0.11) : transparent;
                 animate background { duration: 100ms; }
                 VerticalLayout {
                     alignment: center;
-                    Text { text: "Z-"; font-size: 10.5px; font-weight: 700; color: ta-zm.has-hover ? Theme.bed : Theme.text-muted; horizontal-alignment: center; }
-                    Text { text: "▼"; font-size: 9px; color: ta-zm.has-hover ? Theme.bed : Theme.text; horizontal-alignment: center; }
+                    Text { text: "Z-"; font-size: 10.5px * root.sc; font-weight: 700; color: ta-zm.has-hover ? Theme.bed : Theme.text-muted; horizontal-alignment: center; }
+                    Text { text: "▼"; font-size: 9px * root.sc; color: ta-zm.has-hover ? Theme.bed : Theme.text; horizontal-alignment: center; }
                 }
                 ta-zm := TouchArea { mouse-cursor: root.enabled ? pointer : default; enabled: root.enabled; clicked => { root.jog("Z", -root.step-size); } }
             }

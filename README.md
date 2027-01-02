@@ -5,8 +5,8 @@
 <h1 align="center">LayerOne</h1>
 
 <p align="center">
-  <strong>A fast, native cross-platform cockpit for Klipper &amp; Moonraker 3D printers.</strong><br/>
-  Runs natively on <strong>Linux</strong> (any desktop environment), <strong>Windows</strong>, <strong>macOS</strong>, and <strong>Android</strong> (Phone, Foldable &amp; Tablet) — monitor prints, inspect 3D bed meshes, calibrate probes, edit Klipper configs, and manage Happy Hare MMUs without keeping a browser tab open.
+  <strong>A fast, 100% native Rust cockpit for Klipper &amp; Moonraker 3D printers — no Electron, no Chromium, no WebView.</strong><br/>
+  Compiled directly to native machine code with <strong>Rust + Slint</strong> on <strong>Linux</strong>, <strong>Windows</strong>, <strong>macOS</strong>, and <strong>Android</strong> (Phone, Foldable &amp; Tablet) — instant startup, minimal RAM, and GPU-accelerated UI without keeping a browser or Electron wrapper running.
 </p>
 
 <p align="center">
@@ -51,6 +51,7 @@ Automatically appears when Happy Hare v3/v4 is detected (ERCF, PicoMMU, Tradrack
 - **Built-in Config File Editor**: Browse your Klipper `config/` directory tree, follow `#include` links, jump to `[section]` headers, search, edit with syntax highlighting, restore backups, and Save & Restart Klipper.
 
 ### Cross-Platform, Android & Personalization
+- **100% Native Rust (Zero Electron / Zero WebView)**: Built purely in **Rust + Slint** — compiles to a single native binary on desktop and a native ARM64 shared library (`liblayerone.so`) on Android. No Electron, no bundled Chromium, no Node.js, and no browser tabs eating RAM.
 - **Desktop & Mobile Native App**: Runs natively on **Linux** (KDE Plasma, GNOME, Hyprland, Sway, XFCE, X11 & Wayland), **Windows 10/11**, **macOS** (Apple Silicon & Intel), and **Android** (adaptive Phone, Foldable inner/cover screen, and Tablet layouts, Android 15+ 16 KB page-size compliant).
 - **Multi-Printer Profiles**: Guided first-run setup wizard and instant profile switching from the top bar.
 - **10 Built-in Color Schemes**: Switch live between **Plasma**, **Voron**, **Nord**, **Amber**, **Emerald**, **Dracula**, **Tokyo Night**, **Sunset**, **Catppuccin**, and **Slate** in both Dark and Light modes, or automatically follow your OS Dark/Light theme and accent color.

@@ -115,6 +115,7 @@ export component CockpitView inherits Rectangle {
     property <length> cam-loupe-py: 0px;
     property <bool> is-narrow: root.width < 960px;
     property <bool> is-phone: root.width < 640px;
+    property <int> mobile-tab: 0; // 0=Monitor (Cam+Thermals+MMU), 1=Control (Jog+Fan+Z), 2=Console
     property <string> cam-tip: "";
     function set-cam-tip(h: bool, msg: string) {
         if h { root.cam-tip = msg; } else if root.cam-tip == msg { root.cam-tip = ""; }
@@ -614,16 +615,30 @@ export component CockpitView inherits Rectangle {
             }
         }
 
+        // 2C. Mobile/Foldable Quick Sub-View Switcher (Zero scroll fatigue!)
+        if root.is-narrow: SegmentedTrack {
+            vertical-stretch: 0;
+            height: Theme.touch-mode ? 36px : 32px;
+            HorizontalLayout {
+                padding: 3px;
+                spacing: 3px;
+                SegBtn { horizontal-stretch: 1; label: "Monitor"; active: root.mobile-tab == 0; pad-x: 8px; pad-y: 3px; font-sz: 11.5px; clicked => { root.mobile-tab = 0; } }
+                SegBtn { horizontal-stretch: 1; label: "Control"; active: root.mobile-tab == 1; pad-x: 8px; pad-y: 3px; font-sz: 11.5px; clicked => { root.mobile-tab = 1; } }
+                SegBtn { horizontal-stretch: 1; label: "Console"; active: root.mobile-tab == 2; pad-x: 8px; pad-y: 3px; font-sz: 11.5px; clicked => { root.mobile-tab = 2; } }
+            }
+        }
+
         // 3A. Adaptive Single-Column Mobile / Foldable / Tablet Portrait Workspace (< 960px)
-        if root.is-narrow: mobile_scroll := ScrollView {
+        if root.is-narrow && root.mobile-tab != 2: mobile_scroll := ScrollView {
             vertical-stretch: 1;
             VerticalLayout {
                 width: mobile_scroll.visible-width;
                 spacing: 10px;
                 padding-bottom: 12px;
+                alignment: start;
 
-                // Camera / Bed Stage (top priority on mobile)
-                SurfaceCard {
+                // Camera / Bed Stage (Monitor tab)
+                if root.mobile-tab == 0: SurfaceCard {
                     height: root.is-phone ? 215px : 265px;
                     clip: true;
 
@@ -680,8 +695,8 @@ export component CockpitView inherits Rectangle {
                     }
                 }
 
-                // Thermal Cluster (Twin Arc Gauges + Presets + Sparkline)
-                SurfaceCard {
+                // Thermal Cluster (Monitor tab: Twin Arc Gauges + Presets + 1-Tap Temp Chips)
+                if root.mobile-tab == 0: SurfaceCard {
                     VerticalLayout {
                         padding: 10px; spacing: 8px;
                         HorizontalLayout {
@@ -696,10 +711,10 @@ export component CockpitView inherits Rectangle {
                                 clicked => { root.toggle-soak-notify(); }
                             }
                             Rectangle { horizontal-stretch: 1; }
-                            ModernButton { horizontal-stretch: 0; label: "Off"; variant: "secondary"; enabled: !root.motion-locked; pad-x: 7px; pad-y: 3px; font-sz: 10px; clicked => { root.cooldown(); } }
-                            ModernButton { horizontal-stretch: 0; label: "PLA"; variant: "secondary"; enabled: !root.jog-locked; pad-x: 7px; pad-y: 3px; font-sz: 10px; clicked => { root.apply-preset(210, 60); } }
-                            ModernButton { horizontal-stretch: 0; label: "PETG"; variant: "secondary"; enabled: !root.jog-locked; pad-x: 7px; pad-y: 3px; font-sz: 10px; clicked => { root.apply-preset(235, 80); } }
-                            ModernButton { horizontal-stretch: 0; label: "ASA"; variant: "secondary"; enabled: !root.jog-locked; pad-x: 7px; pad-y: 3px; font-sz: 10px; clicked => { root.apply-preset(245, 105); } }
+                            ModernButton { horizontal-stretch: 0; label: "Off"; variant: "secondary"; enabled: !root.motion-locked; pad-x: 8px; pad-y: 4px; font-sz: 10.5px; clicked => { root.cooldown(); } }
+                            ModernButton { horizontal-stretch: 0; label: "PLA"; variant: "secondary"; enabled: !root.jog-locked; pad-x: 8px; pad-y: 4px; font-sz: 10.5px; clicked => { root.apply-preset(210, 60); } }
+                            ModernButton { horizontal-stretch: 0; label: "PETG"; variant: "secondary"; enabled: !root.jog-locked; pad-x: 8px; pad-y: 4px; font-sz: 10.5px; clicked => { root.apply-preset(235, 80); } }
+                            ModernButton { horizontal-stretch: 0; label: "ASA"; variant: "secondary"; enabled: !root.jog-locked; pad-x: 8px; pad-y: 4px; font-sz: 10.5px; clicked => { root.apply-preset(245, 105); } }
                         }
                         HorizontalLayout {
                             spacing: 8px;
@@ -720,11 +735,21 @@ export component CockpitView inherits Rectangle {
                                 apply-target(v) => { root.apply-bed-target(v); }
                             }
                         }
+                        // Quick 1-Tap Temp Chips (No keyboard needed on touch screens!)
+                        HorizontalLayout {
+                            spacing: 5px;
+                            ModernButton { horizontal-stretch: 1; label: "Ext 0°"; variant: "secondary"; enabled: root.connected; pad-x: 3px; pad-y: 4px; font-sz: 10px; clicked => { root.apply-ext-target("0"); } }
+                            ModernButton { horizontal-stretch: 1; label: "210°"; variant: "tinted"; tint: Theme.extruder; enabled: root.connected; pad-x: 3px; pad-y: 4px; font-sz: 10px; clicked => { root.apply-ext-target("210"); } }
+                            ModernButton { horizontal-stretch: 1; label: "240°"; variant: "tinted"; tint: Theme.extruder; enabled: root.connected; pad-x: 3px; pad-y: 4px; font-sz: 10px; clicked => { root.apply-ext-target("240"); } }
+                            ModernButton { horizontal-stretch: 1; label: "Bed 0°"; variant: "secondary"; enabled: root.connected; pad-x: 3px; pad-y: 4px; font-sz: 10px; clicked => { root.apply-bed-target("0"); } }
+                            ModernButton { horizontal-stretch: 1; label: "60°"; variant: "tinted"; tint: Theme.bed; enabled: root.connected; pad-x: 3px; pad-y: 4px; font-sz: 10px; clicked => { root.apply-bed-target("60"); } }
+                            ModernButton { horizontal-stretch: 1; label: "100°"; variant: "tinted"; tint: Theme.bed; enabled: root.connected; pad-x: 3px; pad-y: 4px; font-sz: 10px; clicked => { root.apply-bed-target("100"); } }
+                        }
                     }
                 }
 
-                // Happy Hare Spool Bay (when present)
-                if mmu-present: SurfaceCard {
+                // Happy Hare Spool Bay (Monitor tab, when present)
+                if root.mobile-tab == 0 && mmu-present: SurfaceCard {
                     VerticalLayout {
                         padding: 10px; spacing: 8px;
                         HorizontalLayout {
@@ -737,12 +762,62 @@ export component CockpitView inherits Rectangle {
                             ModernButton { horizontal-stretch: 0; label: "MMU ›"; variant: "tinted"; pad-x: 8px; pad-y: 4px; font-sz: 10.5px; clicked => { root.open-page(1); } }
                         }
                         MmuFilamentPathView { filament-pos: root.mmu-filament-pos; bowden-progress: root.mmu-bowden-progress; active-color: root.mmu-active-color; paused: root.mmu-paused; }
-                        ScrollView {
+                        // Unfolded / Tablet (<= 4 gates): full-width stretched row (zero empty space)
+                        if !root.is-phone && mmu-gates.length <= 4: HorizontalLayout {
+                            spacing: 8px;
+                            for g in mmu-gates: SpoolCartridge {
+                                horizontal-stretch: 1; min-width: 0px; preferred-width: 0px;
+                                label: g.label; tool-label: g.tool-label; material: g.material;
+                                badge: g.temp > 0 ? (g.temp + "°") : "";
+                                sub-label: g.name != "" ? g.name : g.status-label;
+                                has-color: g.has-color; spool-color: g.color; legible-color: g.legible-color;
+                                active: g.active; empty: g.status == 0; enabled: root.mmu-can-send;
+                                clicked => { if root.mmu-can-send { root.send-gcode(g.active ? "MMU_LOAD" : ("MMU_CHANGE_TOOL GATE=" + g.index)); } }
+                            }
+                        }
+                        // Phone (<= 4 gates): clean 2-column grid (zero clipping, all spools visible)
+                        if root.is-phone && mmu-gates.length <= 4: VerticalLayout {
+                            spacing: 7px;
+                            HorizontalLayout {
+                                spacing: 7px;
+                                for g[idx] in mmu-gates: SpoolCartridge {
+                                    visible: idx < 2;
+                                    horizontal-stretch: idx < 2 ? 1 : 0;
+                                    min-width: 0px;
+                                    preferred-width: 0px;
+                                    max-width: idx < 2 ? 9999px : 0px;
+                                    label: g.label; tool-label: g.tool-label; material: g.material;
+                                    badge: g.temp > 0 ? (g.temp + "°") : "";
+                                    sub-label: g.name != "" ? g.name : g.status-label;
+                                    has-color: g.has-color; spool-color: g.color; legible-color: g.legible-color;
+                                    active: g.active; empty: g.status == 0; enabled: root.mmu-can-send;
+                                    clicked => { if root.mmu-can-send { root.send-gcode(g.active ? "MMU_LOAD" : ("MMU_CHANGE_TOOL GATE=" + g.index)); } }
+                                }
+                            }
+                            if mmu-gates.length > 2: HorizontalLayout {
+                                spacing: 7px;
+                                for g[idx] in mmu-gates: SpoolCartridge {
+                                    visible: idx >= 2;
+                                    horizontal-stretch: idx >= 2 ? 1 : 0;
+                                    min-width: 0px;
+                                    preferred-width: 0px;
+                                    max-width: idx >= 2 ? 9999px : 0px;
+                                    label: g.label; tool-label: g.tool-label; material: g.material;
+                                    badge: g.temp > 0 ? (g.temp + "°") : "";
+                                    sub-label: g.name != "" ? g.name : g.status-label;
+                                    has-color: g.has-color; spool-color: g.color; legible-color: g.legible-color;
+                                    active: g.active; empty: g.status == 0; enabled: root.mmu-can-send;
+                                    clicked => { if root.mmu-can-send { root.send-gcode(g.active ? "MMU_LOAD" : ("MMU_CHANGE_TOOL GATE=" + g.index)); } }
+                                }
+                            }
+                        }
+                        // Large MMUs (> 4 gates): horizontally scrollable strip
+                        if mmu-gates.length > 4: ScrollView {
                             height: 68px;
                             HorizontalLayout {
                                 spacing: 7px; alignment: start;
                                 for g in mmu-gates: SpoolCartridge {
-                                    width: 132px; label: g.label; tool-label: g.tool-label; material: g.material;
+                                    width: 148px; label: g.label; tool-label: g.tool-label; material: g.material;
                                     badge: g.temp > 0 ? (g.temp + "°") : "";
                                     sub-label: g.name != "" ? g.name : g.status-label;
                                     has-color: g.has-color; spool-color: g.color; legible-color: g.legible-color;
@@ -754,8 +829,8 @@ export component CockpitView inherits Rectangle {
                     }
                 }
 
-                // Motion & Controls Card (Touch-friendly)
-                SurfaceCard {
+                // Motion & Controls Card (Control tab — Dedicated Touch CNC Pendant)
+                if root.mobile-tab == 1: SurfaceCard {
                     VerticalLayout {
                         padding: 12px; spacing: 10px;
                         HorizontalLayout {
@@ -791,10 +866,11 @@ export component CockpitView inherits Rectangle {
                             }
                         }
                         HorizontalLayout {
+                            height: 40px;
                             spacing: 6px;
-                            ModernButton { horizontal-stretch: 1; label: "Home All"; variant: "primary"; enabled: !root.motion-locked; pad-y: 7px; clicked => { root.home-axes(""); } }
-                            ModernButton { horizontal-stretch: 1; label: "Center"; variant: "secondary"; enabled: !root.jog-locked && root.is-homed; pad-y: 7px; clicked => { root.center-bed(); } }
-                            ModernButton { horizontal-stretch: 1; label: "Motors Off"; variant: "secondary"; enabled: !root.motion-locked && (root.steppers-enabled || root.is-homed); pad-y: 7px; clicked => { root.disable-steppers(); } }
+                            ModernButton { horizontal-stretch: 1; height: 40px; label: "Home All"; variant: "primary"; enabled: !root.motion-locked; pad-y: 0px; clicked => { root.home-axes(""); } }
+                            ModernButton { horizontal-stretch: 1; height: 40px; label: "Center"; variant: "secondary"; enabled: !root.jog-locked && root.is-homed; pad-y: 0px; clicked => { root.center-bed(); } }
+                            ModernButton { horizontal-stretch: 1; height: 40px; label: "Motors Off"; variant: "secondary"; enabled: !root.motion-locked && (root.steppers-enabled || root.is-homed); pad-y: 0px; clicked => { root.disable-steppers(); } }
                         }
                         // Live X / Y / Z Position Strip
                         Well {
@@ -822,70 +898,73 @@ export component CockpitView inherits Rectangle {
                             ModernButton { horizontal-stretch: 0; label: "100%"; variant: "secondary"; pad-x: 7px; pad-y: 4px; font-sz: 10px; clicked => { root.fan-pct = 100; root.set-fan(100); } }
                         }
                         HorizontalLayout {
+                            height: 38px;
                             spacing: 6px;
                             Text { text: "Z-Offset"; font-size: 11px; color: Theme.text-muted; vertical-alignment: center; }
                             ModernButton {
                                 horizontal-stretch: 0;
+                                height: 36px;
                                 label: z-offset-str;
                                 variant: "tinted";
                                 tint: root.z-offset-active ? Theme.warning : Theme.accent;
                                 enabled: root.connected;
-                                pad-x: 10px; pad-y: 5px; font-sz: 11px;
+                                pad-x: 10px; pad-y: 0px; font-sz: 11.5px;
+                                y: (parent.height - self.height) / 2;
                                 clicked => { root.open-z-micrometer(); }
                             }
                             Rectangle { horizontal-stretch: 1; }
-                            ModernButton { horizontal-stretch: 0; label: "-0.01"; variant: "secondary"; enabled: root.connected; pad-x: 8px; pad-y: 5px; font-sz: 11px; clicked => { root.adjust-z-offset(-0.01); } }
-                            ModernButton { horizontal-stretch: 0; label: "+0.01"; variant: "secondary"; enabled: root.connected; pad-x: 8px; pad-y: 5px; font-sz: 11px; clicked => { root.adjust-z-offset(0.01); } }
-                            ModernButton { horizontal-stretch: 0; label: "Apply"; variant: "tinted"; tint: Theme.positive; enabled: root.connected && root.z-offset-active; pad-x: 9px; pad-y: 5px; font-sz: 11px; clicked => { root.save-z-offset(); } }
+                            ModernButton { horizontal-stretch: 0; height: 36px; label: "-0.01"; variant: "secondary"; enabled: root.connected; pad-x: 10px; pad-y: 0px; font-sz: 11.5px; y: (parent.height - self.height) / 2; clicked => { root.adjust-z-offset(-0.01); } }
+                            ModernButton { horizontal-stretch: 0; height: 36px; label: "+0.01"; variant: "secondary"; enabled: root.connected; pad-x: 10px; pad-y: 0px; font-sz: 11.5px; y: (parent.height - self.height) / 2; clicked => { root.adjust-z-offset(0.01); } }
+                            ModernButton { horizontal-stretch: 0; height: 36px; label: "Apply"; variant: "tinted"; tint: Theme.positive; enabled: root.connected && root.z-offset-active; pad-x: 10px; pad-y: 0px; font-sz: 11.5px; y: (parent.height - self.height) / 2; clicked => { root.save-z-offset(); } }
                         }
                     }
                 }
+            }
+        }
 
-                // Compact Live Console
-                SurfaceCard {
-                    height: 200px;
+        // 3A-Console: Full-Height Dedicated Mobile Console (Console tab)
+        if root.is-narrow && root.mobile-tab == 2: SurfaceCard {
+            vertical-stretch: 1;
+            VerticalLayout {
+                padding: 10px; spacing: 8px;
+                HorizontalLayout {
+                    spacing: 6px;
+                    SectionTitle { text: "GCODE CONSOLE"; vertical-alignment: center; }
+                    Rectangle { horizontal-stretch: 1; }
+                    ModernButton { horizontal-stretch: 0; label: "Clear"; variant: "secondary"; pad-x: 10px; pad-y: 4px; font-sz: 10.5px; clicked => { root.clear-console(); } }
+                }
+                mob-con-scroll := ScrollView {
+                    vertical-stretch: 1;
+                    property <int> seq: root.console-scroll-seq;
+                    changed seq => {
+                        self.content-y = min(0px, self.visible-height - self.content-height);
+                    }
                     VerticalLayout {
-                        padding: 10px; spacing: 6px;
-                        HorizontalLayout {
-                            spacing: 6px;
-                            SectionTitle { text: "CONSOLE"; vertical-alignment: center; }
-                            Rectangle { horizontal-stretch: 1; }
-                            ModernButton { horizontal-stretch: 0; label: "Clear"; variant: "secondary"; pad-x: 8px; pad-y: 3px; font-sz: 10px; clicked => { root.clear-console(); } }
+                        x: 0px;
+                        width: mob-con-scroll.visible-width;
+                        spacing: 3px; alignment: start;
+                        for line in console-lines: Text {
+                            width: parent.width;
+                            text: line.time + "  " + line.text;
+                            font-size: 11px; font-family: "monospace";
+                            horizontal-alignment: left;
+                            color: line.kind == 1 ? Theme.danger : line.kind == 2 ? Theme.accent : line.kind == 3 ? Theme.positive : Theme.text-muted;
+                            wrap: word-wrap;
                         }
-                        mob-con-scroll := ScrollView {
-                            vertical-stretch: 1;
-                            property <int> seq: root.console-scroll-seq;
-                            changed seq => {
-                                self.content-y = min(0px, self.visible-height - self.content-height);
-                            }
-                            VerticalLayout {
-                                x: 0px;
-                                width: mob-con-scroll.visible-width;
-                                spacing: 2px; alignment: start;
-                                for line in console-lines: Text {
-                                    width: parent.width;
-                                    text: line.time + "  " + line.text;
-                                    font-size: 10.5px; font-family: "monospace";
-                                    horizontal-alignment: left;
-                                    color: line.kind == 1 ? Theme.danger : line.kind == 2 ? Theme.accent : line.kind == 3 ? Theme.positive : Theme.text-muted;
-                                    wrap: word-wrap;
-                                }
-                            }
-                        }
-                        HorizontalLayout {
-                            spacing: 6px;
-                            ModernInput {
-                                horizontal-stretch: 1; text <=> root.console-input;
-                                placeholder: "Send G-code…";
-                                accepted(t) => { if t != "" { root.send-gcode(t); root.console-input = ""; } }
-                            }
-                            ModernButton {
-                                horizontal-stretch: 0; label: "Send"; variant: "primary";
-                                enabled: root.connected && root.console-input != "";
-                                pad-x: 12px; pad-y: 6px;
-                                clicked => { if root.console-input != "" { root.send-gcode(root.console-input); root.console-input = ""; } }
-                            }
-                        }
+                    }
+                }
+                HorizontalLayout {
+                    spacing: 6px;
+                    ModernInput {
+                        horizontal-stretch: 1; text <=> root.console-input;
+                        placeholder: "Send G-code…";
+                        accepted(t) => { if t != "" { root.send-gcode(t); root.console-input = ""; } }
+                    }
+                    ModernButton {
+                        horizontal-stretch: 0; label: "Send"; variant: "primary";
+                        enabled: root.connected && root.console-input != "";
+                        pad-x: 14px; pad-y: 6px;
+                        clicked => { if root.console-input != "" { root.send-gcode(root.console-input); root.console-input = ""; } }
                     }
                 }
             }

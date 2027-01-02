@@ -1,5 +1,7 @@
 # LayerOne Architecture
 
+**LayerOne is a 100% native Rust + Slint application — NOT Electron, Chromium, or a WebView wrapper.** Every UI view is compiled ahead of time from `.slint` declarations into native Rust code and rendered directly via GPU/CPU backends (`femtovg` / `skia` / `software`) with zero JavaScript or browser runtime overhead.
+
 This document maps every Rust module and Slint UI file, explains runtime data flow across Desktop and Android, and documents how to extend LayerOne cleanly.
 
 ---
